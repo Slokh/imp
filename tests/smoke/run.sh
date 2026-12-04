@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Runs real model turns through the imp binary against a fake Discord gateway and REST API.
-# Needs ANTHROPIC_API_KEY and Node. Exits non-zero if a reply does not arrive.
+# Needs ANTHROPIC_API_KEY, DATABASE_URL (an empty Postgres database) and Node. Exits non-zero if a reply does not arrive.
 set -euo pipefail
 cd "$(dirname "$0")"
 npm install --silent --no-audit --no-fund

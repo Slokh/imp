@@ -1,19 +1,36 @@
 services:
-  restore:
-    image: litestream/litestream:0.3
-    profiles: [backup]
-    entrypoint: ["/bin/sh", "-c"]
-    command:
-      - for db in imp.sqlite workspaces.sqlite sessions/gates.sqlite; do litestream restore -config /etc/litestream.yml -if-db-not-exists -if-replica-exists /data/$$db; done
-    env_file: .env
-    volumes: [data:/data, ./litestream.yml:/etc/litestream.yml:ro]
+  postgres:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: imp
+      POSTGRES_USER: imp
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+    volumes: [postgres:/var/lib/postgresql/data]
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "imp"]
+      interval: 5s
+      retries: 10
+    mem_limit: 256m
 
   imp:
     build: .
     restart: unless-stopped
     env_file: .env
+    environment:
+      DATABASE_URL: postgres://imp:${POSTGRES_PASSWORD}@postgres:5432/imp
+    depends_on:
+      postgres:
+        condition: service_healthy
     volumes: [data:/data]
     mem_limit: 256m
+
+  restore:
+    image: litestream/litestream:0.3
+    profiles: [backup]
+    command: restore -config /etc/litestream.yml -if-db-not-exists -if-replica-exists /data/imp.sqlite
+    env_file: .env
+    volumes: [data:/data, ./litestream.yml:/etc/litestream.yml:ro]
 
   backup:
     image: litestream/litestream:0.3
@@ -23,5 +40,21 @@ services:
     env_file: .env
     volumes: [data:/data, ./litestream.yml:/etc/litestream.yml:ro]
 
+  pgdump:
+    image: postgres:17-alpine
+    profiles: [backup]
+    restart: unless-stopped
+    environment:
+      PGPASSWORD: ${POSTGRES_PASSWORD}
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - while true; do pg_dump -h postgres -U imp -Fc imp > /backups/imp-$$(date +%u).dump; sleep 86400; done
+    depends_on:
+      postgres:
+        condition: service_healthy
+    volumes: [backups:/backups]
+
 volumes:
   data:
+  postgres:
+  backups:

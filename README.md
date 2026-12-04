@@ -2,7 +2,7 @@
 
 A small Discord agent for a private server. Mention it or reply to it and it answers, using the server's history, the web, and a scratch workspace where it reads attachments and makes files.
 
-It is one Rust binary on [nanocode](https://github.com/nanocodexyz/nanocode), with SQLite for everything it stores. It uses about 40 MB of memory and runs on the smallest VM.
+It is one Rust binary on [nanocode](https://github.com/nanocodexyz/nanocode). Like Pyramid, it keeps nanocode's sessions and workspaces in Postgres; the Discord message archive is a SQLite file. The binary uses about 40 MB of memory and runs on a small VM beside Postgres.
 
 ## How it works
 
@@ -12,26 +12,27 @@ Discord gateway event
   -> if it mentions or replies to the bot: a turn in that channel's nanocode session
        - messages sent since the last turn are included as context
        - a follow-up while a turn runs steers it (👀)
-  -> nanocode runs the turn: Code Mode, web search, a virtual workspace, imp's tools
+  -> nanocode runs the turn: Code Mode, a virtual workspace, imp's tools
   -> the final message is posted as a reply
 ```
 
 - **One process, one executor.** imp talks to Discord (gateway and REST) with nanocode's own HTTP and WebSocket clients on nanocode's executor. [twilight-model](https://crates.io/crates/twilight-model) supplies the Discord types and permission math.
 - **One session per channel or thread.** Everyone in the channel shares the conversation, like a thread with a colleague. Each message carries its sender, and the model trusts only that.
 - **Permission scoping.** `discord_search` and `discord_read` only return channels that every reader of the current channel can read, so nothing private is repeated to a wider audience.
-- **Durable turns.** nanocode journals each turn in SQLite. After a crash or deploy, an unfinished turn resumes and its reply is posted once.
-- **A virtual workspace.** Each channel gets its own file system stored in SQLite, with nanocode's in-process shell. It runs no programs, has no network access, and cannot see the host's files or environment.
-- **Few tools.** `discord_search`, `discord_read`, `discord_react`, `discord_poll` and `attach_file`. Web search comes from the model provider.
+- **Durable turns.** nanocode journals each turn in Postgres (schema `nanocode`). After a crash or deploy, an unfinished turn resumes and its reply is posted once.
+- **A virtual workspace.** Each channel gets its own file system in Postgres (schema `workspaces`), with nanocode's in-process shell. It runs no programs, has no network access, and cannot see the host's files or environment.
+- **Few tools.** `discord_search`, `discord_read`, `discord_react`, `discord_poll` and `attach_file`, plus Pyramid's `web_search` and `read_page`: each asks a separate search model (`IMP_SEARCH_MODEL`, default `claude-sonnet-4-6`) that uses Anthropic's web search or fetch and returns a short answer with sources, so pages never enter the conversation.
 
 ## Cost
 
 | Item | Cost |
 | --- | --- |
-| VM (1 vCPU, 512 MB–1 GB) | about $4–5 a month |
+| VM (1 vCPU, 1–2 GB, with Postgres) | about $4–6 a month |
 | Backups (Litestream to S3 or R2) | cents a month |
-| Model (`claude-haiku-5-5`, low thinking) | about $0.0005–0.002 a turn in tests, more for long research |
+| Model (`claude-haiku-5-5`, low thinking) | about $0.0005–0.002 a turn in tests |
+| Web search (`claude-sonnet-4-6` plus Anthropic's search fee) | per search, only when the model searches |
 
-Every turn logs its `cost` in dollars as JSON on stdout. Change the model with `IMP_MODEL` and `IMP_THINKING`.
+Every turn logs its `cost` in dollars and the tools it called as JSON on stdout; each search logs its own token usage (`web.call`). Change the models with `IMP_MODEL`, `IMP_THINKING` and `IMP_SEARCH_MODEL`.
 
 ## Setup
 
@@ -42,7 +43,7 @@ Every turn logs its `cost` in dollars as JSON on stdout. Change the model with `
    https://discord.com/oauth2/authorize?client_id=<APPLICATION_ID>&scope=bot&permissions=563224831446080
    ```
 
-3. Copy `.env.example` to `.env` and set `DISCORD_TOKEN` and `ANTHROPIC_API_KEY`.
+3. Copy `.env.example` to `.env` and set `DISCORD_TOKEN`, `ANTHROPIC_API_KEY` and `POSTGRES_PASSWORD` (or `DATABASE_URL` outside Docker).
 
 ## Run locally
 
@@ -63,7 +64,7 @@ cp .env.example .env   # fill it in
 docker compose up -d --build
 ```
 
-To back up continuously, set the `LITESTREAM_*` values in `.env` and start with the backup profile, which first restores any database missing from the volume:
+This starts Postgres and imp. To add backups, set the `LITESTREAM_*` values in `.env` and start with the backup profile: Litestream streams the message archive to S3 or R2 (restoring it first if the volume is empty), and `pgdump` writes a daily Postgres dump into the `backups` volume, keeping one per weekday.
 
 ```sh
 docker compose --profile backup run --rm restore
@@ -75,5 +76,5 @@ docker compose --profile backup up -d --build
 ```sh
 cargo test
 cargo clippy --all-targets
-tests/smoke/run.sh   # real model turns through a fake Discord gateway and API (needs ANTHROPIC_API_KEY and Node)
+tests/smoke/run.sh   # real model turns through a fake Discord gateway and API (needs ANTHROPIC_API_KEY, DATABASE_URL and Node)
 ```

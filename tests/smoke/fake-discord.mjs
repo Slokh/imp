@@ -126,6 +126,8 @@ async function script(dispatch) {
     attachments: [{ id: '77', filename: 'scores.csv', size: 25, url: 'http://127.0.0.1:' + port + '/files/scores.csv', proxy_url: 'http://127.0.0.1:' + port + '/files/scores.csv', content_type: 'text/csv' }],
   }))
   await until(() => sent.some((payload) => payload.message_reference?.message_id === '2003'), 90_000)
+  dispatch('MESSAGE_CREATE', message('2004', '10', alex, '<@900> what is the latest stable Rust release and when did it come out? check the web'))
+  await until(() => sent.some((payload) => payload.message_reference?.message_id === '2004'), 120_000)
   out({ done: true })
   process.exit(0)
 }

@@ -130,7 +130,7 @@ dependencies = [
  "nanocode-executor",
  "nanocode-http",
  "nanocode-shell",
- "nanocode-store-sqlite",
+ "nanocode-store-sql",
  "nanocode-sync",
  "nanocode-tls",
  "nanocode-websocket",
@@ -972,6 +972,24 @@ dependencies = [
  "nanocode-zstd",
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "nanocode-store-sql"
+version = "0.7.0"
+source = "git+https://github.com/nanocodexyz/nanocode.git?rev=9b82cb2edca894c3d785162a6328c88cc120edf8#9b82cb2edca894c3d785162a6328c88cc120edf8"
+dependencies = [
+ "nanocode-digest",
+ "nanocode-durability-core",
+ "nanocode-executor",
+ "nanocode-io",
+ "nanocode-log-query",
+ "nanocode-platform",
+ "nanocode-sync",
+ "nanocode-sys",
+ "nanocode-tls",
+ "nanocode-zstd",
+ "rustls",
 ]
 
 [[package]]

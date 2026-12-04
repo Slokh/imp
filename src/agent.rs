@@ -51,13 +51,7 @@ const KEEP_TOOL_RESULTS: usize = 12;
 const CLEAR_TOOL_RESULTS_AT_TOKENS: u64 = 100_000;
 
 pub async fn runtime(app: &Arc<App>) -> Result<(Nanocode, SessionStore), String> {
-    let directory = app.config.data_dir.join("sessions");
-    std::fs::create_dir_all(&directory).map_err(|error| error.to_string())?;
-    let (store, logs) = nanocode::gates::gate_sessions(
-        nanocode::gates::home_gates(&directory).await.map_err(|error| error.to_string())?,
-        Arc::new(nanocode::gates::ClaudeExtract::new(Vec::new())),
-    );
-    let store = nanocode::session_store(store).map_err(|error| error.to_string())?;
+    let store = crate::postgres::sessions(&app.config.database_url).await?;
     let factory_app = Arc::clone(app);
     let client = nanocode::ClaudeClient::with_api_key(app.config.endpoint.clone(), app.config.api_key.clone());
     let claude = ClaudeHarness::new(client).configure_for(|_, builder| {
@@ -73,7 +67,6 @@ pub async fn runtime(app: &Arc<App>) -> Result<(Nanocode, SessionStore), String>
         .without_cua()
         .without_runners()
         .durability(store.clone())
-        .gate_turns(Arc::clone(logs.facts()))
         .instructions(INSTRUCTIONS)
         .tools_factory(move |handle| session_tools(&factory_app, handle.session_id()))
         .for_backend::<Claude>()
@@ -91,8 +84,10 @@ fn session_tools(app: &Arc<App>, session: &str) -> Result<Tools, ToolsBuildError
         .workspace(session, channel)
         .map_err(|error| ToolsBuildError::HostInitialization(error.to_string()))?;
     let mut builder = nanocode::claude::host_tools(root, Arc::new(workspace.clone()), Arc::new(workspace))?
-        .into_builder()
-        .web_search(true);
+        .into_builder();
+    for tool in app.web.tools() {
+        builder = builder.tool(tool);
+    }
     for tool in tools::all(app) {
         builder = builder.tool(tool);
     }
@@ -257,18 +252,18 @@ impl Agents {
             *running.lock().expect("running lock") = Some(started.control());
 
             let mut result = std::pin::pin!(started.result());
-            let mut cost: Option<Value> = None;
+            let mut seen = Seen::default();
             let result = loop {
                 nanocode_sync::select! {
-                    Some(event) = events.recv() => observe(&event, &mut cost),
+                    Some(event) = events.recv() => seen.observe(&event),
                     result = &mut result => break result,
                 }
             };
             while let Some(event) = events.try_recv() {
-                observe(&event, &mut cost);
+                seen.observe(&event);
             }
             let result = result.map_err(|error| error.to_string())?;
-            crate::log(json!({ "event": "turn.completed", "channel": channel, "request": request, "cost": cost }));
+            crate::log(json!({ "event": "turn.completed", "channel": channel, "request": request, "cost": seen.cost, "tools": seen.tools }));
             Ok::<_, String>(result.final_message().to_owned())
         }
         .await;
@@ -373,10 +368,23 @@ impl Agents {
     }
 }
 
-fn observe(event: &nanocode::agent::events::AgentEvent, cost: &mut Option<Value>) {
-    if matches!(event.kind, nanocode::agent::events::AgentEventKind::RunCompleted) {
+#[derive(Default)]
+struct Seen {
+    cost: Option<Value>,
+    tools: Vec<String>,
+}
+
+impl Seen {
+    fn observe(&mut self, event: &nanocode::agent::events::AgentEvent) {
+        use nanocode::agent::events::AgentEventKind;
+        if !matches!(event.kind, AgentEventKind::RunCompleted | AgentEventKind::ToolCall) {
+            return;
+        }
         let payload: Value = serde_json::from_str(event.payload.get()).unwrap_or_default();
-        *cost = payload.get("cost_usd").cloned();
+        match event.kind {
+            AgentEventKind::RunCompleted => self.cost = payload.get("cost_usd").cloned(),
+            _ => self.tools.extend(payload["tool"].as_str().map(str::to_owned)),
+        }
     }
 }
 

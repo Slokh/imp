@@ -1,10 +1,4 @@
 dbs:
   - path: /data/imp.sqlite
     replicas:
-      - url: ${LITESTREAM_REPLICA_URL}/imp
-  - path: /data/workspaces.sqlite
-    replicas:
-      - url: ${LITESTREAM_REPLICA_URL}/workspaces
-  - path: /data/sessions/gates.sqlite
-    replicas:
-      - url: ${LITESTREAM_REPLICA_URL}/sessions
+      - url: ${LITESTREAM_REPLICA_URL}

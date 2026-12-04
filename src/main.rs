@@ -4,8 +4,10 @@ mod archive;
 mod config;
 mod db;
 mod discord;
+mod postgres;
 mod text;
 mod tools;
+mod web;
 mod workspace;
 
 use std::{collections::HashSet, sync::Arc};
@@ -41,11 +43,12 @@ async fn run(backfill: bool) -> Result<(), String> {
     let config = Config::load(|name| std::env::var(name).ok())?;
     std::fs::create_dir_all(&config.data_dir).map_err(|error| error.to_string())?;
     let db = Db::open(&config.data_dir.join("imp.sqlite")).map_err(|error| error.to_string())?;
-    let store = workspace::store(&config.data_dir.join("workspaces.sqlite")).await.map_err(|error| error.to_string())?;
+    let store = postgres::workspaces(&config.database_url).await?;
+    let web = web::Web::new(&config)?;
     let rest = Rest::new(&config.discord_token, &config.discord_api).map_err(|error| error.to_string())?;
     let token = config.discord_token.clone();
     let gateway_url = config.discord_gateway.clone();
-    let app = Arc::new(App::new(config, db, rest, store));
+    let app = Arc::new(App::new(config, db, rest, store, web));
     let agents = agent::Agents::new(Arc::clone(&app), agent::runtime(&app).await?);
 
     let (events, mut inbox) = unbounded::channel();

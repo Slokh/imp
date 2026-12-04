@@ -12,7 +12,7 @@ nanocode = { git = "https://github.com/nanocodexyz/nanocode.git", rev = "9b82cb2
 nanocode-executor = { git = "https://github.com/nanocodexyz/nanocode.git", rev = "9b82cb2edca894c3d785162a6328c88cc120edf8" }
 nanocode-http = { git = "https://github.com/nanocodexyz/nanocode.git", rev = "9b82cb2edca894c3d785162a6328c88cc120edf8" }
 nanocode-shell = { git = "https://github.com/nanocodexyz/nanocode.git", rev = "9b82cb2edca894c3d785162a6328c88cc120edf8" }
-nanocode-store-sqlite = { git = "https://github.com/nanocodexyz/nanocode.git", rev = "9b82cb2edca894c3d785162a6328c88cc120edf8" }
+nanocode-store-sql = { git = "https://github.com/nanocodexyz/nanocode.git", rev = "9b82cb2edca894c3d785162a6328c88cc120edf8" }
 nanocode-tls = { git = "https://github.com/nanocodexyz/nanocode.git", rev = "9b82cb2edca894c3d785162a6328c88cc120edf8" }
 nanocode-sync = { git = "https://github.com/nanocodexyz/nanocode.git", rev = "9b82cb2edca894c3d785162a6328c88cc120edf8" }
 nanocode-websocket = { git = "https://github.com/nanocodexyz/nanocode.git", rev = "9b82cb2edca894c3d785162a6328c88cc120edf8" }

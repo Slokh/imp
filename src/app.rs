@@ -19,6 +19,7 @@ pub struct App {
     pub db: Mutex<Db>,
     pub rest: Rest,
     pub store: Arc<dyn Store>,
+    pub web: Arc<crate::web::Web>,
     turns: Mutex<HashMap<String, Arc<Turn>>>,
     workspaces: Mutex<HashMap<String, (PathBuf, Workspace)>>,
 }
@@ -33,8 +34,9 @@ pub struct Turn {
 }
 
 impl App {
-    pub fn new(config: Config, db: Db, rest: Rest, store: Arc<dyn Store>) -> Self {
+    pub fn new(config: Config, db: Db, rest: Rest, store: Arc<dyn Store>, web: Arc<crate::web::Web>) -> Self {
         Self {
+            web,
             cache: Mutex::new(Cache::default()),
             config,
             db: Mutex::new(db),

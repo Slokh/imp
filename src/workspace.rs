@@ -1,9 +1,8 @@
-use std::{io, path::PathBuf, rc::Rc, sync::Arc, time::Duration};
+use std::{io, path::PathBuf, rc::Rc, sync::Arc};
 
 use nanocode_shell::{Commands, FileSystem, HostInfo, Identity, Limits, Machine, NoCommands};
-use nanocode_store_sqlite::{Sqlite, Synchronous};
 use nanocode_workspace::{Config, Platform, Workspace};
-use nanocode_workspace_fs::{Caps, SqlStore, Store, WorkspaceFs};
+use nanocode_workspace_fs::{Caps, Store, WorkspaceFs};
 
 const CAPS: Caps = Caps {
     file_bytes: 32 << 20,
@@ -21,12 +20,6 @@ const LIMITS: Limits = Limits {
 };
 const DIRECTORY: u32 = 0o755;
 const PATH: &str = "/usr/local/bin:/usr/bin:/bin";
-
-pub async fn store(path: &std::path::Path) -> io::Result<Arc<dyn Store>> {
-    let host = Sqlite::waiting(path, Synchronous::Normal, Duration::from_secs(5)).map_err(io::Error::other)?;
-    let migrated = SqlStore::migrate(&host).await.map_err(io::Error::other)?;
-    Ok(Arc::new(SqlStore::open(Arc::new(host), &migrated)))
-}
 
 pub fn root(channel: u64) -> PathBuf {
     PathBuf::from(format!("/imp/{channel}"))
