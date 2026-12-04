@@ -1,0 +1,557 @@
+use std::collections::{HashMap, HashSet};
+
+use twilight_model::{
+    channel::{
+        Channel, ChannelType, Message,
+        permission_overwrite::{PermissionOverwrite, PermissionOverwriteType},
+    },
+    gateway::{
+        event::DispatchEvent,
+        payload::incoming::GuildCreate,
+    },
+    guild::{Member, Permissions, Role},
+    id::{
+        Id as TwilightId,
+        marker::{GuildMarker, RoleMarker, UserMarker},
+    },
+    user::User,
+};
+use twilight_util::permission_calculator::PermissionCalculator;
+
+use super::Id;
+use crate::db;
+
+const READABLE: Permissions = Permissions::VIEW_CHANNEL.union(Permissions::READ_MESSAGE_HISTORY);
+
+#[derive(Default)]
+pub struct Cache {
+    pub me: Option<Id>,
+    pub my_name: String,
+    guilds: HashMap<Id, Guild>,
+    channel_guild: HashMap<Id, Id>,
+}
+
+pub struct Guild {
+    pub id: Id,
+    pub name: String,
+    pub emojis: Vec<String>,
+    owner: Id,
+    roles: HashMap<Id, Role>,
+    channels: HashMap<Id, Channel>,
+    members: HashMap<Id, Person>,
+    /// Every member chunk asked for on GUILD_CREATE has arrived. Until then the
+    /// member list is partial, so no channel's audience can be known.
+    members_ready: bool,
+}
+
+#[derive(Clone)]
+struct Person {
+    name: String,
+    roles: Vec<Id>,
+    username: String,
+}
+
+impl Cache {
+    pub fn apply(&mut self, event: &DispatchEvent) -> Option<Id> {
+        match event {
+            DispatchEvent::Ready(ready) => {
+                self.me = Some(ready.user.id.get());
+                self.my_name = ready.user.name.clone();
+            }
+            DispatchEvent::GuildCreate(created) => {
+                if let GuildCreate::Available(guild) = created.as_ref() {
+                    let id = guild.id.get();
+                    let mut cached = Guild {
+                        id,
+                        name: guild.name.clone(),
+                        emojis: emojis(&guild.emojis),
+                        owner: guild.owner_id.get(),
+                        roles: guild.roles.iter().map(|role| (role.id.get(), role.clone())).collect(),
+                        channels: HashMap::new(),
+                        members: HashMap::new(),
+                        members_ready: false,
+                    };
+                    for member in &guild.members {
+                        cached.members.insert(member.user.id.get(), person(member));
+                    }
+                    self.guilds.insert(id, cached);
+                    for channel in guild.channels.iter().chain(guild.threads.iter()) {
+                        self.put_channel(id, channel.clone());
+                    }
+                    return Some(id);
+                }
+            }
+            DispatchEvent::GuildUpdate(update) => {
+                if let Some(guild) = self.guilds.get_mut(&update.id.get()) {
+                    guild.name.clone_from(&update.name);
+                    guild.owner = update.owner_id.get();
+                }
+            }
+            DispatchEvent::GuildEmojisUpdate(update) => {
+                if let Some(guild) = self.guilds.get_mut(&update.guild_id.get()) {
+                    guild.emojis = emojis(&update.emojis);
+                }
+            }
+            DispatchEvent::GuildDelete(deleted) => {
+                let id = deleted.id.get();
+                self.guilds.remove(&id);
+                self.channel_guild.retain(|_, guild| *guild != id);
+            }
+            DispatchEvent::ChannelCreate(channel) => self.put_any(&channel.0),
+            DispatchEvent::ChannelUpdate(channel) => self.put_any(&channel.0),
+            DispatchEvent::ThreadCreate(channel) => self.put_any(&channel.0),
+            DispatchEvent::ThreadUpdate(channel) => self.put_any(&channel.0),
+            DispatchEvent::ChannelDelete(channel) => self.remove_channel(channel.0.id.get()),
+            DispatchEvent::ThreadDelete(thread) => self.remove_channel(thread.id.get()),
+            DispatchEvent::ThreadListSync(sync) => {
+                for thread in &sync.threads {
+                    self.put_channel(sync.guild_id.get(), thread.clone());
+                }
+            }
+            DispatchEvent::RoleCreate(role) => self.put_role(role.guild_id, &role.role),
+            DispatchEvent::RoleUpdate(role) => self.put_role(role.guild_id, &role.role),
+            DispatchEvent::RoleDelete(role) => {
+                if let Some(guild) = self.guilds.get_mut(&role.guild_id.get()) {
+                    guild.roles.remove(&role.role_id.get());
+                }
+            }
+            DispatchEvent::MemberAdd(member) => self.put_member(member.guild_id, &member.member),
+            DispatchEvent::MemberUpdate(update) => {
+                if let Some(guild) = self.guilds.get_mut(&update.guild_id.get()) {
+                    guild.members.insert(
+                        update.user.id.get(),
+                        Person {
+                            name: update.nick.clone().unwrap_or_else(|| user_name(&update.user)),
+                            roles: update.roles.iter().map(|role| role.get()).collect(),
+                            username: update.user.name.clone(),
+                        },
+                    );
+                }
+            }
+            DispatchEvent::MemberRemove(removed) => {
+                if let Some(guild) = self.guilds.get_mut(&removed.guild_id.get()) {
+                    guild.members.remove(&removed.user.id.get());
+                }
+            }
+            DispatchEvent::MemberChunk(chunk) => {
+                for member in &chunk.members {
+                    self.put_member(chunk.guild_id, member);
+                }
+                if chunk.chunk_index + 1 >= chunk.chunk_count
+                    && let Some(guild) = self.guilds.get_mut(&chunk.guild_id.get())
+                {
+                    guild.members_ready = true;
+                }
+            }
+            _ => {}
+        }
+        None
+    }
+
+    pub fn put_any(&mut self, channel: &Channel) {
+        if let Some(guild) = channel.guild_id {
+            self.put_channel(guild.get(), channel.clone());
+        }
+    }
+
+    fn put_channel(&mut self, guild_id: Id, channel: Channel) {
+        let id = channel.id.get();
+        if let Some(guild) = self.guilds.get_mut(&guild_id) {
+            guild.channels.insert(id, channel);
+            self.channel_guild.insert(id, guild_id);
+        }
+    }
+
+    fn remove_channel(&mut self, id: Id) {
+        if let Some(guild) = self.channel_guild.remove(&id).and_then(|guild| self.guilds.get_mut(&guild)) {
+            guild.channels.remove(&id);
+        }
+    }
+
+    fn put_role(&mut self, guild_id: TwilightId<GuildMarker>, role: &Role) {
+        if let Some(guild) = self.guilds.get_mut(&guild_id.get()) {
+            guild.roles.insert(role.id.get(), role.clone());
+        }
+    }
+
+    fn put_member(&mut self, guild_id: TwilightId<GuildMarker>, member: &Member) {
+        if let Some(guild) = self.guilds.get_mut(&guild_id.get()) {
+            guild.members.insert(member.user.id.get(), person(member));
+        }
+    }
+
+    pub fn guild_of(&self, channel_id: Id) -> Option<&Guild> {
+        self.channel_guild.get(&channel_id).and_then(|guild| self.guilds.get(guild))
+    }
+
+    pub fn guild(&self, id: Id) -> Option<&Guild> {
+        self.guilds.get(&id)
+    }
+
+    pub fn convert(&self, message: &Message) -> db::Message {
+        let guild = message.guild_id.and_then(|id| self.guilds.get(&id.get()));
+        let author_name = message
+            .member
+            .as_ref()
+            .and_then(|member| member.nick.clone())
+            .or_else(|| guild.and_then(|guild| guild.members.get(&message.author.id.get())).map(|person| person.name.clone()))
+            .unwrap_or_else(|| user_name(&message.author));
+
+        db::Message {
+            attachments: message
+                .attachments
+                .iter()
+                .map(|file| db::Attachment {
+                    kind: file.content_type.clone(),
+                    name: file.filename.clone(),
+                    size: file.size,
+                    url: file.url.clone(),
+                })
+                .collect(),
+            author_id: message.author.id.to_string(),
+            author_name,
+            bot: message.author.bot,
+            channel_id: message.channel_id.to_string(),
+            content: with_previews(self.clean(guild, message), message),
+            created_at: message.timestamp.as_micros() / 1000,
+            guild_id: message.guild_id.map(|id| id.to_string()),
+            id: message.id.to_string(),
+            reply_to: message.reference.as_ref().and_then(|reference| reference.message_id).map(|id| id.to_string()),
+        }
+    }
+
+    fn clean(&self, guild: Option<&Guild>, message: &Message) -> String {
+        let mut out = String::with_capacity(message.content.len());
+        let mut rest = message.content.as_str();
+        while let Some(start) = rest.find('<') {
+            out.push_str(&rest[..start]);
+            rest = &rest[start..];
+            let Some(end) = rest.find('>') else { break };
+            let token = &rest[1..end];
+            let replaced = mention(token).and_then(|(kind, id)| match kind {
+                '@' => message
+                    .mentions
+                    .iter()
+                    .find(|user| user.id.get() == id)
+                    .map(|user| user.member.as_ref().and_then(|member| member.nick.clone()).unwrap_or_else(|| user.name.clone()))
+                    .or_else(|| guild.and_then(|guild| guild.members.get(&id)).map(|person| person.name.clone()))
+                    .map(|name| format!("@{name}")),
+                '#' => guild.and_then(|guild| guild.channels.get(&id)).and_then(|channel| channel.name.clone()).map(|name| format!("#{name}")),
+                '&' => guild.and_then(|guild| guild.roles.get(&id)).map(|role| format!("@{}", role.name)),
+                _ => None,
+            });
+            match replaced {
+                Some(text) => {
+                    out.push_str(&text);
+                    rest = &rest[end + 1..];
+                }
+                None => {
+                    out.push('<');
+                    rest = &rest[1..];
+                }
+            }
+        }
+        out.push_str(rest);
+        out
+    }
+
+    pub fn can_read(&self, guild: &Guild, channel_id: Id, user_id: Id) -> bool {
+        let Some(channel) = guild.channels.get(&channel_id) else { return false };
+        let Some(person) = guild.members.get(&user_id) else { return false };
+        let base = channel
+            .parent_id
+            .filter(|_| is_thread(channel.kind))
+            .and_then(|parent| guild.channels.get(&parent.get()))
+            .unwrap_or(channel);
+
+        let everyone = guild.roles.get(&guild.id).map_or(Permissions::empty(), |role| role.permissions);
+        let roles: Vec<(TwilightId<RoleMarker>, Permissions)> = person
+            .roles
+            .iter()
+            .filter_map(|role| guild.roles.get(role))
+            .map(|role| (role.id, role.permissions))
+            .collect();
+        let overwrites: &[PermissionOverwrite] = base.permission_overwrites.as_deref().unwrap_or(&[]);
+        PermissionCalculator::new(
+            TwilightId::<GuildMarker>::new(guild.id),
+            TwilightId::<UserMarker>::new(user_id),
+            everyone,
+            &roles,
+        )
+        .owner_id(TwilightId::new(guild.owner))
+        .in_channel(base.kind, overwrites)
+        .contains(READABLE)
+    }
+
+    /// The channels everyone who can read `from` can also read, or None while the
+    /// member list is still loading and the audience can't be known yet.
+    pub fn searchable(&self, from: Id) -> Option<Vec<String>> {
+        let Some(guild) = self.guild_of(from) else { return Some(vec![from.to_string()]) };
+        if !guild.members_ready {
+            return None;
+        }
+        // Members with the same roles read the same channels, unless a channel names
+        // them in an overwrite or they own the server, so one of each role set will do.
+        let personal: HashSet<Id> = guild
+            .channels
+            .values()
+            .flat_map(|channel| channel.permission_overwrites.iter().flatten())
+            .filter(|overwrite| overwrite.kind == PermissionOverwriteType::Member)
+            .map(|overwrite| overwrite.id.get())
+            .collect();
+        let mut role_sets = HashSet::new();
+        let audience: Vec<Id> = guild
+            .members
+            .iter()
+            .filter(|(id, person)| {
+                if **id == guild.owner || personal.contains(*id) {
+                    return true;
+                }
+                let mut roles = person.roles.clone();
+                roles.sort_unstable();
+                role_sets.insert(roles)
+            })
+            .map(|(id, _)| *id)
+            .filter(|member| self.can_read(guild, from, *member))
+            .collect();
+
+        let mut ids = vec![from.to_string()];
+        for channel in guild.channels.values() {
+            let id = channel.id.get();
+            if id == from || !is_text(channel.kind) || channel.kind == ChannelType::PrivateThread {
+                continue;
+            }
+            if audience.iter().all(|member| self.can_read(guild, id, *member)) {
+                ids.push(id.to_string());
+            }
+        }
+        Some(ids)
+    }
+
+    /// Channels imp can read that hold threads (text, announcement, forum and media).
+    pub fn thread_parents(&self, guild: Id) -> Vec<Id> {
+        let (Some(me), Some(guild)) = (self.me, self.guilds.get(&guild)) else { return Vec::new() };
+        guild.channels.keys().copied().filter(|id| guild.is_parent(*id) && self.can_read(guild, *id, me)).collect()
+    }
+
+    pub fn readable_by_me(&self, guild: &Guild) -> Vec<Id> {
+        let Some(me) = self.me else { return Vec::new() };
+        guild
+            .channels
+            .values()
+            .filter(|channel| is_text(channel.kind) && channel.kind != ChannelType::PrivateThread)
+            .map(|channel| channel.id.get())
+            .filter(|id| self.can_read(guild, *id, me))
+            .collect()
+    }
+}
+
+pub struct ChannelRow {
+    pub guild: String,
+    pub id: String,
+    pub kind: String,
+    pub name: String,
+    pub parent: Option<String>,
+}
+
+impl Cache {
+    pub fn channel_rows(&self, guild: Id, only: Option<&[Id]>) -> Vec<ChannelRow> {
+        let Some(found) = self.guilds.get(&guild) else { return Vec::new() };
+        found
+            .channels
+            .values()
+            .filter(|channel| only.is_none_or(|ids| ids.contains(&channel.id.get())))
+            .map(|channel| ChannelRow {
+                guild: guild.to_string(),
+                id: channel.id.to_string(),
+                kind: kind_name(channel.kind).to_owned(),
+                name: channel.name.clone().unwrap_or_default(),
+                parent: channel.parent_id.map(|parent| parent.to_string()),
+            })
+            .collect()
+    }
+}
+
+fn kind_name(kind: ChannelType) -> &'static str {
+    match kind {
+        ChannelType::GuildText => "text",
+        ChannelType::GuildVoice => "voice",
+        ChannelType::GuildCategory => "category",
+        ChannelType::GuildAnnouncement => "announcement",
+        ChannelType::AnnouncementThread | ChannelType::PublicThread => "thread",
+        ChannelType::PrivateThread => "private_thread",
+        ChannelType::GuildStageVoice => "stage",
+        ChannelType::GuildForum => "forum",
+        ChannelType::GuildMedia => "media",
+        _ => "other",
+    }
+}
+
+fn emojis(list: &[twilight_model::guild::Emoji]) -> Vec<String> {
+    list.iter()
+        .filter(|emoji| emoji.available)
+        .map(|emoji| format!("<{}:{}:{}>", if emoji.animated { "a" } else { "" }, emoji.name, emoji.id))
+        .collect()
+}
+
+fn with_previews(mut content: String, message: &Message) -> String {
+    for embed in &message.embeds {
+        let parts: Vec<&str> = [embed.title.as_deref(), embed.description.as_deref()].into_iter().flatten().filter(|part| !part.trim().is_empty()).collect();
+        if parts.is_empty() {
+            continue;
+        }
+        if !content.is_empty() {
+            content.push('\n');
+        }
+        content.push_str(&format!("[link preview: {}]", parts.join(" — ")));
+    }
+    content
+}
+
+impl Guild {
+    /// A channel that can hold threads.
+    pub fn is_parent(&self, id: Id) -> bool {
+        self.channels.get(&id).is_some_and(|channel| {
+            matches!(channel.kind, ChannelType::GuildText | ChannelType::GuildAnnouncement | ChannelType::GuildForum | ChannelType::GuildMedia)
+        })
+    }
+
+    pub fn channel_name(&self, id: Id) -> Option<&str> {
+        self.channels.get(&id).and_then(|channel| channel.name.as_deref())
+    }
+
+    pub fn find_channel(&self, reference: &str) -> Option<Id> {
+        let wanted = reference.trim().trim_start_matches("<#").trim_end_matches('>').trim_start_matches('#').to_lowercase();
+        self.channels
+            .values()
+            .find(|channel| channel.id.to_string() == wanted || channel.name.as_deref().is_some_and(|name| name.to_lowercase() == wanted))
+            .map(|channel| channel.id.get())
+    }
+
+    pub fn find_members(&self, reference: &str) -> Vec<String> {
+        let wanted = reference.trim().trim_start_matches("<@").trim_start_matches('!').trim_end_matches('>').trim_start_matches('@').to_lowercase();
+        self.members
+            .iter()
+            .filter(|(id, person)| {
+                id.to_string() == wanted
+                    || person.username.to_lowercase() == wanted
+                    || person.name.to_lowercase().contains(&wanted)
+            })
+            .map(|(id, _)| id.to_string())
+            .collect()
+    }
+}
+
+pub fn is_thread(kind: ChannelType) -> bool {
+    matches!(kind, ChannelType::PublicThread | ChannelType::PrivateThread | ChannelType::AnnouncementThread)
+}
+
+pub fn is_text(kind: ChannelType) -> bool {
+    matches!(
+        kind,
+        ChannelType::GuildText
+            | ChannelType::GuildAnnouncement
+            | ChannelType::GuildVoice
+            | ChannelType::GuildStageVoice
+            | ChannelType::PublicThread
+            | ChannelType::PrivateThread
+            | ChannelType::AnnouncementThread
+    )
+}
+
+fn mention(token: &str) -> Option<(char, Id)> {
+    let (kind, id) = if let Some(id) = token.strip_prefix("@&") {
+        ('&', id)
+    } else if let Some(id) = token.strip_prefix("@!") {
+        ('@', id)
+    } else if let Some(id) = token.strip_prefix('@') {
+        ('@', id)
+    } else {
+        ('#', token.strip_prefix('#')?)
+    };
+    id.parse().ok().map(|id| (kind, id))
+}
+
+fn person(member: &Member) -> Person {
+    Person {
+        name: member.nick.clone().unwrap_or_else(|| user_name(&member.user)),
+        roles: member.roles.iter().map(|role| role.get()).collect(),
+        username: member.user.name.clone(),
+    }
+}
+
+fn user_name(user: &User) -> String {
+    user.global_name.clone().unwrap_or_else(|| user.name.clone())
+}
+
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    const GUILD: Id = 1;
+    const GENERAL: Id = 10;
+    const MODS: Id = 11;
+    const MOD_ROLE: Id = 2;
+
+    fn role(id: Id, permissions: Permissions) -> Role {
+        serde_json::from_value(json!({
+            "id": id.to_string(), "name": "r", "color": 0, "hoist": false, "managed": false,
+            "mentionable": false, "permissions": permissions.bits().to_string(), "position": 0, "flags": 0,
+        }))
+        .unwrap()
+    }
+
+    fn channel(id: Id, name: &str, hidden_from_everyone_but: Option<Id>) -> Channel {
+        let overwrites = match hidden_from_everyone_but {
+            None => json!([]),
+            Some(role) => json!([
+                { "id": GUILD.to_string(), "type": 0, "allow": "0", "deny": Permissions::VIEW_CHANNEL.bits().to_string() },
+                { "id": role.to_string(), "type": 0, "allow": Permissions::VIEW_CHANNEL.bits().to_string(), "deny": "0" },
+            ]),
+        };
+        serde_json::from_value(json!({ "id": id.to_string(), "type": 0, "name": name, "guild_id": GUILD.to_string(), "permission_overwrites": overwrites })).unwrap()
+    }
+
+    fn cache(members_ready: bool) -> Cache {
+        let member = |roles: Vec<Id>| Person { name: "m".into(), roles, username: "m".into() };
+        let guild = Guild {
+            id: GUILD,
+            name: "server".into(),
+            emojis: Vec::new(),
+            owner: 99,
+            roles: HashMap::from([(GUILD, role(GUILD, READABLE)), (MOD_ROLE, role(MOD_ROLE, Permissions::empty()))]),
+            channels: HashMap::from([(GENERAL, channel(GENERAL, "general", None)), (MODS, channel(MODS, "mods", Some(MOD_ROLE)))]),
+            members: (100..200).map(|id| (id, member(Vec::new()))).chain([(5, member(vec![MOD_ROLE])), (6, member(vec![MOD_ROLE]))]).collect(),
+            members_ready,
+        };
+        Cache {
+            me: Some(5),
+            my_name: "imp".into(),
+            guilds: HashMap::from([(GUILD, guild)]),
+            channel_guild: HashMap::from([(GENERAL, GUILD), (MODS, GUILD)]),
+        }
+    }
+
+    fn sorted(ids: Option<Vec<String>>) -> Option<Vec<String>> {
+        ids.map(|mut ids| {
+            ids.sort();
+            ids
+        })
+    }
+
+    #[test]
+    fn search_scope_is_unknown_until_the_member_list_loads() {
+        assert_eq!(cache(false).searchable(GENERAL), None);
+    }
+
+    #[test]
+    fn a_public_channel_cannot_see_a_mods_channel_but_mods_see_both() {
+        let cache = cache(true);
+        assert_eq!(sorted(cache.searchable(GENERAL)), Some(vec![GENERAL.to_string()]));
+        assert_eq!(sorted(cache.searchable(MODS)), Some(vec![GENERAL.to_string(), MODS.to_string()]));
+    }
+}
+

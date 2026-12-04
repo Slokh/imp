@@ -1,0 +1,245 @@
+use std::time::Duration;
+
+use nanocode_http::{Client, Method, StatusCode};
+use serde::de::DeserializeOwned;
+use serde_json::{Value, json};
+use twilight_model::channel::{Channel, Message};
+
+use super::Id;
+
+pub const API: &str = "https://discord.com/api/v10";
+const ATTEMPTS: usize = 5;
+
+#[derive(Debug)]
+pub struct Error(pub String);
+
+impl std::fmt::Display for Error {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for Error {}
+
+pub type Result<T> = std::result::Result<T, Error>;
+
+pub struct File {
+    pub bytes: Vec<u8>,
+    pub name: String,
+}
+
+pub struct Rest {
+    api: String,
+    client: Client,
+    token: String,
+}
+
+enum Body<'a> {
+    Empty,
+    Json(&'a Value),
+    Multipart(&'a Value, &'a [File]),
+}
+
+impl Rest {
+    pub fn new(token: &str, api: &str) -> Result<Self> {
+        let client = Client::builder()
+            .user_agent("DiscordBot (https://github.com/Slokh/imp, 0.1)")
+            .build()
+            .map_err(|error| Error(error.to_string()))?;
+        Ok(Self { api: api.trim_end_matches('/').to_owned(), client, token: token.to_owned() })
+    }
+
+    /// Sends a request, waiting out rate limits and retrying Discord's own failures
+    /// (5xx or no response). Every write imp retries is safe to repeat: reactions and
+    /// typing are idempotent and messages carry a nonce.
+    async fn call(&self, method: Method, path: &str, body: Body<'_>) -> Result<Value> {
+        let mut failure = String::new();
+        for attempt in 0..ATTEMPTS {
+            if attempt > 0 && !failure.is_empty() {
+                nanocode_executor::sleep(Duration::from_millis(500 << attempt)).await;
+            }
+            let mut request = self
+                .client
+                .request(method.clone(), format!("{}{path}", self.api))
+                .header("authorization", format!("Bot {}", self.token));
+            request = match &body {
+                Body::Empty => request,
+                Body::Json(value) => request.json(value),
+                Body::Multipart(payload, files) => {
+                    let (boundary, bytes) = multipart(payload, files);
+                    request
+                        .header("content-type", format!("multipart/form-data; boundary={boundary}"))
+                        .body(bytes)
+                }
+            };
+
+            let response = match request.send().await {
+                Ok(response) => response,
+                Err(error) => {
+                    failure = error.to_string();
+                    continue;
+                }
+            };
+            let status = response.status();
+            let text = match response.text().await {
+                Ok(text) => text,
+                Err(error) => {
+                    failure = error.to_string();
+                    continue;
+                }
+            };
+            if status.is_server_error() {
+                failure = format!("{method} {path} returned {status}");
+                continue;
+            }
+            failure.clear();
+            if status == StatusCode::TOO_MANY_REQUESTS {
+                let wait = serde_json::from_str::<Value>(&text)
+                    .ok()
+                    .and_then(|value| value["retry_after"].as_f64())
+                    .unwrap_or(1.0);
+                nanocode_executor::sleep(Duration::from_secs_f64(wait.max(0.05))).await;
+                continue;
+            }
+            if !status.is_success() {
+                return Err(Error(format!("{method} {path} returned {status}: {text}")));
+            }
+            if text.is_empty() {
+                return Ok(Value::Null);
+            }
+            return serde_json::from_str(&text).map_err(|error| Error(error.to_string()));
+        }
+        Err(Error(if failure.is_empty() { format!("{method} {path} stayed rate limited") } else { failure }))
+    }
+
+    async fn get<T: DeserializeOwned>(&self, path: &str) -> Result<T> {
+        let value = self.call(Method::GET, path, Body::Empty).await?;
+        serde_json::from_value(value).map_err(|error| Error(error.to_string()))
+    }
+
+    pub async fn send(&self, channel: Id, payload: &Value, files: &[File]) -> Result<Value> {
+        let path = format!("/channels/{channel}/messages");
+        match files.is_empty() {
+            true => self.call(Method::POST, &path, Body::Json(payload)).await,
+            false => self.call(Method::POST, &path, Body::Multipart(payload, files)).await,
+        }
+    }
+
+    /// Replies to a message. Discord posts one message per nonce for a few minutes,
+    /// so a reply sent again after a restart doesn't appear twice.
+    pub async fn reply(&self, channel: Id, message: Id, content: &str, files: &[File], nonce: &str) -> Result<Value> {
+        let payload = json!({
+            "allowed_mentions": { "parse": [], "replied_user": true },
+            "content": content,
+            "enforce_nonce": true,
+            "message_reference": { "fail_if_not_exists": false, "message_id": message.to_string() },
+            "nonce": nonce,
+        });
+        self.send(channel, &payload, files).await
+    }
+
+    pub async fn react(&self, channel: Id, message: Id, emoji: &str) -> Result<()> {
+        let path = format!("/channels/{channel}/messages/{message}/reactions/{}/@me", encode(emoji.trim_matches(['<', '>', ':'])));
+        self.call(Method::PUT, &path, Body::Empty).await.map(drop)
+    }
+
+    pub async fn typing(&self, channel: Id) -> Result<()> {
+        self.call(Method::POST, &format!("/channels/{channel}/typing"), Body::Empty).await.map(drop)
+    }
+
+    pub async fn message(&self, channel: Id, message: Id) -> Result<Message> {
+        self.get(&format!("/channels/{channel}/messages/{message}")).await
+    }
+
+    /// Public archived threads under a channel, newest archived first: every page, or
+    /// only the first 100 when `all` is false.
+    pub async fn archived_threads(&self, channel: Id, all: bool) -> Result<Vec<Channel>> {
+        let mut found = Vec::new();
+        let mut before = String::new();
+        loop {
+            let value: Value = self.get(&format!("/channels/{channel}/threads/archived/public?limit=100{before}")).await?;
+            let threads: Vec<Channel> = serde_json::from_value(value["threads"].clone()).map_err(|error| Error(error.to_string()))?;
+            let last = value["threads"].as_array().and_then(|threads| threads.last()).and_then(|thread| thread["thread_metadata"]["archive_timestamp"].as_str()).map(str::to_owned);
+            let more = value["has_more"].as_bool().unwrap_or(false);
+            found.extend(threads);
+            match last {
+                Some(last) if more && all => before = format!("&before={}", encode(&last)),
+                _ => return Ok(found),
+            }
+        }
+    }
+
+    pub async fn messages(&self, channel: Id, before: Option<Id>) -> Result<Vec<Message>> {
+        let before = before.map(|id| format!("&before={id}")).unwrap_or_default();
+        self.get(&format!("/channels/{channel}/messages?limit=100{before}")).await
+    }
+
+    pub async fn active_threads(&self, guild: Id) -> Result<Vec<Channel>> {
+        let value: Value = self.get(&format!("/guilds/{guild}/threads/active")).await?;
+        serde_json::from_value(value["threads"].clone()).map_err(|error| Error(error.to_string()))
+    }
+
+    pub async fn download(&self, url: &str, limit: u64) -> Result<Vec<u8>> {
+        let response = self.client.get(url).send().await.map_err(|error| Error(error.to_string()))?;
+        if !response.status().is_success() {
+            return Err(Error(format!("download returned {}", response.status())));
+        }
+        if response.content_length().is_some_and(|length| length > limit) {
+            return Err(Error("the file is too large".to_owned()));
+        }
+        let bytes = response.bytes().await.map_err(|error| Error(error.to_string()))?;
+        Ok(bytes.to_vec())
+    }
+}
+
+fn multipart(payload: &Value, files: &[File]) -> (String, Vec<u8>) {
+    let boundary = format!("imp{:016x}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |time| time.as_nanos()));
+    let mut payload = payload.clone();
+    payload["attachments"] = files
+        .iter()
+        .enumerate()
+        .map(|(index, file)| json!({ "filename": file.name, "id": index }))
+        .collect();
+
+    let mut body = Vec::new();
+    body.extend_from_slice(format!("--{boundary}\r\nContent-Disposition: form-data; name=\"payload_json\"\r\nContent-Type: application/json\r\n\r\n").as_bytes());
+    body.extend_from_slice(payload.to_string().as_bytes());
+    for (index, file) in files.iter().enumerate() {
+        let name = file.name.replace(['"', '\r', '\n'], "_");
+        body.extend_from_slice(
+            format!("\r\n--{boundary}\r\nContent-Disposition: form-data; name=\"files[{index}]\"; filename=\"{name}\"\r\nContent-Type: application/octet-stream\r\n\r\n").as_bytes(),
+        );
+        body.extend_from_slice(&file.bytes);
+    }
+    body.extend_from_slice(format!("\r\n--{boundary}--\r\n").as_bytes());
+    (boundary, body)
+}
+
+fn encode(text: &str) -> String {
+    text.bytes()
+        .map(|byte| match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' | b':' => (byte as char).to_string(),
+            _ => format!("%{byte:02X}"),
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn emoji_paths_are_percent_encoded() {
+        assert_eq!(encode("👍"), "%F0%9F%91%8D");
+        assert_eq!(encode("party:123"), "party:123");
+    }
+
+    #[test]
+    fn multipart_names_each_file_in_the_payload() {
+        let (boundary, body) = multipart(&json!({ "content": "hi" }), &[File { bytes: b"a,b".to_vec(), name: "x.csv".into() }]);
+        let body = String::from_utf8(body).unwrap();
+        assert!(body.contains("\"attachments\":[{\"filename\":\"x.csv\",\"id\":0}]"));
+        assert!(body.contains("name=\"files[0]\"; filename=\"x.csv\""));
+        assert!(body.ends_with(&format!("--{boundary}--\r\n")));
+    }
+}

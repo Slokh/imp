@@ -1,25 +1,47 @@
 services:
-  restore:
-    image: litestream/litestream:0.3
-    profiles: [backup]
-    command: restore -if-db-not-exists -if-replica-exists -o /data/imp.sqlite "${LITESTREAM_REPLICA_URL}"
-    env_file: .env
-    volumes: [data:/data]
+  postgres:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+    # The superuser stays inside this container; imp connects as imp, an ordinary
+    # role that owns its database and may create its read-only imp_reader role.
+    volumes:
+      - postgres:/var/lib/postgresql/data
+      - ./postgres-init.sh:/docker-entrypoint-initdb.d/imp.sh:ro
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "postgres"]
+      interval: 5s
+      retries: 10
+    mem_limit: 384m
 
   imp:
+    # CI publishes this image from main; docker compose build builds it here instead.
+    image: ghcr.io/slokh/imp:latest
     build: .
     restart: unless-stopped
     env_file: .env
-    volumes: [data:/data]
-    mem_limit: 768m
+    environment:
+      DATABASE_URL: postgres://imp:${POSTGRES_PASSWORD}@postgres:5432/imp
+    depends_on:
+      postgres:
+        condition: service_healthy
+    mem_limit: 256m
 
-  backup:
-    image: litestream/litestream:0.3
+  pgdump:
+    image: postgres:17-alpine
     profiles: [backup]
     restart: unless-stopped
-    command: replicate /data/imp.sqlite "${LITESTREAM_REPLICA_URL}"
-    env_file: .env
-    volumes: [data:/data]
+    environment:
+      PGPASSWORD: ${POSTGRES_PASSWORD}
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - while true; do pg_dump -h postgres -U imp -d imp -Fc > /backups/imp-$$(date +%u).dump; sleep 86400; done
+    depends_on:
+      postgres:
+        condition: service_healthy
+    volumes: [backups:/backups]
 
 volumes:
-  data:
+  postgres:
+  backups:

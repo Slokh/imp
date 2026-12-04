@@ -1,0 +1,46 @@
+[package]
+name = "imp"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.97"
+license = "MIT"
+description = "A small, cheap Discord agent on nanocode"
+publish = false
+
+[dependencies]
+nanocode = { git = "https://github.com/nanocodexyz/nanocode.git", rev = "9b82cb2edca894c3d785162a6328c88cc120edf8", default-features = false, features = ["code-mode", "local-cells"] }
+nanocode-executor = { git = "https://github.com/nanocodexyz/nanocode.git", rev = "9b82cb2edca894c3d785162a6328c88cc120edf8" }
+nanocode-http = { git = "https://github.com/nanocodexyz/nanocode.git", rev = "9b82cb2edca894c3d785162a6328c88cc120edf8" }
+nanocode-shell = { git = "https://github.com/nanocodexyz/nanocode.git", rev = "9b82cb2edca894c3d785162a6328c88cc120edf8" }
+nanocode-store-sql = { git = "https://github.com/nanocodexyz/nanocode.git", rev = "9b82cb2edca894c3d785162a6328c88cc120edf8" }
+nanocode-tls = { git = "https://github.com/nanocodexyz/nanocode.git", rev = "9b82cb2edca894c3d785162a6328c88cc120edf8" }
+nanocode-sync = { git = "https://github.com/nanocodexyz/nanocode.git", rev = "9b82cb2edca894c3d785162a6328c88cc120edf8" }
+nanocode-websocket = { git = "https://github.com/nanocodexyz/nanocode.git", rev = "9b82cb2edca894c3d785162a6328c88cc120edf8" }
+nanocode-workspace = { git = "https://github.com/nanocodexyz/nanocode.git", rev = "9b82cb2edca894c3d785162a6328c88cc120edf8" }
+nanocode-workspace-fs = { git = "https://github.com/nanocodexyz/nanocode.git", rev = "9b82cb2edca894c3d785162a6328c88cc120edf8" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+twilight-model = "0.16"
+twilight-util = { version = "0.16", default-features = false, features = ["permission-calculator"] }
+
+[dev-dependencies]
+
+# nanocode builds its own forks of these crates; imp must build the same ones.
+[patch.crates-io]
+serde_derive = { git = "https://github.com/nanocodexyz/nanocode.git", rev = "9b82cb2edca894c3d785162a6328c88cc120edf8" }
+serde = { git = "https://github.com/nanocodexyz/nanocode.git", rev = "9b82cb2edca894c3d785162a6328c88cc120edf8" }
+serde_core = { git = "https://github.com/nanocodexyz/nanocode.git", rev = "9b82cb2edca894c3d785162a6328c88cc120edf8" }
+serde_json = { git = "https://github.com/nanocodexyz/nanocode.git", rev = "9b82cb2edca894c3d785162a6328c88cc120edf8" }
+rustls-platform-verifier = { git = "https://github.com/nanocodexyz/nanocode.git", rev = "9b82cb2edca894c3d785162a6328c88cc120edf8" }
+graviola = { git = "https://github.com/nanocodexyz/nanocode.git", rev = "9b82cb2edca894c3d785162a6328c88cc120edf8" }
+rustls = { git = "https://github.com/nanocodexyz/nanocode.git", rev = "9b82cb2edca894c3d785162a6328c88cc120edf8" }
+rustls-pki-types = { git = "https://github.com/nanocodexyz/nanocode.git", rev = "9b82cb2edca894c3d785162a6328c88cc120edf8" }
+rustls-webpki = { git = "https://github.com/nanocodexyz/nanocode.git", rev = "9b82cb2edca894c3d785162a6328c88cc120edf8" }
+itoa = { git = "https://github.com/nanocodexyz/nanocode.git", rev = "9b82cb2edca894c3d785162a6328c88cc120edf8" }
+memchr = { git = "https://github.com/nanocodexyz/nanocode.git", rev = "9b82cb2edca894c3d785162a6328c88cc120edf8" }
+unicode-normalization = { git = "https://github.com/nanocodexyz/nanocode.git", rev = "9b82cb2edca894c3d785162a6328c88cc120edf8" }
+
+[profile.release]
+codegen-units = 1
+lto = "thin"
+strip = true

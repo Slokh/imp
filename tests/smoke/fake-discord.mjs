@@ -1,0 +1,173 @@
+import http from 'node:http'
+import { WebSocketServer } from 'ws'
+
+const port = Number(process.env.PORT ?? 7979)
+const mode = process.env.MODE ?? 'all'
+const killAfter = Number(process.env.KILL_AFTER_MS ?? 0)
+const started = Date.now()
+const out = (line) => console.log(JSON.stringify({ t: Date.now() - started, ...line }))
+
+const bot = { id: '900', username: 'imp', global_name: null, discriminator: '0', avatar: null, public_flags: 0, bot: true }
+const sam = { id: '101', username: 'sam', global_name: 'Sam', discriminator: '0', avatar: null, public_flags: 0 }
+const alex = { id: '102', username: 'alex', global_name: 'Alex', discriminator: '0', avatar: null, public_flags: 0 }
+const VIEW = 1n << 10n, SEND = 1n << 11n, HISTORY = 1n << 16n, REACT = 1n << 6n
+const everyone = (VIEW | SEND | HISTORY | REACT).toString()
+
+const role = (id, name, permissions) => ({ id, name, permissions, color: 0, hoist: false, managed: false, mentionable: false, position: 0, flags: 0, icon: null, unicode_emoji: null })
+const channel = (id, name, overwrites = []) => ({ id, name, type: 0, guild_id: '1', position: 0, permission_overwrites: overwrites, parent_id: null, nsfw: false, topic: null, last_message_id: null, rate_limit_per_user: 0 })
+const member = (user, roles = []) => ({ user, roles, nick: null, joined_at: '2026-01-01T00:00:00.000000+00:00', deaf: false, mute: false, flags: 0, pending: false, avatar: null, premium_since: null, communication_disabled_until: null })
+
+const guild = {
+  id: '1', name: 'Test Server', owner_id: '999', icon: null, splash: null, discovery_splash: null, afk_channel_id: null, afk_timeout: 300,
+  verification_level: 0, default_message_notifications: 0, explicit_content_filter: 0, mfa_level: 0, nsfw_level: 0, premium_tier: 0,
+  preferred_locale: 'en-US', system_channel_flags: 0, features: [], emojis: [], stickers: [], application_id: null, system_channel_id: null,
+  rules_channel_id: null, vanity_url_code: null, description: null, banner: null, public_updates_channel_id: null, joined_at: '2026-01-01T00:00:00.000000+00:00',
+  large: false, unavailable: false, member_count: 3, voice_states: [], presences: [], stage_instances: [], guild_scheduled_events: [], premium_progress_bar_enabled: false,
+  roles: [role('1', '@everyone', everyone), role('5', 'mods', '0')],
+  channels: [
+    channel('10', 'general'),
+    channel('11', 'mods', [{ id: '1', type: 0, allow: '0', deny: VIEW.toString() }, { id: '5', type: 0, allow: VIEW.toString(), deny: '0' }]),
+  ],
+  threads: [],
+  members: [member(bot), member(sam, ['5']), member(alex)],
+}
+
+const byId = new Map()
+let snowflake = 5000n
+const nextId = () => (snowflake++).toString()
+let clock = Date.parse('2026-12-01T12:00:00Z')
+const message = (id, channel_id, author, content, extra = {}) => remember({
+  id, channel_id, guild_id: '1', author, content, timestamp: new Date((clock += 60_000)).toISOString().replace('Z', '000+00:00'), edited_timestamp: null, tts: false,
+  mention_everyone: false, mentions: content.includes('<@900>') ? [bot] : [], mention_roles: [], attachments: [], embeds: [], pinned: false, type: 0, flags: 0,
+  components: [], member: { roles: [], nick: null, joined_at: '2026-01-01T00:00:00.000000+00:00', deaf: false, mute: false, flags: 0 }, ...extra,
+})
+
+function remember(value) {
+  byId.set(value.id, value)
+  return value
+}
+
+const sent = []
+const server = http.createServer((request, response) => {
+  let body = ''
+  request.on('data', (chunk) => (body += chunk))
+  request.on('end', () => {
+    const url = request.url ?? ''
+    if (request.method === 'GET' && url === '/files/notes.txt') {
+      response.writeHead(200, { 'content-type': 'text/plain' })
+      return response.end('Budget for the offsite is 1200 dollars. Venue: the old mill.\n')
+    }
+    if (request.method === 'GET' && url.startsWith('/files/')) {
+      response.writeHead(200, { 'content-type': 'text/plain' })
+      return response.end('name,score\nsam,3\nalex,5\n')
+    }
+    if (request.method === 'GET' && url.includes('/threads/active')) return json(response, { threads: [], members: [] })
+    const single = url.match(/^\/channels\/\d+\/messages\/(\d+)$/)
+    if (request.method === 'GET' && single) {
+      out({ rest: 'fetch_message', id: single[1] })
+      return byId.has(single[1]) ? json(response, byId.get(single[1])) : (response.writeHead(404), response.end('{}'))
+    }
+    if (request.method === 'GET' && url.includes('/threads/archived')) return json(response, { threads: [], members: [], has_more: false })
+    if (request.method === 'GET' && url.includes('/messages')) return json(response, [])
+    if (request.method === 'POST' && url.endsWith('/typing')) return empty(response)
+    if (request.method === 'PUT' && url.includes('/reactions/')) {
+      out({ rest: 'react', url: decodeURIComponent(url) })
+      return empty(response)
+    }
+    if (request.method === 'POST' && url.endsWith('/messages')) {
+      const multipart = (request.headers['content-type'] ?? '').startsWith('multipart')
+      const payload = multipart ? JSON.parse(body.split('\r\n\r\n')[1].split('\r\n--')[0]) : JSON.parse(body)
+      const files = multipart ? [...body.matchAll(/filename="([^"]+)"/g)].map((match) => match[1]) : []
+      const fileText = multipart ? body.split('\r\n\r\n').slice(2).map((part) => part.split('\r\n--')[0]).join(' | ') : ''
+      out({ rest: 'send', channel: url.split('/')[2], reply_to: payload.message_reference?.message_id, content: payload.content, poll: payload.poll?.question?.text, mentions: payload.allowed_mentions, files, fileText: fileText.slice(0, 200) })
+      sent.push(payload)
+      return json(response, { id: nextId() })
+    }
+    out({ rest: 'unhandled', method: request.method, url })
+    response.writeHead(404)
+    response.end('{}')
+  })
+})
+const json = (response, value) => {
+  response.writeHead(200, { 'content-type': 'application/json' })
+  response.end(JSON.stringify(value))
+}
+const empty = (response) => {
+  response.writeHead(204)
+  response.end()
+}
+
+const sockets = new Set()
+let seq = 0
+const wss = new WebSocketServer({ server })
+wss.on('connection', (socket) => {
+  sockets.add(socket)
+  const send = (op, d, t = null) => socket.send(JSON.stringify({ op, d, s: op === 0 ? ++seq : null, t }))
+  const dispatch = (t, d) => send(0, d, t)
+  send(10, { heartbeat_interval: 41250 })
+  socket.on('message', (raw) => {
+    const frame = JSON.parse(raw.toString())
+    if (frame.op === 1) return send(11, null)
+    if (frame.op === 8) {
+      out({ gateway: 'request_members', guild: frame.d.guild_id })
+      return setTimeout(() => dispatch('GUILD_MEMBERS_CHUNK', { guild_id: frame.d.guild_id, members: guild.members, chunk_index: 0, chunk_count: 1, not_found: [] }), 100)
+    }
+    if (frame.op === 6) {
+      out({ gateway: 'resume', seq: frame.d.seq })
+      return dispatch('RESUMED', {})
+    }
+    if (frame.op !== 2) return
+    out({ gateway: 'identify', intents: frame.d.intents })
+    dispatch('READY', { v: 10, user: { ...bot, verified: true, mfa_enabled: false, flags: 0 }, guilds: [{ id: '1', unavailable: true }], session_id: 'sess', resume_gateway_url: 'ws://127.0.0.1:' + port, application: { id: '900', flags: 0 } })
+    dispatch('GUILD_CREATE', guild)
+    script(dispatch)
+  })
+  socket.on('close', () => sockets.delete(socket))
+})
+
+const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
+async function script(dispatch) {
+  await wait(500)
+  if (mode === 'resume') return
+  dispatch('MESSAGE_CREATE', message('1001', '10', alex, 'board game night moved to thursday 8pm at my place'))
+  dispatch('MESSAGE_CREATE', message('1002', '11', sam, 'mods only: we are banning the spam bot account tomorrow'))
+  dispatch('MESSAGE_CREATE', message('1003', '10', sam, 'nice, I will bring snacks'))
+  dispatch('MESSAGE_CREATE', message('1004', '10', sam, 'notes from the planning call', {
+    attachments: [{ id: '78', filename: 'notes.txt', size: 60, url: 'http://127.0.0.1:' + port + '/files/notes.txt', proxy_url: 'http://127.0.0.1:' + port + '/files/notes.txt', content_type: 'text/plain' }],
+  }))
+  dispatch('MESSAGE_CREATE', message('1005', '10', alex, 'lunch tomorrow?'))
+  dispatch('MESSAGE_CREATE', message('1006', '10', sam, 'yes'))
+  await wait(300)
+  if (mode === 'crash') {
+    dispatch('MESSAGE_CREATE', message('2001', '10', alex, '<@900> when is game night? search for it'))
+    return
+  }
+  dispatch('MESSAGE_CREATE', message('2001', '10', alex, '<@900> when is game night, and is anything planned in the mod channel?'))
+  await wait(1500)
+  dispatch('MESSAGE_CREATE', message('2002', '10', alex, '<@900> also react to my question with a 🎲'))
+  await until(() => sent.some((payload) => payload.message_reference?.message_id === '2001'), 90_000)
+  dispatch('MESSAGE_CREATE', message('2003', '10', sam, '<@900> here are the scores, which one has the higher score? make me a csv of it sorted descending and attach it', {
+    attachments: [{ id: '77', filename: 'scores.csv', size: 25, url: 'http://127.0.0.1:' + port + '/files/scores.csv', proxy_url: 'http://127.0.0.1:' + port + '/files/scores.csv', content_type: 'text/csv' }],
+  }))
+  await until(() => sent.some((payload) => payload.message_reference?.message_id === '2003'), 90_000)
+  dispatch('MESSAGE_CREATE', message('2004', '10', alex, '<@900> what is the latest stable Rust release and when did it come out? check the web'))
+  await until(() => sent.some((payload) => payload.message_reference?.message_id === '2004'), 120_000)
+  dispatch('MESSAGE_CREATE', message('2005', '10', alex, '<@900> how many messages has each person posted here? count them'))
+  await until(() => sent.some((payload) => payload.message_reference?.message_id === '2005'), 90_000)
+  dispatch('MESSAGE_CREATE', message('2006', '10', alex, '<@900> what budget is in the notes file sam posted earlier?'))
+  await until(() => sent.some((payload) => payload.message_reference?.message_id === '2006'), 90_000)
+  out({ done: true })
+  process.exit(0)
+}
+
+async function until(check, ms) {
+  const end = Date.now() + ms
+  while (!check() && Date.now() < end) await wait(200)
+  if (!check()) {
+    out({ timeout: true })
+    process.exit(1)
+  }
+}
+
+server.listen(port, '127.0.0.1', () => out({ listening: port }))
+if (killAfter) setTimeout(() => process.exit(0), killAfter)

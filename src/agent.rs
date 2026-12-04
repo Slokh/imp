@@ -1,0 +1,498 @@
+use std::{
+    collections::HashMap,
+    sync::{Arc, Mutex},
+    time::Duration,
+};
+
+use nanocode::{
+    Agent, AgentEvents, Claude, ClaudeHarness, Nanocode, PromptRequest, Tools, TurnControl,
+    agent::input::{Prompt, UserInput},
+    claude::RefusalFallbackScope,
+    durability::SessionStore,
+    tool_contract::ToolsBuildError,
+    tools::code_mode::CellGuard,
+};
+use nanocode_sync::{FutureExt, StreamExt, unbounded};
+use serde_json::{Value, json};
+use twilight_model::channel::Message as DiscordMessage;
+
+use crate::{
+    app::App,
+    db::{PendingTurn, TurnStatus},
+    discord::Id,
+    text, tools,
+};
+
+const INSTRUCTIONS: &str = include_str!("instructions.md");
+const IMAGE_TYPES: [&str; 4] = ["image/gif", "image/jpeg", "image/png", "image/webp"];
+const IMAGE_BYTES: u64 = 5 << 20;
+const ATTACHMENT_BYTES: u64 = 25 << 20;
+const TYPING: Duration = Duration::from_secs(8);
+const EMOJIS: usize = 60;
+const FAILED: &str = "Something went wrong on my side, so I could not finish that. Try again in a moment.";
+
+pub struct Agents {
+    app: Arc<App>,
+    runtime: Nanocode,
+    store: SessionStore,
+    sessions: Mutex<HashMap<Id, Handle>>,
+    intakes: Mutex<HashMap<Id, unbounded::Sender<DiscordMessage>>>,
+}
+
+#[derive(Clone)]
+struct Handle {
+    jobs: unbounded::Sender<PendingTurn>,
+    running: Arc<Mutex<Running>>,
+}
+
+/// The turn running in a channel, and the follow-ups steered into it. A follow-up
+/// the turn ends without reading is answered as a turn of its own.
+#[derive(Default)]
+struct Running {
+    control: Option<TurnControl>,
+    steers: Vec<PendingTurn>,
+}
+
+struct Live {
+    agent: Agent,
+    events: AgentEvents,
+}
+
+const KEEP_TOOL_RESULTS: usize = 12;
+const IN_FLIGHT: usize = 128;
+const CELL_GUARD: CellGuard = CellGuard {
+    calls_per_tool: 2_000,
+    refused_before_stop: 50,
+    failing_streak: 10,
+    failing_stall: Duration::from_secs(600),
+};
+const CLEAR_TOOL_RESULTS_AT_TOKENS: u64 = 100_000;
+
+pub async fn runtime(app: &Arc<App>) -> Result<(Nanocode, SessionStore), String> {
+    let store = crate::postgres::sessions(&app.config.database_url).await?;
+    let factory_app = Arc::clone(app);
+    let client = nanocode::ClaudeClient::with_api_key(app.config.endpoint.clone(), app.config.api_key.clone());
+    let claude = ClaudeHarness::new(client).configure_for(|_, builder| {
+        Ok(builder
+            .cache_five_minutes()
+            .refusal_fallback_scope(RefusalFallbackScope::Off)
+            .tool_result_clearing(KEEP_TOOL_RESULTS, CLEAR_TOOL_RESULTS_AT_TOKENS)
+            .steer_preempts_model(true))
+    });
+    let runtime = Nanocode::builder()
+        .claude(claude)
+        .workspace(std::env::temp_dir())
+        .without_cua()
+        .without_runners()
+        .durability(store.clone())
+        .instructions(INSTRUCTIONS)
+        .tools_factory(move |handle| session_tools(&factory_app, handle.session_id()))
+        .for_backend::<Claude>()
+        .model(app.config.model)
+        .thinking(app.config.thinking)
+        .build_async()
+        .await
+        .map_err(|error| error.to_string())?;
+    Ok((runtime, store))
+}
+
+fn session_tools(app: &Arc<App>, session: &str) -> Result<Tools, ToolsBuildError> {
+    let channel = channel_of(session).unwrap_or_default();
+    let (root, workspace) = app
+        .workspace(session, channel)
+        .map_err(|error| ToolsBuildError::HostInitialization(error.to_string()))?;
+    let mut builder = nanocode::claude::host_tools(root, Arc::new(workspace.clone()), Arc::new(workspace))?
+        .into_builder()
+        .nested_call_limit(IN_FLIGHT)
+        .cell_guard(CELL_GUARD);
+    for tool in app.web.tools() {
+        builder = builder.tool(tool);
+    }
+    for tool in tools::all(app) {
+        builder = builder.tool(tool);
+    }
+    builder.build()
+}
+
+pub fn session_id(channel: Id) -> String {
+    format!("imp-{channel}-{:08x}", fingerprint(INSTRUCTIONS))
+}
+
+fn channel_of(session: &str) -> Option<Id> {
+    session.strip_prefix("imp-")?.split('-').next()?.parse().ok()
+}
+
+pub fn fingerprint(text: &str) -> u32 {
+    text.bytes().fold(0x811c_9dc5_u32, |hash, byte| (hash ^ u32::from(byte)).wrapping_mul(0x0100_0193))
+}
+
+impl Agents {
+    pub fn new(app: Arc<App>, (runtime, store): (Nanocode, SessionStore)) -> Arc<Self> {
+        Arc::new(Self { app, runtime, sessions: Mutex::new(HashMap::new()), intakes: Mutex::new(HashMap::new()), store })
+    }
+
+    /// Takes a message addressed to imp. Each channel handles its messages one at a
+    /// time in the order they arrived, so prompts are built in order and each chat
+    /// message appears in exactly one of them.
+    pub fn enqueue(self: &Arc<Self>, message: DiscordMessage) {
+        let channel = message.channel_id.get();
+        let mut intakes = self.intakes.lock().expect("intakes lock");
+        let intake = intakes.entry(channel).or_insert_with(|| {
+            let (intake, mut inbox) = unbounded::channel::<DiscordMessage>();
+            let agents = Arc::clone(self);
+            nanocode_executor::spawn(async move {
+                while let Some(message) = inbox.next().await {
+                    agents.handle(message).await;
+                }
+            });
+            intake
+        });
+        let _ = intake.send(message);
+    }
+
+    async fn handle(self: &Arc<Self>, message: DiscordMessage) {
+        let channel = message.channel_id.get();
+        let request = message.id.get();
+        let stored = self.app.cache().convert(&message);
+        let (prompt, images) = self.prompt(&message, &stored).await;
+
+        let turn = PendingTurn { channel_id: channel.to_string(), images, prompt, request_id: request.to_string() };
+        let handle = self.session(channel);
+        let control = {
+            let mut running = handle.running.lock().expect("running lock");
+            let control = running.control.clone();
+            if control.is_some() {
+                running.steers.push(turn.clone());
+            }
+            control
+        };
+        if let Some(control) = control {
+            if control.steer_with_id(turn.request_id.clone(), input(&turn.prompt, &turn.images)).await.is_ok() {
+                let _ = self.app.rest.react(channel, request, "👀").await;
+                return;
+            }
+            handle.running.lock().expect("running lock").steers.retain(|steer| steer.request_id != turn.request_id);
+        }
+
+        if let Err(error) = self.app.db().start_turn(&turn, now()).await {
+            crate::log(json!({ "event": "turn.unsaved", "request": turn.request_id, "error": error }));
+        }
+        self.submit(channel, turn);
+    }
+
+    pub async fn resume(self: &Arc<Self>, guild_channels: impl Fn(Id) -> bool) {
+        let pending = match self.app.db().pending_turns().await {
+            Ok(pending) => pending,
+            Err(error) => return crate::log(json!({ "event": "resume.failed", "error": error })),
+        };
+        for turn in pending {
+            let Ok(channel) = turn.channel_id.parse::<Id>() else { continue };
+            if guild_channels(channel) {
+                crate::log(json!({ "event": "turn.resumed", "request": turn.request_id }));
+                self.submit(channel, turn);
+            }
+        }
+    }
+
+    fn submit(self: &Arc<Self>, channel: Id, turn: PendingTurn) {
+        let mut sessions = self.sessions.lock().expect("sessions lock");
+        let handle = sessions.entry(channel).or_insert_with(|| self.start(channel)).clone();
+        if handle.jobs.send(turn).is_err() {
+            sessions.remove(&channel);
+        }
+    }
+
+    fn session(self: &Arc<Self>, channel: Id) -> Handle {
+        self.sessions.lock().expect("sessions lock").entry(channel).or_insert_with(|| self.start(channel)).clone()
+    }
+
+    fn start(self: &Arc<Self>, channel: Id) -> Handle {
+        let (jobs, inbox) = unbounded::channel();
+        let handle = Handle { jobs, running: Arc::new(Mutex::new(Running::default())) };
+        let agents = Arc::clone(self);
+        let running = Arc::clone(&handle.running);
+        nanocode_executor::spawn(async move { agents.own(channel, inbox, running).await });
+        handle
+    }
+
+    async fn own(self: Arc<Self>, channel: Id, mut inbox: unbounded::Receiver<PendingTurn>, running: Arc<Mutex<Running>>) {
+        let session = session_id(channel);
+        let mut live: Option<Live> = None;
+
+        loop {
+            let next = nanocode_sync::select! {
+                turn = inbox.next() => turn,
+                () = nanocode_executor::sleep(self.app.config.idle) => None,
+            };
+            let turn = match next {
+                Some(turn) => turn,
+                None => {
+                    let mut sessions = self.sessions.lock().expect("sessions lock");
+                    match inbox.next().now_or_never().flatten() {
+                        Some(turn) => turn,
+                        None => {
+                            sessions.remove(&channel);
+                            break;
+                        }
+                    }
+                }
+            };
+
+            let request: Id = turn.request_id.parse().unwrap_or_default();
+            if self.app.db().turn_status(&turn.request_id).await.ok().flatten() == Some(TurnStatus::Delivered) {
+                continue;
+            }
+
+            let typing = self.typing(channel);
+            let outcome = self.run(&session, channel, request, &turn, &mut live, &running).await;
+            typing.abort();
+
+            let (text, files) = match outcome {
+                Ok(done) => done,
+                Err(error) => {
+                    crate::log(json!({ "event": "turn.failed", "channel": channel, "request": request, "error": error }));
+                    if let Some(open) = live.take() {
+                        let _ = open.agent.shutdown().await;
+                    }
+                    (FAILED.to_owned(), Vec::new())
+                }
+            };
+            self.deliver(channel, request, &text, files).await;
+        }
+
+        if let Some(open) = live {
+            let _ = open.agent.shutdown().await;
+        }
+        self.app.forget_workspace(&session);
+    }
+
+    async fn run(
+        self: &Arc<Self>,
+        session: &str,
+        channel: Id,
+        request: Id,
+        turn: &PendingTurn,
+        live: &mut Option<Live>,
+        running: &Mutex<Running>,
+    ) -> Result<(String, Vec<crate::discord::rest::File>), String> {
+        if live.is_none() {
+            *live = Some(self.open(session).await?);
+        }
+        let Live { agent, events } = live.as_mut().expect("opened");
+        while events.try_recv().is_some() {}
+
+        let state = self.app.begin(session, channel, request).map_err(|error| error.to_string())?;
+        let mut seen = Seen::default();
+        let outcome = async {
+            let prompt = input(&turn.prompt, &turn.images);
+            let started = agent
+                .prompt(PromptRequest::new(prompt).request_id(&turn.request_id))
+                .await
+                .map_err(|error| error.to_string())?;
+            running.lock().expect("running lock").control = Some(started.control());
+
+            let mut result = std::pin::pin!(started.result());
+            let result = loop {
+                nanocode_sync::select! {
+                    Some(event) = events.recv() => seen.observe(&event),
+                    result = &mut result => break result,
+                }
+            };
+            while let Some(event) = events.try_recv() {
+                seen.observe(&event);
+            }
+            let result = result.map_err(|error| error.to_string())?;
+            crate::log(json!({ "event": "turn.completed", "channel": channel, "request": request, "cost": seen.cost, "tools": seen.tools }));
+            Ok::<_, String>(result.final_message().to_owned())
+        }
+        .await;
+
+        let steers = {
+            let mut running = running.lock().expect("running lock");
+            running.control = None;
+            std::mem::take(&mut running.steers)
+        };
+        for steer in steers {
+            if seen.steered.contains(&steer.request_id) {
+                let _ = self.app.db().finish_turn(&steer.request_id, &steer.channel_id, TurnStatus::Steered, now()).await;
+            } else {
+                crate::log(json!({ "event": "steer.unread", "request": steer.request_id }));
+                let _ = self.app.db().start_turn(&steer, now()).await;
+                self.submit(channel, steer);
+            }
+        }
+        self.app.end(session);
+        Ok((outcome?, state.take_files()))
+    }
+
+    async fn open(&self, session: &str) -> Result<Live, String> {
+        let saved = self.store.record(session).await.map_err(|error| error.to_string())?;
+        let opened = match saved {
+            Some(_) => self.runtime.open_session(session).await,
+            None => self.runtime.spawn().session_id(session).build().await,
+        };
+        let (agent, events) = opened.map_err(|error| error.to_string())?;
+        agent
+            .set_auto_compact_token_limit(Some(self.app.config.compact_at))
+            .await
+            .map_err(|error| error.to_string())?;
+        Ok(Live { agent, events })
+    }
+
+    fn typing(&self, channel: Id) -> nanocode_executor::AbortHandle {
+        let app = Arc::clone(&self.app);
+        nanocode_executor::spawn(async move {
+            loop {
+                let _ = app.rest.typing(channel).await;
+                nanocode_executor::sleep(TYPING).await;
+            }
+        })
+        .abort_handle()
+    }
+
+    async fn deliver(&self, channel: Id, request: Id, text: &str, files: Vec<crate::discord::rest::File>) {
+        let parts = text::split(text, text::REPLY_LIMIT);
+        if !parts.is_empty() || !files.is_empty() {
+            let first = parts.first().map_or("", String::as_str);
+            let nonce = format!("r{request}");
+            if let Err(error) = self.app.rest.reply(channel, request, first, &files, &nonce).await {
+                crate::log(json!({ "event": "deliver.failed", "request": request, "files": files.len(), "error": error.to_string() }));
+                if !files.is_empty() {
+                    // Discord refuses an upload that is too large; the words still go out.
+                    let names = files.iter().map(|file| file.name.as_str()).collect::<Vec<_>>().join(", ");
+                    let note = format!("(Discord would not take {names}, most likely because it is too large to upload.)");
+                    let (first, note) = if first.is_empty() { (note.as_str(), None) } else { (first, Some(note.as_str())) };
+                    if let Err(error) = self.app.rest.reply(channel, request, first, &[], &nonce).await {
+                        crate::log(json!({ "event": "deliver.failed", "request": request, "error": error.to_string() }));
+                    }
+                    if let Some(note) = note {
+                        let payload = json!({ "allowed_mentions": { "parse": [] }, "content": note, "enforce_nonce": true, "nonce": format!("r{request}-f") });
+                        let _ = self.app.rest.send(channel, &payload, &[]).await;
+                    }
+                }
+            }
+            for (index, part) in parts.iter().enumerate().skip(1) {
+                let payload = json!({ "allowed_mentions": { "parse": [] }, "content": part, "enforce_nonce": true, "nonce": format!("r{request}-{index}") });
+                let _ = self.app.rest.send(channel, &payload, &[]).await;
+            }
+        }
+        let _ = self.app.db().finish_turn(&request.to_string(), &channel.to_string(), TurnStatus::Delivered, now()).await;
+    }
+
+    async fn prompt(&self, message: &DiscordMessage, stored: &crate::db::Message) -> (String, Vec<String>) {
+        let channel = message.channel_id.get();
+        let me = self.app.cache().me.map(|id| id.to_string()).unwrap_or_default();
+        let created = stored.created_at;
+
+        let db = self.app.db();
+        let key = channel.to_string();
+        let seen = db.seen_at(&key).await.ok().flatten();
+        let chat = db.recent(&key, seen, Some(created), self.app.config.context_messages).await.unwrap_or_default();
+        let parent = match stored.reply_to.as_deref() {
+            Some(id) => db.message(id).await.ok().flatten(),
+            None => None,
+        };
+        let _ = db.save_seen_at(&key, created).await;
+
+        let mut chat: Vec<_> = chat.into_iter().filter(|entry| entry.author_id != me).collect();
+        if let Some(parent) = parent.filter(|parent| parent.author_id != me && !chat.iter().any(|entry| entry.id == parent.id)) {
+            chat.insert(0, parent);
+        }
+
+        let saved = self.save_attachments(message).await;
+        let place = {
+            let cache = self.app.cache();
+            let guild = cache.guild_of(channel);
+            format!(
+                "<place server=\"{}\" channel=\"#{}\" you=\"{}\"/>",
+                text::escape(guild.map_or("", |guild| guild.name.as_str())),
+                text::escape(guild.and_then(|guild| guild.channel_name(channel)).unwrap_or_default()),
+                text::escape(&cache.my_name),
+            )
+        };
+        let mut lines = vec![format!("<now>{}</now>", text::timestamp(now())), place];
+        let emojis = self.app.cache().guild_of(channel).map(|guild| guild.emojis.iter().take(EMOJIS).cloned().collect::<Vec<_>>().join(" ")).unwrap_or_default();
+        if !emojis.is_empty() && db.emojis_seen(&key).await.ok().as_deref() != Some(emojis.as_str()) {
+            lines.push(format!("<server_emojis>Custom emojis on this server, to use in replies (as written) and reactions (as name:id): {emojis}</server_emojis>"));
+            let _ = db.save_emojis_seen(&key, &emojis).await;
+        }
+        lines.extend(chat.iter().map(|entry| text::render(entry, "chat")));
+        lines.push(text::render(stored, "message"));
+        if !saved.is_empty() {
+            lines.push(format!("Attachments saved in the workspace: {}", saved.join(", ")));
+        }
+
+        let mut images = Vec::new();
+        for file in &message.attachments {
+            let kind = file.content_type.as_deref().unwrap_or_default();
+            if IMAGE_TYPES.contains(&kind) && file.size <= IMAGE_BYTES
+                && let Ok(bytes) = self.app.rest.download(&file.url, IMAGE_BYTES).await
+            {
+                images.push(format!("data:{kind};base64,{}", text::base64(&bytes)));
+            }
+        }
+        (lines.join("\n"), images)
+    }
+
+    async fn save_attachments(&self, message: &DiscordMessage) -> Vec<String> {
+        let channel = message.channel_id.get();
+        let Ok((root, workspace)) = self.app.workspace(&session_id(channel), channel) else { return Vec::new() };
+        let mut saved = Vec::new();
+        for file in &message.attachments {
+            if file.size > ATTACHMENT_BYTES {
+                continue;
+            }
+            let Ok(bytes) = self.app.rest.download(&file.url, ATTACHMENT_BYTES).await else { continue };
+            let path = format!("{}/attachments/{}/{}", root.display(), message.id, file.filename.replace('/', "_"));
+            if workspace.write(path.as_bytes(), &bytes).await.is_ok() {
+                saved.push(path);
+            }
+        }
+        saved
+    }
+}
+
+fn input(prompt: &str, images: &[String]) -> Prompt {
+    if images.is_empty() {
+        return Prompt::new(prompt.to_owned());
+    }
+    let mut content = vec![UserInput::Text { text: prompt.to_owned() }];
+    content.extend(images.iter().map(|image_url| UserInput::Image { image_url: image_url.clone(), detail: None }));
+    Prompt::content(content)
+}
+
+#[derive(Default)]
+struct Seen {
+    cost: Option<Value>,
+    steered: Vec<String>,
+    tools: Vec<String>,
+}
+
+impl Seen {
+    fn observe(&mut self, event: &nanocode::agent::events::AgentEvent) {
+        use nanocode::agent::events::AgentEventKind;
+        if !matches!(event.kind, AgentEventKind::RunCompleted | AgentEventKind::ToolCall | AgentEventKind::RunSteered) {
+            return;
+        }
+        let payload: Value = serde_json::from_str(event.payload.get()).unwrap_or_default();
+        match event.kind {
+            AgentEventKind::RunCompleted => self.cost = payload.get("cost_usd").cloned(),
+            AgentEventKind::RunSteered => self.steered.extend(payload["message_id"].as_str().map(str::to_owned)),
+            _ => self.tools.extend(payload["tool"].as_str().map(str::to_owned)),
+        }
+    }
+}
+
+pub fn now() -> i64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |time| time.as_millis() as i64)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn session_ids_carry_their_channel() {
+        assert_eq!(channel_of(&session_id(1234)), Some(1234));
+    }
+}

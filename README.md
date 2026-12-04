@@ -1,35 +1,43 @@
 # imp
 
-A small Discord agent for a private server. Mention it or reply to it and it answers, using the server's history, the web, and a scratch workspace where it can read attachments and make files.
+A small Discord agent for a private server. Mention it or reply to it and it answers, using the server's history, the web, and a scratch workspace where it reads attachments and makes files.
 
-It is one Node process and one SQLite file, built on [nanocode-ts](https://github.com/nanocodexyz/nanocode-ts). It runs on a 1 GB VM.
+It is one Rust binary on [nanocode](https://github.com/nanocodexyz/nanocode) with one Postgres database, as in Pyramid: the message archive, turn records, nanocode's sessions and the workspaces all live there. The binary uses about 40 MB of memory and runs on a small VM beside Postgres.
 
 ## How it works
 
 ```text
-Discord message
-  -> saved to SQLite (full-text indexed)
+Discord gateway event
+  -> saved to Postgres (full-text indexed)
   -> if it mentions or replies to the bot: a turn in that channel's nanocode session
        - messages sent since the last turn are included as context
        - a follow-up while a turn runs steers it (👀)
-  -> nanocode runs the turn: Code Mode, web search, workspace, host tools
+  -> nanocode runs the turn: Code Mode, a virtual workspace, imp's tools
   -> the final message is posted as a reply
 ```
 
+- **One process, one executor.** imp talks to Discord (gateway and REST) with nanocode's own HTTP and WebSocket clients on nanocode's executor. [twilight-model](https://crates.io/crates/twilight-model) supplies the Discord types and permission math.
 - **One session per channel or thread.** Everyone in the channel shares the conversation, like a thread with a colleague. Each message carries its sender, and the model trusts only that.
 - **Permission scoping.** `discord_search` and `discord_read` only return channels that every reader of the current channel can read, so nothing private is repeated to a wider audience.
-- **Durable turns.** nanocode saves each turn as it runs. After a crash or deploy, a turn resumes where it stopped, and a finished reply is posted once.
-- **Few tools.** `discord_search`, `discord_read`, `discord_react`, `discord_poll` and `attach_file`. Everything else comes from nanocode: web search from the model provider, a simulated shell and file system for attachments and generated files, and Code Mode to run tool calls together.
+- **Durable turns.** nanocode journals each turn in Postgres (schema `nanocode`). After a crash or deploy, an unfinished turn resumes and its reply is posted once.
+- **A virtual workspace.** Each channel gets its own file system in Postgres (schema `workspaces`), with nanocode's in-process shell. It runs no programs, has no network access, and cannot see the host's files or environment.
+- **Few tools.**
+  - `discord_search` and `discord_read`: full-text search and ordered reading of the archive.
+  - `discord_sql`: one read-only SELECT over the archive for counts, rankings and activity, like Pyramid's `log_query`. It runs on its own connection in a read-only transaction as the `imp_reader` role, which can only read two views (`discord.messages`, `discord.channels`) filtered to the channels search may see; a lexer ported from Pyramid rejects anything that could change the session first.
+  - `discord_attachment`: saves an earlier message's files into the workspace, fetching fresh links from Discord.
+  - `discord_react` (by message ID or link), `discord_poll` and `attach_file`.
+  - `generate_image`: Gemini image generation and editing, when `GEMINI_API_KEY` is set.
+  - Pyramid's `web_search` and `read_page`: each asks a separate search model (`IMP_SEARCH_MODEL`, default `claude-sonnet-4-6`) that uses Anthropic's web search or fetch and returns a short answer with sources, so pages never enter the conversation.
 
 ## Cost
 
 | Item | Cost |
 | --- | --- |
-| VM (1 vCPU, 1–2 GB, for example Hetzner CX22) | about $4–6 a month |
-| Backups (Litestream to S3 or R2) | cents a month |
-| Model (`claude-haiku-5-5`, low thinking) | about $0.001 a turn in tests, more for long searches and web research |
+| VM (1 vCPU, 1–2 GB, with Postgres) | about $4–6 a month |
+| Model (`claude-haiku-5-5`, low thinking) | about $0.0005–0.002 a turn in tests |
+| Web search (`claude-sonnet-4-6` plus Anthropic's search fee) | per search, only when the model searches |
 
-Every turn logs `cost_usd` as JSON on stdout. Change the model with `IMP_MODEL` and `IMP_THINKING`, or use OpenAI models with `IMP_PROVIDER=codex`.
+Every turn logs its `cost` in dollars and the tools it called as JSON on stdout; each search logs its own token usage (`web.call`). Change the models with `IMP_MODEL`, `IMP_THINKING` and `IMP_SEARCH_MODEL`.
 
 ## Setup
 
@@ -40,16 +48,13 @@ Every turn logs `cost_usd` as JSON on stdout. Change the model with `IMP_MODEL` 
    https://discord.com/oauth2/authorize?client_id=<APPLICATION_ID>&scope=bot&permissions=563224831446080
    ```
 
-3. Copy `.env.example` to `.env` and set `DISCORD_TOKEN` and `ANTHROPIC_API_KEY`.
+3. Copy `.env.example` to `.env` and set `DISCORD_TOKEN`, `ANTHROPIC_API_KEY` and `POSTGRES_PASSWORD` (or `DATABASE_URL` outside Docker). Set `GEMINI_API_KEY` to turn on image generation. Outside Docker, imp's database user needs no superuser rights, only to own its database and create one role on first start (`imp_reader`): `CREATE ROLE imp LOGIN CREATEROLE PASSWORD '…'; CREATE DATABASE imp OWNER imp;` (as `postgres-init.sh` does for Docker Compose).
 
 ## Run locally
 
-Requires Node 24.
-
 ```sh
-npm install
-npm run backfill   # optional: archive past messages once
-npm start
+cargo run --release               # start the bot
+cargo run --release -- --backfill # optional, once: archive past messages, then exit
 ```
 
 New messages are archived while the bot runs. On each start it also catches up on messages it missed.
@@ -61,23 +66,16 @@ On any Linux VM with Docker:
 ```sh
 git clone https://github.com/Slokh/imp && cd imp
 cp .env.example .env   # fill it in
-docker compose up -d --build
+docker login ghcr.io   # a GitHub token with read:packages, since the image is private
+docker compose pull && docker compose up -d
 ```
 
-To back up the database continuously, set the `LITESTREAM_*` values in `.env` and start with the backup profile, which restores the database first when the volume is empty:
-
-```sh
-docker compose --profile backup run --rm restore
-docker compose --profile backup up -d --build
-```
-
-## Per-server guidance
-
-Write `data/AGENTS.md` (`/data/AGENTS.md` in Docker) to give the bot a persona or server-specific rules. It is appended to [the instructions](src/instructions.md) when a session opens.
+This starts Postgres and imp from the image CI builds on every push to `main` (`ghcr.io/slokh/imp`), so the VM never compiles Rust; `docker compose up -d --build` builds it on the VM instead, which needs a few GB of memory. Postgres's superuser stays inside its container: `postgres-init.sh` makes imp an ordinary role that owns its database, on the volume's first start. `docker compose --profile backup up -d` adds `pgdump`, which writes a daily dump into the `backups` volume and keeps one per weekday. The dumps stay on the VM: copy them off it, or use the provider's volume snapshots, for a backup that survives losing the VM.
 
 ## Development
 
 ```sh
-npm run check   # typecheck and unit tests
-npm run smoke   # real model turns against fake Discord objects (needs ANTHROPIC_API_KEY)
+IMP_TEST_DATABASE_URL=postgres://... cargo test   # the database test skips without it
+cargo clippy --all-targets
+tests/smoke/run.sh   # real model turns through a fake Discord gateway and API (needs ANTHROPIC_API_KEY, DATABASE_URL and Node)
 ```

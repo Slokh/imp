@@ -1,8 +1,13 @@
-FROM node:24-slim
-WORKDIR /app
-ENV NODE_ENV=production IMP_DATA_DIR=/data
-COPY package.json package-lock.json ./
-RUN npm ci --omit=dev --ignore-scripts && npm cache clean --force
+FROM rust:1.100-slim-bookworm AS build
+WORKDIR /src
+RUN apt-get update && apt-get install -y --no-install-recommends git pkg-config && rm -rf /var/lib/apt/lists/*
+COPY Cargo.toml Cargo.lock ./
 COPY src ./src
-USER node
-CMD ["node", "--disable-warning=ExperimentalWarning", "src/main.ts"]
+RUN cargo build --release --locked
+
+FROM debian:bookworm-slim
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates && rm -rf /var/lib/apt/lists/* \
+  && useradd --system --uid 10001 --no-create-home imp
+COPY --from=build /src/target/release/imp /usr/local/bin/imp
+USER imp
+CMD ["imp"]
