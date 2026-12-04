@@ -1,0 +1,27 @@
+{
+  "name": "imp",
+  "version": "0.1.0",
+  "description": "A small, cheap Discord agent on nanocode",
+  "scripts": {
+    "test": "node --disable-warning=ExperimentalWarning --test test/unit.test.ts",
+    "start": "node --disable-warning=ExperimentalWarning src/main.ts",
+    "backfill": "node --disable-warning=ExperimentalWarning src/main.ts --backfill",
+    "typecheck": "tsc -p .",
+    "check": "npm run typecheck && npm test",
+    "smoke": "node --disable-warning=ExperimentalWarning test/smoke.ts"
+  },
+  "license": "MIT",
+  "type": "module",
+  "dependencies": {
+    "discord.js": "^14.28.1",
+    "nanocode-ts": "https://github.com/nanocodexyz/nanocode-ts/releases/download/build-c34dd93/nanocode-ts-c34dd93.tgz"
+  },
+  "devDependencies": {
+    "@types/node": "^24.19.4",
+    "typescript": "^5.9.3"
+  },
+  "private": "true",
+  "engines": {
+    "node": ">=24"
+  }
+}
