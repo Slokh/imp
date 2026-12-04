@@ -42,7 +42,15 @@ pub struct Agents {
 #[derive(Clone)]
 struct Handle {
     jobs: unbounded::Sender<PendingTurn>,
-    running: Arc<Mutex<Option<TurnControl>>>,
+    running: Arc<Mutex<Running>>,
+}
+
+/// The turn running in a channel, and the follow-ups steered into it. A follow-up
+/// the turn ends without reading is answered as a turn of its own.
+#[derive(Default)]
+struct Running {
+    control: Option<TurnControl>,
+    steers: Vec<PendingTurn>,
 }
 
 struct Live {
@@ -148,17 +156,24 @@ impl Agents {
         let stored = self.app.cache().convert(&message);
         let (prompt, images) = self.prompt(&message, &stored).await;
 
+        let turn = PendingTurn { channel_id: channel.to_string(), images, prompt, request_id: request.to_string() };
         let handle = self.session(channel);
-        let control = handle.running.lock().expect("running lock").clone();
-        if let Some(control) = control
-            && control.steer_with_id(request.to_string(), input(&prompt, &images)).await.is_ok()
-        {
-            let _ = self.app.db().finish_turn(&request.to_string(), &channel.to_string(), TurnStatus::Steered, now()).await;
-            let _ = self.app.rest.react(channel, request, "👀").await;
-            return;
+        let control = {
+            let mut running = handle.running.lock().expect("running lock");
+            let control = running.control.clone();
+            if control.is_some() {
+                running.steers.push(turn.clone());
+            }
+            control
+        };
+        if let Some(control) = control {
+            if control.steer_with_id(turn.request_id.clone(), input(&turn.prompt, &turn.images)).await.is_ok() {
+                let _ = self.app.rest.react(channel, request, "👀").await;
+                return;
+            }
+            handle.running.lock().expect("running lock").steers.retain(|steer| steer.request_id != turn.request_id);
         }
 
-        let turn = PendingTurn { channel_id: channel.to_string(), images, prompt, request_id: request.to_string() };
         if let Err(error) = self.app.db().start_turn(&turn, now()).await {
             crate::log(json!({ "event": "turn.unsaved", "request": turn.request_id, "error": error }));
         }
@@ -193,14 +208,14 @@ impl Agents {
 
     fn start(self: &Arc<Self>, channel: Id) -> Handle {
         let (jobs, inbox) = unbounded::channel();
-        let handle = Handle { jobs, running: Arc::new(Mutex::new(None)) };
+        let handle = Handle { jobs, running: Arc::new(Mutex::new(Running::default())) };
         let agents = Arc::clone(self);
         let running = Arc::clone(&handle.running);
         nanocode_executor::spawn(async move { agents.own(channel, inbox, running).await });
         handle
     }
 
-    async fn own(self: Arc<Self>, channel: Id, mut inbox: unbounded::Receiver<PendingTurn>, running: Arc<Mutex<Option<TurnControl>>>) {
+    async fn own(self: Arc<Self>, channel: Id, mut inbox: unbounded::Receiver<PendingTurn>, running: Arc<Mutex<Running>>) {
         let session = session_id(channel);
         let mut live: Option<Live> = None;
 
@@ -252,13 +267,13 @@ impl Agents {
     }
 
     async fn run(
-        &self,
+        self: &Arc<Self>,
         session: &str,
         channel: Id,
         request: Id,
         turn: &PendingTurn,
         live: &mut Option<Live>,
-        running: &Mutex<Option<TurnControl>>,
+        running: &Mutex<Running>,
     ) -> Result<(String, Vec<crate::discord::rest::File>), String> {
         if live.is_none() {
             *live = Some(self.open(session).await?);
@@ -267,16 +282,16 @@ impl Agents {
         while events.try_recv().is_some() {}
 
         let state = self.app.begin(session, channel, request).map_err(|error| error.to_string())?;
+        let mut seen = Seen::default();
         let outcome = async {
             let prompt = input(&turn.prompt, &turn.images);
             let started = agent
                 .prompt(PromptRequest::new(prompt).request_id(&turn.request_id))
                 .await
                 .map_err(|error| error.to_string())?;
-            *running.lock().expect("running lock") = Some(started.control());
+            running.lock().expect("running lock").control = Some(started.control());
 
             let mut result = std::pin::pin!(started.result());
-            let mut seen = Seen::default();
             let result = loop {
                 nanocode_sync::select! {
                     Some(event) = events.recv() => seen.observe(&event),
@@ -292,7 +307,20 @@ impl Agents {
         }
         .await;
 
-        *running.lock().expect("running lock") = None;
+        let steers = {
+            let mut running = running.lock().expect("running lock");
+            running.control = None;
+            std::mem::take(&mut running.steers)
+        };
+        for steer in steers {
+            if seen.steered.contains(&steer.request_id) {
+                let _ = self.app.db().finish_turn(&steer.request_id, &steer.channel_id, TurnStatus::Steered, now()).await;
+            } else {
+                crate::log(json!({ "event": "steer.unread", "request": steer.request_id }));
+                let _ = self.app.db().start_turn(&steer, now()).await;
+                self.submit(channel, steer);
+            }
+        }
         self.app.end(session);
         Ok((outcome?, state.take_files()))
     }
@@ -436,18 +464,20 @@ fn input(prompt: &str, images: &[String]) -> Prompt {
 #[derive(Default)]
 struct Seen {
     cost: Option<Value>,
+    steered: Vec<String>,
     tools: Vec<String>,
 }
 
 impl Seen {
     fn observe(&mut self, event: &nanocode::agent::events::AgentEvent) {
         use nanocode::agent::events::AgentEventKind;
-        if !matches!(event.kind, AgentEventKind::RunCompleted | AgentEventKind::ToolCall) {
+        if !matches!(event.kind, AgentEventKind::RunCompleted | AgentEventKind::ToolCall | AgentEventKind::RunSteered) {
             return;
         }
         let payload: Value = serde_json::from_str(event.payload.get()).unwrap_or_default();
         match event.kind {
             AgentEventKind::RunCompleted => self.cost = payload.get("cost_usd").cloned(),
+            AgentEventKind::RunSteered => self.steered.extend(payload["message_id"].as_str().map(str::to_owned)),
             _ => self.tools.extend(payload["tool"].as_str().map(str::to_owned)),
         }
     }

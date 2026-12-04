@@ -328,6 +328,12 @@ impl Cache {
         Some(ids)
     }
 
+    /// Channels imp can read that hold threads (text, announcement, forum and media).
+    pub fn thread_parents(&self, guild: Id) -> Vec<Id> {
+        let (Some(me), Some(guild)) = (self.me, self.guilds.get(&guild)) else { return Vec::new() };
+        guild.channels.keys().copied().filter(|id| guild.is_parent(*id) && self.can_read(guild, *id, me)).collect()
+    }
+
     pub fn readable_by_me(&self, guild: &Guild) -> Vec<Id> {
         let Some(me) = self.me else { return Vec::new() };
         guild
@@ -403,6 +409,13 @@ fn with_previews(mut content: String, message: &Message) -> String {
 }
 
 impl Guild {
+    /// A channel that can hold threads.
+    pub fn is_parent(&self, id: Id) -> bool {
+        self.channels.get(&id).is_some_and(|channel| {
+            matches!(channel.kind, ChannelType::GuildText | ChannelType::GuildAnnouncement | ChannelType::GuildForum | ChannelType::GuildMedia)
+        })
+    }
+
     pub fn channel_name(&self, id: Id) -> Option<&str> {
         self.channels.get(&id).and_then(|channel| channel.name.as_deref())
     }

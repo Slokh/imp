@@ -124,7 +124,8 @@ pub const ROW_CHARS: usize = 8_000;
 
 const SAVE: &str = "INSERT INTO messages (id, guild_id, channel_id, author_id, author_name, bot, content, attachments, reply_to, created_at)
      VALUES ($1, NULLIF($2, ''), $3, $4, $5, $6::boolean, $7, $8::jsonb, NULLIF($9, ''), $10::bigint)
-     ON CONFLICT (id) DO UPDATE SET content = excluded.content, attachments = excluded.attachments, author_name = excluded.author_name";
+     ON CONFLICT (id) DO UPDATE SET content = excluded.content, attachments = excluded.attachments, author_name = excluded.author_name
+     RETURNING (xmax = 0)::text";
 
 macro_rules! select {
     ($rest:literal) => {
@@ -227,7 +228,8 @@ impl Db {
         Ok(results.pop().unwrap_or_default())
     }
 
-    pub async fn save_message(&self, message: &Message) -> Result<()> {
+    /// Saves or updates a message; true when it was new to the archive.
+    pub async fn save_message(&self, message: &Message) -> Result<bool> {
         let attachments = serde_json::to_string(&message.attachments).unwrap_or_else(|_| "[]".to_owned());
         let created = message.created_at.to_string();
         self.query(
@@ -248,7 +250,7 @@ impl Db {
             ],
         )
         .await
-        .map(drop)
+        .map(|rows| rows.first().and_then(|row| row.first().cloned().flatten()).as_deref() == Some("true"))
     }
 
     pub async fn delete_message(&self, id: &str) -> Result<()> {
@@ -487,7 +489,7 @@ mod tests {
                 eprintln!("IMP_TEST_DATABASE_URL is not set; skipping the database test");
                 return;
             };
-            db.save_message(&message("1", "general", "board game night is on thursday", 1)).await.unwrap();
+            assert!(db.save_message(&message("1", "general", "board game night is on thursday", 1)).await.unwrap());
             db.save_message(&message("2", "general", "lunch is at noon", 2)).await.unwrap();
             db.save_message(&message("3", "mods", "game night ban list", 3)).await.unwrap();
             let general = ["general".to_owned()];
@@ -496,7 +498,7 @@ mod tests {
             let filter = |query| SearchFilter { channel_ids: &general, limit: 10, query: Some(query), ..Default::default() };
             assert_eq!(ids(db.search(&filter("game nights")).await.unwrap()), ["1"]);
 
-            db.save_message(&message("1", "general", "board game night moved to friday", 1)).await.unwrap();
+            assert!(!db.save_message(&message("1", "general", "board game night moved to friday", 1)).await.unwrap());
             assert!(db.search(&filter("friday")).await.unwrap()[0].1.contains("**friday**"));
             assert!(db.search(&filter("thursday")).await.unwrap().is_empty());
 

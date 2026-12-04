@@ -49,8 +49,15 @@ impl Rest {
         Ok(Self { api: api.trim_end_matches('/').to_owned(), client, token: token.to_owned() })
     }
 
+    /// Sends a request, waiting out rate limits and retrying Discord's own failures
+    /// (5xx or no response). Every write imp retries is safe to repeat: reactions and
+    /// typing are idempotent and messages carry a nonce.
     async fn call(&self, method: Method, path: &str, body: Body<'_>) -> Result<Value> {
-        for _ in 0..ATTEMPTS {
+        let mut failure = String::new();
+        for attempt in 0..ATTEMPTS {
+            if attempt > 0 && !failure.is_empty() {
+                nanocode_executor::sleep(Duration::from_millis(500 << attempt)).await;
+            }
             let mut request = self
                 .client
                 .request(method.clone(), format!("{}{path}", self.api))
@@ -66,9 +73,26 @@ impl Rest {
                 }
             };
 
-            let response = request.send().await.map_err(|error| Error(error.to_string()))?;
+            let response = match request.send().await {
+                Ok(response) => response,
+                Err(error) => {
+                    failure = error.to_string();
+                    continue;
+                }
+            };
             let status = response.status();
-            let text = response.text().await.map_err(|error| Error(error.to_string()))?;
+            let text = match response.text().await {
+                Ok(text) => text,
+                Err(error) => {
+                    failure = error.to_string();
+                    continue;
+                }
+            };
+            if status.is_server_error() {
+                failure = format!("{method} {path} returned {status}");
+                continue;
+            }
+            failure.clear();
             if status == StatusCode::TOO_MANY_REQUESTS {
                 let wait = serde_json::from_str::<Value>(&text)
                     .ok()
@@ -85,7 +109,7 @@ impl Rest {
             }
             return serde_json::from_str(&text).map_err(|error| Error(error.to_string()));
         }
-        Err(Error(format!("{method} {path} stayed rate limited")))
+        Err(Error(if failure.is_empty() { format!("{method} {path} stayed rate limited") } else { failure }))
     }
 
     async fn get<T: DeserializeOwned>(&self, path: &str) -> Result<T> {
@@ -127,7 +151,9 @@ impl Rest {
         self.get(&format!("/channels/{channel}/messages/{message}")).await
     }
 
-    pub async fn archived_threads(&self, channel: Id) -> Result<Vec<Channel>> {
+    /// Public archived threads under a channel, newest archived first: every page, or
+    /// only the first 100 when `all` is false.
+    pub async fn archived_threads(&self, channel: Id, all: bool) -> Result<Vec<Channel>> {
         let mut found = Vec::new();
         let mut before = String::new();
         loop {
@@ -137,7 +163,7 @@ impl Rest {
             let more = value["has_more"].as_bool().unwrap_or(false);
             found.extend(threads);
             match last {
-                Some(last) if more => before = format!("&before={}", encode(&last)),
+                Some(last) if more && all => before = format!("&before={}", encode(&last)),
                 _ => return Ok(found),
             }
         }

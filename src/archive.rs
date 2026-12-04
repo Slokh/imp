@@ -10,16 +10,26 @@ pub async fn crawl(app: &App, guild: Id, full: bool) -> usize {
     if let Ok(threads) = app.rest.active_threads(guild).await {
         channels.extend(threads.iter().map(|thread| thread.id.get()));
     }
-    if full {
-        for parent in channels.clone() {
-            if let Ok(threads) = app.rest.archived_threads(parent).await {
+    // A catch-up also reads the threads archived most recently, which may have had
+    // messages while imp was away; a backfill reads every archived thread.
+    {
+        let parents = app.cache().thread_parents(guild);
+        for parent in parents {
+            if let Ok(threads) = app.rest.archived_threads(parent, full).await {
                 for thread in &threads {
                     app.cache().put_any(thread);
                     let name = thread.name.clone().unwrap_or_default();
                     let parent = parent.to_string();
                     let _ = app.db().save_channel(&thread.id.to_string(), &guild.to_string(), &name, "thread", Some(&parent)).await;
+                    // A catch-up reads a thread only when its last message isn't archived yet.
+                    let missing = match thread.last_message_id {
+                        Some(last) => !matches!(app.db().message(&last.to_string()).await, Ok(Some(_))),
+                        None => false,
+                    };
+                    if full || missing {
+                        channels.push(thread.id.get());
+                    }
                 }
-                channels.extend(threads.iter().map(|thread| thread.id.get()));
             }
         }
     }
@@ -53,8 +63,7 @@ async fn crawl_channel(app: &App, channel: Id, full: bool) -> usize {
         };
         let mut known = false;
         for message in &converted {
-            known |= app.db().message(&message.id).await.ok().flatten().is_some();
-            let _ = app.db().save_message(message).await;
+            known |= matches!(app.db().save_message(message).await, Ok(false));
             saved += 1;
         }
 

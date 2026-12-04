@@ -58,7 +58,7 @@ async fn connect(token: &str, gateway: &str, resume: &mut Option<Resume>, events
         .await
         .map_err(|error| Failure::Retry(error.to_string()))?;
 
-    let interval = match next_event(&mut socket).await? {
+    let interval = match next_event(&mut socket, &mut Vec::new()).await? {
         Some(GatewayEvent::Hello(hello)) => Duration::from_millis(hello.heartbeat_interval),
         _ => return Err(Failure::Retry("the gateway did not send hello".to_owned())),
     };
@@ -79,9 +79,23 @@ async fn connect(token: &str, gateway: &str, resume: &mut Option<Resume>, events
     let mut seq = resume.as_ref().map(|resume| resume.seq);
     let mut acknowledged = true;
     let mut beat = Box::pin(nanocode_executor::sleep(interval / 2));
+    // Member requests Discord rate limited, to ask again once it allows: until a
+    // guild's members arrive, imp keeps search to the current channel.
+    let (retry, mut retries) = unbounded::channel::<String>();
+    let mut limited = Vec::new();
 
     loop {
+        for (guild, wait) in limited.drain(..) {
+            let retry = retry.clone();
+            nanocode_executor::spawn(async move {
+                nanocode_executor::sleep(wait).await;
+                let _ = retry.send(guild);
+            });
+        }
         nanocode_sync::select! {
+            Some(guild) = retries.next() => {
+                send(&mut socket, &request_members(&guild)).await?;
+            }
             () = &mut beat => {
                 if !acknowledged {
                     return Ok(Ending::Reconnect);
@@ -90,7 +104,7 @@ async fn connect(token: &str, gateway: &str, resume: &mut Option<Resume>, events
                 send(&mut socket, &json!({ "op": 1, "d": seq })).await?;
                 beat = Box::pin(nanocode_executor::sleep(interval));
             }
-            event = next_event(&mut socket) => match event? {
+            event = next_event(&mut socket, &mut limited) => match event? {
                 None => return Ok(Ending::Reconnect),
                 Some(GatewayEvent::HeartbeatAck) => acknowledged = true,
                 Some(GatewayEvent::Heartbeat(_)) => send(&mut socket, &json!({ "op": 1, "d": seq })).await?,
@@ -107,7 +121,7 @@ async fn connect(token: &str, gateway: &str, resume: &mut Option<Resume>, events
                             *resume = Some(Resume { seq: sequence, session: ready.session_id.clone(), url: ready.resume_gateway_url.clone() });
                         }
                         DispatchEvent::GuildCreate(guild) => {
-                            send(&mut socket, &json!({ "op": 8, "d": { "guild_id": guild.id().to_string(), "limit": 0, "query": "" } })).await?;
+                            send(&mut socket, &request_members(&guild.id().to_string())).await?;
                         }
                         _ => {}
                     }
@@ -129,7 +143,26 @@ async fn send(socket: &mut Socket, value: &Value) -> Result<(), Failure> {
     socket.send(Message::text(value.to_string())).await.map_err(|error| Failure::Retry(error.to_string()))
 }
 
-async fn next_event(socket: &mut Socket) -> Result<Option<GatewayEvent>, Failure> {
+fn request_members(guild: &str) -> Value {
+    json!({ "op": 8, "d": { "guild_id": guild, "limit": 0, "query": "" } })
+}
+
+/// Reads Discord's RATE_LIMITED dispatch for a member request (twilight-model 0.16
+/// doesn't know it): the guild and how long to wait before asking again.
+fn member_request_limited(text: &str) -> Option<(String, Duration)> {
+    if !text.contains("RATE_LIMITED") {
+        return None;
+    }
+    let value: Value = serde_json::from_str(text).ok()?;
+    if value["t"] != "RATE_LIMITED" || value["d"]["opcode"] != 8 {
+        return None;
+    }
+    let guild = value["d"]["meta"]["guild_id"].as_str()?.to_owned();
+    let wait = value["d"]["retry_after"].as_f64().unwrap_or(30.0).clamp(1.0, 300.0);
+    Some((guild, Duration::from_secs_f64(wait)))
+}
+
+async fn next_event(socket: &mut Socket, limited: &mut Vec<(String, Duration)>) -> Result<Option<GatewayEvent>, Failure> {
     loop {
         let Some(message) = socket.next().await else { return Ok(None) };
         let text = match message.map_err(|error| Failure::Retry(error.to_string()))? {
@@ -145,6 +178,11 @@ async fn next_event(socket: &mut Socket) -> Result<Option<GatewayEvent>, Failure
             _ => continue,
         };
 
+        if let Some(found) = member_request_limited(&text) {
+            log(json!({ "event": "gateway.members_limited", "guild": found.0, "wait_ms": found.1.as_millis() as u64 }));
+            limited.push(found);
+            continue;
+        }
         let Some(deserializer) = GatewayEventDeserializer::from_json(&text) else { continue };
         let kind = deserializer.event_type().map(str::to_owned);
         match deserializer.deserialize(&mut serde_json::Deserializer::from_str(&text)) {
@@ -156,4 +194,16 @@ async fn next_event(socket: &mut Socket) -> Result<Option<GatewayEvent>, Failure
 
 fn log(value: Value) {
     crate::log(value);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reads_a_rate_limited_member_request() {
+        let text = r#"{"op":0,"s":4,"t":"RATE_LIMITED","d":{"opcode":8,"retry_after":12.5,"meta":{"guild_id":"42","nonce":null}}}"#;
+        assert_eq!(member_request_limited(text), Some(("42".to_owned(), Duration::from_millis(12_500))));
+        assert_eq!(member_request_limited(r#"{"op":0,"t":"MESSAGE_CREATE","d":{"content":"RATE_LIMITED"}}"#), None);
+    }
 }
