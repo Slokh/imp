@@ -1,35 +1,37 @@
 # imp
 
-A small Discord agent for a private server. Mention it or reply to it and it answers, using the server's history, the web, and a scratch workspace where it can read attachments and make files.
+A small Discord agent for a private server. Mention it or reply to it and it answers, using the server's history, the web, and a scratch workspace where it reads attachments and makes files.
 
-It is one Node process and one SQLite file, built on [nanocode-ts](https://github.com/nanocodexyz/nanocode-ts). It runs on a 1 GB VM.
+It is one Rust binary on [nanocode](https://github.com/nanocodexyz/nanocode), with SQLite for everything it stores. It uses about 40 MB of memory and runs on the smallest VM.
 
 ## How it works
 
 ```text
-Discord message
+Discord gateway event
   -> saved to SQLite (full-text indexed)
   -> if it mentions or replies to the bot: a turn in that channel's nanocode session
        - messages sent since the last turn are included as context
        - a follow-up while a turn runs steers it (👀)
-  -> nanocode runs the turn: Code Mode, web search, workspace, host tools
+  -> nanocode runs the turn: Code Mode, web search, a virtual workspace, imp's tools
   -> the final message is posted as a reply
 ```
 
+- **One process, one executor.** imp talks to Discord (gateway and REST) with nanocode's own HTTP and WebSocket clients on nanocode's executor. [twilight-model](https://crates.io/crates/twilight-model) supplies the Discord types and permission math.
 - **One session per channel or thread.** Everyone in the channel shares the conversation, like a thread with a colleague. Each message carries its sender, and the model trusts only that.
 - **Permission scoping.** `discord_search` and `discord_read` only return channels that every reader of the current channel can read, so nothing private is repeated to a wider audience.
-- **Durable turns.** nanocode saves each turn as it runs. After a crash or deploy, a turn resumes where it stopped, and a finished reply is posted once.
-- **Few tools.** `discord_search`, `discord_read`, `discord_react`, `discord_poll` and `attach_file`. Everything else comes from nanocode: web search from the model provider, a simulated shell and file system for attachments and generated files, and Code Mode to run tool calls together.
+- **Durable turns.** nanocode journals each turn in SQLite. After a crash or deploy, an unfinished turn resumes and its reply is posted once.
+- **A virtual workspace.** Each channel gets its own file system stored in SQLite, with nanocode's in-process shell. It runs no programs, has no network access, and cannot see the host's files or environment.
+- **Few tools.** `discord_search`, `discord_read`, `discord_react`, `discord_poll` and `attach_file`. Web search comes from the model provider.
 
 ## Cost
 
 | Item | Cost |
 | --- | --- |
-| VM (1 vCPU, 1–2 GB, for example Hetzner CX22) | about $4–6 a month |
+| VM (1 vCPU, 512 MB–1 GB) | about $4–5 a month |
 | Backups (Litestream to S3 or R2) | cents a month |
-| Model (`claude-haiku-5-5`, low thinking) | about $0.001 a turn in tests, more for long searches and web research |
+| Model (`claude-haiku-5-5`, low thinking) | about $0.0005–0.002 a turn in tests, more for long research |
 
-Every turn logs `cost_usd` as JSON on stdout. Change the model with `IMP_MODEL` and `IMP_THINKING`, or use OpenAI models with `IMP_PROVIDER=codex`.
+Every turn logs its `cost` in dollars as JSON on stdout. Change the model with `IMP_MODEL` and `IMP_THINKING`.
 
 ## Setup
 
@@ -44,12 +46,9 @@ Every turn logs `cost_usd` as JSON on stdout. Change the model with `IMP_MODEL` 
 
 ## Run locally
 
-Requires Node 24.
-
 ```sh
-npm install
-npm run backfill   # optional: archive past messages once
-npm start
+cargo run --release               # start the bot
+cargo run --release -- --backfill # optional, once: archive past messages, then exit
 ```
 
 New messages are archived while the bot runs. On each start it also catches up on messages it missed.
@@ -64,20 +63,17 @@ cp .env.example .env   # fill it in
 docker compose up -d --build
 ```
 
-To back up the database continuously, set the `LITESTREAM_*` values in `.env` and start with the backup profile, which restores the database first when the volume is empty:
+To back up continuously, set the `LITESTREAM_*` values in `.env` and start with the backup profile, which first restores any database missing from the volume:
 
 ```sh
 docker compose --profile backup run --rm restore
 docker compose --profile backup up -d --build
 ```
 
-## Per-server guidance
-
-Write `data/AGENTS.md` (`/data/AGENTS.md` in Docker) to give the bot a persona or server-specific rules. It is appended to [the instructions](src/instructions.md) when a session opens.
-
 ## Development
 
 ```sh
-npm run check   # typecheck and unit tests
-npm run smoke   # real model turns against fake Discord objects (needs ANTHROPIC_API_KEY)
+cargo test
+cargo clippy --all-targets
+tests/smoke/run.sh   # real model turns through a fake Discord gateway and API (needs ANTHROPIC_API_KEY and Node)
 ```

@@ -2,24 +2,26 @@ services:
   restore:
     image: litestream/litestream:0.3
     profiles: [backup]
-    command: restore -if-db-not-exists -if-replica-exists -o /data/imp.sqlite "${LITESTREAM_REPLICA_URL}"
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - for db in imp.sqlite workspaces.sqlite sessions/gates.sqlite; do litestream restore -config /etc/litestream.yml -if-db-not-exists -if-replica-exists /data/$$db; done
     env_file: .env
-    volumes: [data:/data]
+    volumes: [data:/data, ./litestream.yml:/etc/litestream.yml:ro]
 
   imp:
     build: .
     restart: unless-stopped
     env_file: .env
     volumes: [data:/data]
-    mem_limit: 768m
+    mem_limit: 256m
 
   backup:
     image: litestream/litestream:0.3
     profiles: [backup]
     restart: unless-stopped
-    command: replicate /data/imp.sqlite "${LITESTREAM_REPLICA_URL}"
+    command: replicate -config /etc/litestream.yml
     env_file: .env
-    volumes: [data:/data]
+    volumes: [data:/data, ./litestream.yml:/etc/litestream.yml:ro]
 
 volumes:
   data:

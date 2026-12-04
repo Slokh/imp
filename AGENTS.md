@@ -1,23 +1,28 @@
 # imp
 
-A Discord agent: one Node process, one SQLite file, nanocode-ts for the agent.
+A Discord agent: one Rust binary on nanocode, with SQLite for all state.
 
 ## Layout
 
 | File | Owns |
 | --- | --- |
-| `src/main.ts` | Discord client, intents, message archive events, startup |
-| `src/agent.ts` | One nanocode session per channel or thread: prompts, steering, the drive loop, delivery, restart recovery |
-| `src/tools.ts` | Host tools the model calls (search, read, react, poll, attach) |
-| `src/discord.ts` | Message conversion, visibility rules, prompt markup, reply splitting |
-| `src/db.ts` | App tables: archived messages with FTS5, sessions, turns |
-| `src/archive.ts` | History crawl (catch-up on start, full with `--backfill`) |
-| `src/instructions.md` | The system prompt. `data/AGENTS.md` adds per-server guidance |
+| `src/main.rs` | Startup, the gateway event loop, archiving, routing addressed messages |
+| `src/agent.rs` | One nanocode session per channel: prompts, steering, the turn loop, delivery, restart recovery |
+| `src/tools.rs` | The tools the model calls (search, read, react, poll, attach) |
+| `src/app.rs` | Shared state and the per-turn context tools read |
+| `src/workspace.rs` | Per-channel virtual workspaces stored in SQLite |
+| `src/discord/` | Gateway, REST, and the guild cache with permission checks |
+| `src/db.rs` | Archived messages with FTS5, channel sessions, turns |
+| `src/archive.rs` | History crawl (catch-up on start, full with `--backfill`) |
+| `src/text.rs` | Prompt markup, reply splitting, time parsing |
+| `src/instructions.md` | The system prompt. Changing it starts new sessions |
 
 ## Rules
 
-- nanocode owns the agent: model calls, Code Mode, web search, the workspace, compaction and durability. Add a host tool only for something the model cannot do from the workspace or the web.
-- Search and read return only channels every reader of the current channel can read (`Discord.searchable`). Keep that check in every tool that returns server content.
-- A reply never pings anyone but the person it answers (`allowedMentions`).
+- nanocode owns the agent: model calls, Code Mode, web search, the workspace, compaction and durability. Add a tool only for something the model cannot do from the workspace or the web.
+- Everything runs on nanocode's executor. Do not add tokio or a second TLS stack.
+- Search and read return only channels every reader of the current channel can read (`Cache::searchable`). Keep that check in every tool that returns server content.
+- The workspace stays virtual: no host file system, programs or network.
+- A reply never pings anyone but the person it answers (`allowed_mentions`).
 - Keep server names, member names and server content out of tracked files.
-- Run `npm run check` before a commit. `npm run smoke` runs real turns against fake Discord objects and needs a model key.
+- Run `cargo clippy --all-targets` and `cargo test` before a commit. `tests/smoke/run.sh` runs real turns end to end.

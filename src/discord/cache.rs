@@ -1,0 +1,364 @@
+use std::collections::HashMap;
+
+use twilight_model::{
+    channel::{Channel, ChannelType, Message, permission_overwrite::PermissionOverwrite},
+    gateway::{
+        event::DispatchEvent,
+        payload::incoming::GuildCreate,
+    },
+    guild::{Member, Permissions, Role},
+    id::{
+        Id as TwilightId,
+        marker::{GuildMarker, RoleMarker, UserMarker},
+    },
+    user::User,
+};
+use twilight_util::permission_calculator::PermissionCalculator;
+
+use super::Id;
+use crate::db;
+
+const READABLE: Permissions = Permissions::VIEW_CHANNEL.union(Permissions::READ_MESSAGE_HISTORY);
+
+#[derive(Default)]
+pub struct Cache {
+    pub me: Option<Id>,
+    guilds: HashMap<Id, Guild>,
+    channel_guild: HashMap<Id, Id>,
+}
+
+pub struct Guild {
+    pub id: Id,
+    pub name: String,
+    owner: Id,
+    roles: HashMap<Id, Role>,
+    channels: HashMap<Id, Channel>,
+    members: HashMap<Id, Person>,
+}
+
+#[derive(Clone)]
+struct Person {
+    name: String,
+    roles: Vec<Id>,
+    username: String,
+}
+
+impl Cache {
+    pub fn apply(&mut self, event: &DispatchEvent) -> Option<Id> {
+        match event {
+            DispatchEvent::Ready(ready) => self.me = Some(ready.user.id.get()),
+            DispatchEvent::GuildCreate(created) => {
+                if let GuildCreate::Available(guild) = created.as_ref() {
+                    let id = guild.id.get();
+                    let mut cached = Guild {
+                        id,
+                        name: guild.name.clone(),
+                        owner: guild.owner_id.get(),
+                        roles: guild.roles.iter().map(|role| (role.id.get(), role.clone())).collect(),
+                        channels: HashMap::new(),
+                        members: HashMap::new(),
+                    };
+                    for member in &guild.members {
+                        cached.members.insert(member.user.id.get(), person(member));
+                    }
+                    self.guilds.insert(id, cached);
+                    for channel in guild.channels.iter().chain(guild.threads.iter()) {
+                        self.put_channel(id, channel.clone());
+                    }
+                    return Some(id);
+                }
+            }
+            DispatchEvent::GuildUpdate(update) => {
+                if let Some(guild) = self.guilds.get_mut(&update.id.get()) {
+                    guild.name.clone_from(&update.name);
+                    guild.owner = update.owner_id.get();
+                }
+            }
+            DispatchEvent::GuildDelete(deleted) => {
+                let id = deleted.id.get();
+                self.guilds.remove(&id);
+                self.channel_guild.retain(|_, guild| *guild != id);
+            }
+            DispatchEvent::ChannelCreate(channel) => self.put_any(&channel.0),
+            DispatchEvent::ChannelUpdate(channel) => self.put_any(&channel.0),
+            DispatchEvent::ThreadCreate(channel) => self.put_any(&channel.0),
+            DispatchEvent::ThreadUpdate(channel) => self.put_any(&channel.0),
+            DispatchEvent::ChannelDelete(channel) => self.remove_channel(channel.0.id.get()),
+            DispatchEvent::ThreadDelete(thread) => self.remove_channel(thread.id.get()),
+            DispatchEvent::ThreadListSync(sync) => {
+                for thread in &sync.threads {
+                    self.put_channel(sync.guild_id.get(), thread.clone());
+                }
+            }
+            DispatchEvent::RoleCreate(role) => self.put_role(role.guild_id, &role.role),
+            DispatchEvent::RoleUpdate(role) => self.put_role(role.guild_id, &role.role),
+            DispatchEvent::RoleDelete(role) => {
+                if let Some(guild) = self.guilds.get_mut(&role.guild_id.get()) {
+                    guild.roles.remove(&role.role_id.get());
+                }
+            }
+            DispatchEvent::MemberAdd(member) => self.put_member(member.guild_id, &member.member),
+            DispatchEvent::MemberUpdate(update) => {
+                if let Some(guild) = self.guilds.get_mut(&update.guild_id.get()) {
+                    guild.members.insert(
+                        update.user.id.get(),
+                        Person {
+                            name: update.nick.clone().unwrap_or_else(|| user_name(&update.user)),
+                            roles: update.roles.iter().map(|role| role.get()).collect(),
+                            username: update.user.name.clone(),
+                        },
+                    );
+                }
+            }
+            DispatchEvent::MemberRemove(removed) => {
+                if let Some(guild) = self.guilds.get_mut(&removed.guild_id.get()) {
+                    guild.members.remove(&removed.user.id.get());
+                }
+            }
+            DispatchEvent::MemberChunk(chunk) => {
+                for member in &chunk.members {
+                    self.put_member(chunk.guild_id, member);
+                }
+            }
+            _ => {}
+        }
+        None
+    }
+
+    fn put_any(&mut self, channel: &Channel) {
+        if let Some(guild) = channel.guild_id {
+            self.put_channel(guild.get(), channel.clone());
+        }
+    }
+
+    fn put_channel(&mut self, guild_id: Id, channel: Channel) {
+        let id = channel.id.get();
+        if let Some(guild) = self.guilds.get_mut(&guild_id) {
+            guild.channels.insert(id, channel);
+            self.channel_guild.insert(id, guild_id);
+        }
+    }
+
+    fn remove_channel(&mut self, id: Id) {
+        if let Some(guild) = self.channel_guild.remove(&id).and_then(|guild| self.guilds.get_mut(&guild)) {
+            guild.channels.remove(&id);
+        }
+    }
+
+    fn put_role(&mut self, guild_id: TwilightId<GuildMarker>, role: &Role) {
+        if let Some(guild) = self.guilds.get_mut(&guild_id.get()) {
+            guild.roles.insert(role.id.get(), role.clone());
+        }
+    }
+
+    fn put_member(&mut self, guild_id: TwilightId<GuildMarker>, member: &Member) {
+        if let Some(guild) = self.guilds.get_mut(&guild_id.get()) {
+            guild.members.insert(member.user.id.get(), person(member));
+        }
+    }
+
+    pub fn guild_of(&self, channel_id: Id) -> Option<&Guild> {
+        self.channel_guild.get(&channel_id).and_then(|guild| self.guilds.get(guild))
+    }
+
+    pub fn guild(&self, id: Id) -> Option<&Guild> {
+        self.guilds.get(&id)
+    }
+
+    pub fn convert(&self, message: &Message) -> db::Message {
+        let guild = message.guild_id.and_then(|id| self.guilds.get(&id.get()));
+        let author_name = message
+            .member
+            .as_ref()
+            .and_then(|member| member.nick.clone())
+            .or_else(|| guild.and_then(|guild| guild.members.get(&message.author.id.get())).map(|person| person.name.clone()))
+            .unwrap_or_else(|| user_name(&message.author));
+
+        db::Message {
+            attachments: message
+                .attachments
+                .iter()
+                .map(|file| db::Attachment {
+                    kind: file.content_type.clone(),
+                    name: file.filename.clone(),
+                    size: file.size,
+                    url: file.url.clone(),
+                })
+                .collect(),
+            author_id: message.author.id.to_string(),
+            author_name,
+            bot: message.author.bot,
+            channel_id: message.channel_id.to_string(),
+            content: self.clean(guild, message),
+            created_at: message.timestamp.as_micros() / 1000,
+            guild_id: message.guild_id.map(|id| id.to_string()),
+            id: message.id.to_string(),
+            reply_to: message.reference.as_ref().and_then(|reference| reference.message_id).map(|id| id.to_string()),
+        }
+    }
+
+    fn clean(&self, guild: Option<&Guild>, message: &Message) -> String {
+        let mut out = String::with_capacity(message.content.len());
+        let mut rest = message.content.as_str();
+        while let Some(start) = rest.find('<') {
+            out.push_str(&rest[..start]);
+            rest = &rest[start..];
+            let Some(end) = rest.find('>') else { break };
+            let token = &rest[1..end];
+            let replaced = mention(token).and_then(|(kind, id)| match kind {
+                '@' => message
+                    .mentions
+                    .iter()
+                    .find(|user| user.id.get() == id)
+                    .map(|user| user.member.as_ref().and_then(|member| member.nick.clone()).unwrap_or_else(|| user.name.clone()))
+                    .or_else(|| guild.and_then(|guild| guild.members.get(&id)).map(|person| person.name.clone()))
+                    .map(|name| format!("@{name}")),
+                '#' => guild.and_then(|guild| guild.channels.get(&id)).and_then(|channel| channel.name.clone()).map(|name| format!("#{name}")),
+                '&' => guild.and_then(|guild| guild.roles.get(&id)).map(|role| format!("@{}", role.name)),
+                _ => None,
+            });
+            match replaced {
+                Some(text) => {
+                    out.push_str(&text);
+                    rest = &rest[end + 1..];
+                }
+                None => {
+                    out.push('<');
+                    rest = &rest[1..];
+                }
+            }
+        }
+        out.push_str(rest);
+        out
+    }
+
+    pub fn can_read(&self, guild: &Guild, channel_id: Id, user_id: Id) -> bool {
+        let Some(channel) = guild.channels.get(&channel_id) else { return false };
+        let Some(person) = guild.members.get(&user_id) else { return false };
+        let base = channel
+            .parent_id
+            .filter(|_| is_thread(channel.kind))
+            .and_then(|parent| guild.channels.get(&parent.get()))
+            .unwrap_or(channel);
+
+        let everyone = guild.roles.get(&guild.id).map_or(Permissions::empty(), |role| role.permissions);
+        let roles: Vec<(TwilightId<RoleMarker>, Permissions)> = person
+            .roles
+            .iter()
+            .filter_map(|role| guild.roles.get(role))
+            .map(|role| (role.id, role.permissions))
+            .collect();
+        let overwrites: &[PermissionOverwrite] = base.permission_overwrites.as_deref().unwrap_or(&[]);
+        PermissionCalculator::new(
+            TwilightId::<GuildMarker>::new(guild.id),
+            TwilightId::<UserMarker>::new(user_id),
+            everyone,
+            &roles,
+        )
+        .owner_id(TwilightId::new(guild.owner))
+        .in_channel(base.kind, overwrites)
+        .contains(READABLE)
+    }
+
+    pub fn searchable(&self, from: Id) -> Vec<String> {
+        let Some(guild) = self.guild_of(from) else { return vec![from.to_string()] };
+        let audience: Vec<Id> = guild
+            .members
+            .keys()
+            .copied()
+            .filter(|member| self.can_read(guild, from, *member))
+            .collect();
+
+        let mut ids = vec![from.to_string()];
+        for channel in guild.channels.values() {
+            let id = channel.id.get();
+            if id == from || !is_text(channel.kind) || channel.kind == ChannelType::PrivateThread {
+                continue;
+            }
+            if audience.iter().all(|member| self.can_read(guild, id, *member)) {
+                ids.push(id.to_string());
+            }
+        }
+        ids
+    }
+
+    pub fn readable_by_me(&self, guild: &Guild) -> Vec<Id> {
+        let Some(me) = self.me else { return Vec::new() };
+        guild
+            .channels
+            .values()
+            .filter(|channel| is_text(channel.kind) && channel.kind != ChannelType::PrivateThread)
+            .map(|channel| channel.id.get())
+            .filter(|id| self.can_read(guild, *id, me))
+            .collect()
+    }
+}
+
+impl Guild {
+    pub fn channel_name(&self, id: Id) -> Option<&str> {
+        self.channels.get(&id).and_then(|channel| channel.name.as_deref())
+    }
+
+    pub fn find_channel(&self, reference: &str) -> Option<Id> {
+        let wanted = reference.trim().trim_start_matches("<#").trim_end_matches('>').trim_start_matches('#').to_lowercase();
+        self.channels
+            .values()
+            .find(|channel| channel.id.to_string() == wanted || channel.name.as_deref().is_some_and(|name| name.to_lowercase() == wanted))
+            .map(|channel| channel.id.get())
+    }
+
+    pub fn find_members(&self, reference: &str) -> Vec<String> {
+        let wanted = reference.trim().trim_start_matches("<@").trim_start_matches('!').trim_end_matches('>').trim_start_matches('@').to_lowercase();
+        self.members
+            .iter()
+            .filter(|(id, person)| {
+                id.to_string() == wanted
+                    || person.username.to_lowercase() == wanted
+                    || person.name.to_lowercase().contains(&wanted)
+            })
+            .map(|(id, _)| id.to_string())
+            .collect()
+    }
+}
+
+pub fn is_thread(kind: ChannelType) -> bool {
+    matches!(kind, ChannelType::PublicThread | ChannelType::PrivateThread | ChannelType::AnnouncementThread)
+}
+
+pub fn is_text(kind: ChannelType) -> bool {
+    matches!(
+        kind,
+        ChannelType::GuildText
+            | ChannelType::GuildAnnouncement
+            | ChannelType::GuildVoice
+            | ChannelType::GuildStageVoice
+            | ChannelType::PublicThread
+            | ChannelType::PrivateThread
+            | ChannelType::AnnouncementThread
+    )
+}
+
+fn mention(token: &str) -> Option<(char, Id)> {
+    let (kind, id) = if let Some(id) = token.strip_prefix("@&") {
+        ('&', id)
+    } else if let Some(id) = token.strip_prefix("@!") {
+        ('@', id)
+    } else if let Some(id) = token.strip_prefix('@') {
+        ('@', id)
+    } else {
+        ('#', token.strip_prefix('#')?)
+    };
+    id.parse().ok().map(|id| (kind, id))
+}
+
+fn person(member: &Member) -> Person {
+    Person {
+        name: member.nick.clone().unwrap_or_else(|| user_name(&member.user)),
+        roles: member.roles.iter().map(|role| role.get()).collect(),
+        username: member.user.name.clone(),
+    }
+}
+
+fn user_name(user: &User) -> String {
+    user.global_name.clone().unwrap_or_else(|| user.name.clone())
+}

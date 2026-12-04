@@ -1,0 +1,65 @@
+use serde_json::json;
+
+use crate::{app::App, discord::Id};
+
+pub async fn crawl(app: &App, guild: Id, full: bool) -> usize {
+    let mut channels = {
+        let cache = app.cache();
+        cache.guild(guild).map(|guild| cache.readable_by_me(guild)).unwrap_or_default()
+    };
+    if let Ok(threads) = app.rest.active_threads(guild).await {
+        channels.extend(threads.iter().map(|thread| thread.id.get()));
+    }
+
+    let mut total = 0;
+    for channel in channels {
+        total += crawl_channel(app, channel, full).await;
+    }
+    total
+}
+
+async fn crawl_channel(app: &App, channel: Id, full: bool) -> usize {
+    let mut saved = 0;
+    let mut before: Option<Id> = None;
+
+    loop {
+        let batch = match app.rest.messages(channel, before).await {
+            Ok(batch) => batch,
+            Err(error) => {
+                crate::log(json!({ "event": "crawl.failed", "channel": channel, "error": error.to_string() }));
+                break;
+            }
+        };
+        if batch.is_empty() {
+            break;
+        }
+
+        let mut known = false;
+        {
+            let cache = app.cache();
+            let db = app.db();
+            for message in &batch {
+                known |= db.message(&message.id.to_string()).ok().flatten().is_some();
+                let _ = db.save_message(&cache.convert(message));
+                saved += 1;
+            }
+        }
+
+        before = batch.last().map(|message| message.id.get());
+        if known && !full {
+            break;
+        }
+        if known && full {
+            let oldest = app.db().oldest(&channel.to_string()).ok().flatten();
+            before = oldest.and_then(|message| message.id.parse().ok()).or(before);
+        }
+        if batch.len() < 100 {
+            break;
+        }
+    }
+
+    if saved > 0 {
+        crate::log(json!({ "event": "crawl.channel", "channel": channel, "saved": saved }));
+    }
+    saved
+}
