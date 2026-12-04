@@ -5,8 +5,10 @@ use std::{
 };
 
 use nanocode::{
-    Agent, AgentEvents, Claude, Nanocode, PromptRequest, Tools, TurnControl,
+    Agent, AgentEvents, Claude, ClaudeHarness, Nanocode, PromptRequest, Tools, TurnControl,
     agent::input::{Prompt, UserInput},
+    claude::RefusalFallbackScope,
+    durability::SessionStore,
     tool_contract::ToolsBuildError,
 };
 use nanocode_sync::{FutureExt, StreamExt, unbounded};
@@ -30,6 +32,7 @@ const FAILED: &str = "Something went wrong on my side, so I could not finish tha
 pub struct Agents {
     app: Arc<App>,
     runtime: Nanocode,
+    store: SessionStore,
     sessions: Mutex<HashMap<Id, Handle>>,
 }
 
@@ -44,7 +47,10 @@ struct Live {
     events: AgentEvents,
 }
 
-pub async fn runtime(app: &Arc<App>) -> Result<Nanocode, String> {
+const KEEP_TOOL_RESULTS: usize = 12;
+const CLEAR_TOOL_RESULTS_AT_TOKENS: u64 = 100_000;
+
+pub async fn runtime(app: &Arc<App>) -> Result<(Nanocode, SessionStore), String> {
     let directory = app.config.data_dir.join("sessions");
     std::fs::create_dir_all(&directory).map_err(|error| error.to_string())?;
     let (store, logs) = nanocode::gates::gate_sessions(
@@ -53,17 +59,30 @@ pub async fn runtime(app: &Arc<App>) -> Result<Nanocode, String> {
     );
     let store = nanocode::session_store(store).map_err(|error| error.to_string())?;
     let factory_app = Arc::clone(app);
-    Nanocode::builder()
-        .claude(nanocode::ClaudeClient::with_api_key(app.config.endpoint.clone(), app.config.api_key.clone()))
-        .tools_factory(move |handle| session_tools(&factory_app, handle.session_id()))
+    let client = nanocode::ClaudeClient::with_api_key(app.config.endpoint.clone(), app.config.api_key.clone());
+    let claude = ClaudeHarness::new(client).configure_for(|_, builder| {
+        Ok(builder
+            .cache_five_minutes()
+            .refusal_fallback_scope(RefusalFallbackScope::Off)
+            .tool_result_clearing(KEEP_TOOL_RESULTS, CLEAR_TOOL_RESULTS_AT_TOKENS)
+            .steer_preempts_model(true))
+    });
+    let runtime = Nanocode::builder()
+        .claude(claude)
+        .workspace(std::env::temp_dir())
         .without_cua()
-        .runner_management(false)
-        .thinking(app.config.thinking)
-        .durability(store)
+        .without_runners()
+        .durability(store.clone())
         .gate_turns(Arc::clone(logs.facts()))
+        .instructions(INSTRUCTIONS)
+        .tools_factory(move |handle| session_tools(&factory_app, handle.session_id()))
+        .for_backend::<Claude>()
+        .model(app.config.model)
+        .thinking(app.config.thinking)
         .build_async()
         .await
-        .map_err(|error| error.to_string())
+        .map_err(|error| error.to_string())?;
+    Ok((runtime, store))
 }
 
 fn session_tools(app: &Arc<App>, session: &str) -> Result<Tools, ToolsBuildError> {
@@ -93,8 +112,8 @@ fn fingerprint(text: &str) -> u32 {
 }
 
 impl Agents {
-    pub fn new(app: Arc<App>, runtime: Nanocode) -> Arc<Self> {
-        Arc::new(Self { app, runtime, sessions: Mutex::new(HashMap::new()) })
+    pub fn new(app: Arc<App>, (runtime, store): (Nanocode, SessionStore)) -> Arc<Self> {
+        Arc::new(Self { app, runtime, sessions: Mutex::new(HashMap::new()), store })
     }
 
     pub async fn handle(self: &Arc<Self>, message: DiscordMessage) {
@@ -260,21 +279,12 @@ impl Agents {
     }
 
     async fn open(&self, session: &str) -> Result<Live, String> {
-        let restored = self.runtime.open_session(session).await;
-        let (agent, events) = match restored {
-            Ok(opened) => opened,
-            Err(_) => self
-                .runtime
-                .spawn()
-                .backend::<Claude>()
-                .model(self.app.config.model)
-                .thinking(self.app.config.thinking)
-                .session_id(session)
-                .instructions(INSTRUCTIONS)
-                .build()
-                .await
-                .map_err(|error| error.to_string())?,
+        let saved = self.store.record(session).await.map_err(|error| error.to_string())?;
+        let opened = match saved {
+            Some(_) => self.runtime.open_session(session).await,
+            None => self.runtime.spawn().session_id(session).build().await,
         };
+        let (agent, events) = opened.map_err(|error| error.to_string())?;
         Ok(Live { agent, events })
     }
 

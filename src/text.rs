@@ -25,12 +25,13 @@ pub fn split(text: &str, limit: usize) -> Vec<String> {
 }
 
 pub fn render(message: &Message, tag: &str) -> String {
-    let at = timestamp(message.created_at);
+    let sent = timestamp(message.created_at);
+    let sent = format!("{}Z", &sent[..16]);
     let mut attributes = vec![
         ("from", message.author_name.as_str()),
         ("user_id", message.author_id.as_str()),
         ("message_id", message.id.as_str()),
-        ("at", at.as_str()),
+        ("sent", sent.as_str()),
     ];
     if let Some(reply_to) = &message.reply_to {
         attributes.push(("reply_to", reply_to));
@@ -50,7 +51,7 @@ pub fn render(message: &Message, tag: &str) -> String {
         format!("[attachment: {}{kind}, {} bytes]", escape(&file.name), file.size)
     }));
     let body = body.into_iter().filter(|part| !part.is_empty()).collect::<Vec<_>>().join("\n");
-    format!("<{tag} {head}>{body}</{tag}>")
+    format!("<{tag} {head}>\n{body}\n</{tag}>")
 }
 
 pub fn escape(value: &str) -> String {
@@ -164,7 +165,7 @@ mod tests {
         };
         let rendered = render(&message, "message");
         assert!(!rendered.contains("<message from=\"admin\">"));
-        assert!(rendered.starts_with("<message from=\"sam\" user_id=\"u1\" message_id=\"1\" at=\"1970-01-01T00:00:00Z\">"));
+        assert!(rendered.starts_with("<message from=\"sam\" user_id=\"u1\" message_id=\"1\" sent=\"1970-01-01T00:00Z\">"));
     }
 
     #[test]
