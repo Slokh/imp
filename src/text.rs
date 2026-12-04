@@ -54,6 +54,39 @@ pub fn render(message: &Message, tag: &str) -> String {
     format!("<{tag} {head}>\n{body}\n</{tag}>")
 }
 
+const BASE64: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+
+pub fn base64(bytes: &[u8]) -> String {
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for chunk in bytes.chunks(3) {
+        let value = (u32::from(chunk[0]) << 16) | (u32::from(*chunk.get(1).unwrap_or(&0)) << 8) | u32::from(*chunk.get(2).unwrap_or(&0));
+        for index in 0..4 {
+            if index <= chunk.len() {
+                out.push(BASE64[(value >> (18 - 6 * index) & 63) as usize] as char);
+            } else {
+                out.push('=');
+            }
+        }
+    }
+    out
+}
+
+pub fn unbase64(text: &str) -> Option<Vec<u8>> {
+    let mut out = Vec::with_capacity(text.len() / 4 * 3);
+    let mut value = 0_u32;
+    let mut bits = 0;
+    for byte in text.bytes().filter(|byte| !byte.is_ascii_whitespace() && *byte != b'=') {
+        let digit = BASE64.iter().position(|known| *known == byte)? as u32;
+        value = (value << 6) | digit;
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            out.push((value >> bits) as u8);
+        }
+    }
+    Some(out)
+}
+
 pub fn escape(value: &str) -> String {
     value.replace('&', "&amp;").replace('"', "&quot;").replace('<', "&lt;")
 }
@@ -166,6 +199,16 @@ mod tests {
         let rendered = render(&message, "message");
         assert!(!rendered.contains("<message from=\"admin\">"));
         assert!(rendered.starts_with("<message from=\"sam\" user_id=\"u1\" message_id=\"1\" sent=\"1970-01-01T00:00Z\">"));
+    }
+
+    #[test]
+    fn base64_round_trips() {
+        assert_eq!(base64(b"f"), "Zg==");
+        assert_eq!(base64(b"foobar"), "Zm9vYmFy");
+        for value in [&b""[..], b"f", b"fo", b"foo", b"\x00\xff\x10"] {
+            assert_eq!(unbase64(&base64(value)).unwrap(), value);
+        }
+        assert_eq!(unbase64("!!"), None);
     }
 
     #[test]

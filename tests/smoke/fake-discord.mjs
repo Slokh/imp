@@ -32,14 +32,20 @@ const guild = {
   members: [member(bot), member(sam, ['5']), member(alex)],
 }
 
+const byId = new Map()
 let snowflake = 5000n
 const nextId = () => (snowflake++).toString()
 let clock = Date.parse('2026-12-01T12:00:00Z')
-const message = (id, channel_id, author, content, extra = {}) => ({
+const message = (id, channel_id, author, content, extra = {}) => remember({
   id, channel_id, guild_id: '1', author, content, timestamp: new Date((clock += 60_000)).toISOString().replace('Z', '000+00:00'), edited_timestamp: null, tts: false,
   mention_everyone: false, mentions: content.includes('<@900>') ? [bot] : [], mention_roles: [], attachments: [], embeds: [], pinned: false, type: 0, flags: 0,
   components: [], member: { roles: [], nick: null, joined_at: '2026-01-01T00:00:00.000000+00:00', deaf: false, mute: false, flags: 0 }, ...extra,
 })
+
+function remember(value) {
+  byId.set(value.id, value)
+  return value
+}
 
 const sent = []
 const server = http.createServer((request, response) => {
@@ -47,11 +53,21 @@ const server = http.createServer((request, response) => {
   request.on('data', (chunk) => (body += chunk))
   request.on('end', () => {
     const url = request.url ?? ''
+    if (request.method === 'GET' && url === '/files/notes.txt') {
+      response.writeHead(200, { 'content-type': 'text/plain' })
+      return response.end('Budget for the offsite is 1200 dollars. Venue: the old mill.\n')
+    }
     if (request.method === 'GET' && url.startsWith('/files/')) {
       response.writeHead(200, { 'content-type': 'text/plain' })
       return response.end('name,score\nsam,3\nalex,5\n')
     }
     if (request.method === 'GET' && url.includes('/threads/active')) return json(response, { threads: [], members: [] })
+    const single = url.match(/^\/channels\/\d+\/messages\/(\d+)$/)
+    if (request.method === 'GET' && single) {
+      out({ rest: 'fetch_message', id: single[1] })
+      return byId.has(single[1]) ? json(response, byId.get(single[1])) : (response.writeHead(404), response.end('{}'))
+    }
+    if (request.method === 'GET' && url.includes('/threads/archived')) return json(response, { threads: [], members: [], has_more: false })
     if (request.method === 'GET' && url.includes('/messages')) return json(response, [])
     if (request.method === 'POST' && url.endsWith('/typing')) return empty(response)
     if (request.method === 'PUT' && url.includes('/reactions/')) {
@@ -113,6 +129,11 @@ async function script(dispatch) {
   dispatch('MESSAGE_CREATE', message('1001', '10', alex, 'board game night moved to thursday 8pm at my place'))
   dispatch('MESSAGE_CREATE', message('1002', '11', sam, 'mods only: we are banning the spam bot account tomorrow'))
   dispatch('MESSAGE_CREATE', message('1003', '10', sam, 'nice, I will bring snacks'))
+  dispatch('MESSAGE_CREATE', message('1004', '10', sam, 'notes from the planning call', {
+    attachments: [{ id: '78', filename: 'notes.txt', size: 60, url: 'http://127.0.0.1:' + port + '/files/notes.txt', proxy_url: 'http://127.0.0.1:' + port + '/files/notes.txt', content_type: 'text/plain' }],
+  }))
+  dispatch('MESSAGE_CREATE', message('1005', '10', alex, 'lunch tomorrow?'))
+  dispatch('MESSAGE_CREATE', message('1006', '10', sam, 'yes'))
   await wait(300)
   if (mode === 'crash') {
     dispatch('MESSAGE_CREATE', message('2001', '10', alex, '<@900> when is game night? search for it'))
@@ -128,6 +149,10 @@ async function script(dispatch) {
   await until(() => sent.some((payload) => payload.message_reference?.message_id === '2003'), 90_000)
   dispatch('MESSAGE_CREATE', message('2004', '10', alex, '<@900> what is the latest stable Rust release and when did it come out? check the web'))
   await until(() => sent.some((payload) => payload.message_reference?.message_id === '2004'), 120_000)
+  dispatch('MESSAGE_CREATE', message('2005', '10', alex, '<@900> how many messages has each person posted here? count them'))
+  await until(() => sent.some((payload) => payload.message_reference?.message_id === '2005'), 90_000)
+  dispatch('MESSAGE_CREATE', message('2006', '10', alex, '<@900> what budget is in the notes file sam posted earlier?'))
+  await until(() => sent.some((payload) => payload.message_reference?.message_id === '2006'), 90_000)
   out({ done: true })
   process.exit(0)
 }

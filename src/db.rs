@@ -1,7 +1,9 @@
 use std::sync::Arc;
 
 use nanocode::durability::{Sql, SqlAccess, SqlRow, SqlStatement};
+use nanocode_store_sql::{PgConnection, PgOptions};
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 pub struct Attachment {
@@ -72,7 +74,7 @@ pub struct PendingTurn {
 
 pub type Result<T> = std::result::Result<T, String>;
 
-const SCHEMA: [&str; 6] = [
+const SCHEMA: [&str; 15] = [
     "CREATE TABLE IF NOT EXISTS messages (
        id TEXT PRIMARY KEY,
        guild_id TEXT,
@@ -98,7 +100,25 @@ const SCHEMA: [&str; 6] = [
        images JSONB,
        created_at BIGINT NOT NULL
      )",
+    "ALTER TABLE sessions ADD COLUMN IF NOT EXISTS emojis TEXT NOT NULL DEFAULT ''",
+    "CREATE TABLE IF NOT EXISTS channels (id TEXT PRIMARY KEY, guild_id TEXT NOT NULL, name TEXT NOT NULL, kind TEXT NOT NULL, parent_id TEXT)",
+    "DO $$ BEGIN CREATE ROLE imp_reader NOLOGIN NOBYPASSRLS; EXCEPTION WHEN duplicate_object OR unique_violation THEN NULL; END $$",
+    "GRANT imp_reader TO CURRENT_USER",
+    "CREATE SCHEMA IF NOT EXISTS discord",
+    "GRANT USAGE ON SCHEMA discord TO imp_reader",
+    "CREATE OR REPLACE VIEW discord.messages WITH (security_barrier) AS
+       SELECT id AS message_id, channel_id, author_id, author_name, bot, content, attachments, reply_to,
+              to_timestamp(created_at / 1000.0) AS sent_at, search
+       FROM messages
+       WHERE channel_id = ANY(string_to_array(current_setting('imp.channels', true), ','))",
+    "CREATE OR REPLACE VIEW discord.channels WITH (security_barrier) AS
+       SELECT id AS channel_id, name, kind, parent_id
+       FROM channels
+       WHERE id = ANY(string_to_array(current_setting('imp.channels', true), ','))",
+    "GRANT SELECT ON discord.messages, discord.channels TO imp_reader",
 ];
+
+pub const READ_ROWS: usize = 200;
 
 const SAVE: &str = "INSERT INTO messages (id, guild_id, channel_id, author_id, author_name, bot, content, attachments, reply_to, created_at)
      VALUES ($1, NULLIF($2, ''), $3, $4, $5, $6::boolean, $7, $8::jsonb, NULLIF($9, ''), $10::bigint)
@@ -137,14 +157,66 @@ const MATCHING: &str = select!(
 );
 
 pub struct Db {
+    options: PgOptions,
     sql: Arc<dyn Sql>,
 }
 
+pub struct ReadRows {
+    pub rows: Vec<Value>,
+    pub truncated: bool,
+}
+
 impl Db {
-    pub async fn open(sql: Arc<dyn Sql>) -> Result<Self> {
+    pub async fn open(sql: Arc<dyn Sql>, options: PgOptions) -> Result<Self> {
         let statements: Vec<SqlStatement<'_>> = SCHEMA.iter().map(|sql| SqlStatement { params: Vec::new(), sql }).collect();
         sql.run(SqlAccess::Schema, "imp.migrate", &statements).await.map_err(|error| error.to_string())?;
-        Ok(Self { sql })
+        Ok(Self { options, sql })
+    }
+
+    pub async fn read_only(&self, channels: &[String], query: &str) -> Result<ReadRows> {
+        let query = crate::sql_guard::check(query)?;
+        let channels: Vec<&str> = channels.iter().map(String::as_str).filter(|id| id.bytes().all(|byte| byte.is_ascii_digit())).collect();
+        let batch = format!(
+            "BEGIN READ ONLY; \
+             SET LOCAL statement_timeout = '5s'; \
+             SELECT set_config('imp.channels', '{}', true); \
+             SET LOCAL ROLE imp_reader; \
+             SET LOCAL search_path = discord, pg_catalog; \
+             SELECT current_user::text; \
+             SELECT row_to_json(read)::text FROM (\n{query}\n) read LIMIT {}; \
+             ROLLBACK",
+            channels.join(","),
+            READ_ROWS + 1,
+        );
+        let mut connection = PgConnection::connect(&self.options).await.map_err(|error| error.to_string())?;
+        let results = connection.simple(&batch).await.map_err(|error| error.to_string());
+        let _ = connection.close().await;
+        let results = results?;
+
+        let role = results.iter().position(|rows| rows.len() == 1 && rows[0].first().cloned().flatten().as_deref() == Some("imp_reader"));
+        let Some(role) = role else { return Err("the reader role was not in effect, so nothing was returned".into()) };
+        let mut rows: Vec<Value> = results
+            .get(role + 1)
+            .into_iter()
+            .flatten()
+            .filter_map(|row| row.first().cloned().flatten())
+            .map(|text| serde_json::from_str(&text).unwrap_or(Value::String(text)))
+            .collect();
+        let truncated = rows.len() > READ_ROWS;
+        rows.truncate(READ_ROWS);
+        Ok(ReadRows { rows, truncated })
+    }
+
+    pub async fn save_channel(&self, id: &str, guild: &str, name: &str, kind: &str, parent: Option<&str>) -> Result<()> {
+        self.query(
+            SqlAccess::Write,
+            "imp.save_channel",
+            "INSERT INTO channels (id, guild_id, name, kind, parent_id) VALUES ($1, $2, $3, $4, NULLIF($5, ''))
+             ON CONFLICT (id) DO UPDATE SET name = excluded.name, kind = excluded.kind, parent_id = excluded.parent_id",
+            &[id, guild, name, kind, parent.unwrap_or_default()],
+        )
+        .await
+        .map(drop)
     }
 
     async fn query(&self, access: SqlAccess, operation: &'static str, sql: &'static str, params: &[&str]) -> Result<Vec<SqlRow>> {
@@ -233,6 +305,22 @@ impl Db {
             "INSERT INTO sessions (channel_id, seen_at) VALUES ($1, $2::bigint)
              ON CONFLICT (channel_id) DO UPDATE SET seen_at = excluded.seen_at",
             &[channel_id, &seen_at.to_string()],
+        )
+        .await
+        .map(drop)
+    }
+
+    pub async fn emojis_seen(&self, channel_id: &str) -> Result<String> {
+        let rows = self.query(SqlAccess::Read, "imp.emojis_seen", "SELECT emojis FROM sessions WHERE channel_id = $1", &[channel_id]).await?;
+        Ok(rows.first().map(|row| text(row, 0)).unwrap_or_default())
+    }
+
+    pub async fn save_emojis_seen(&self, channel_id: &str, emojis: &str) -> Result<()> {
+        self.query(
+            SqlAccess::Write,
+            "imp.save_emojis_seen",
+            "INSERT INTO sessions (channel_id, seen_at, emojis) VALUES ($1, 0, $2) ON CONFLICT (channel_id) DO UPDATE SET emojis = excluded.emojis",
+            &[channel_id, emojis],
         )
         .await
         .map(drop)
@@ -379,13 +467,14 @@ mod tests {
 
     async fn test_db() -> Option<Db> {
         let url = std::env::var("IMP_TEST_DATABASE_URL").ok()?;
-        let sql: Arc<dyn Sql> = Arc::new(crate::postgres::sql(&url, "imp_test").await.expect("test database"));
+        let (sql, options) = crate::postgres::sql(&url, "imp_test").await.expect("test database");
+        let sql: Arc<dyn Sql> = Arc::new(sql);
         let reset = [
             SqlStatement { params: Vec::new(), sql: "DROP SCHEMA imp_test CASCADE" },
             SqlStatement { params: Vec::new(), sql: "CREATE SCHEMA imp_test" },
         ];
         sql.run(SqlAccess::Schema, "imp.test_reset", &reset).await.expect("reset");
-        Some(Db::open(sql).await.expect("schema"))
+        Some(Db::open(sql, options).await.expect("schema"))
     }
 
     #[test]
@@ -426,6 +515,20 @@ mod tests {
 
             db.save_seen_at("c", 7).await.unwrap();
             assert_eq!(db.seen_at("c").await.unwrap(), Some(7));
+
+            db.save_message(&message("10", "1001", "visible", 10)).await.unwrap();
+            db.save_message(&message("11", "1002", "hidden", 11)).await.unwrap();
+            db.save_channel("1001", "g1", "general", "text", None).await.unwrap();
+            db.save_channel("1002", "g1", "mods", "text", None).await.unwrap();
+            let allowed = ["1001".to_owned()];
+            let read = db.read_only(&allowed, "SELECT channel_id, count(*) AS n FROM messages GROUP BY 1").await.unwrap();
+            assert_eq!(read.rows, [serde_json::json!({ "channel_id": "1001", "n": 1 })]);
+            let names = db.read_only(&allowed, "SELECT name FROM channels").await.unwrap();
+            assert_eq!(names.rows, [serde_json::json!({ "name": "general" })]);
+            assert!(db.read_only(&allowed, "SELECT count(*) FROM imp.messages").await.is_err());
+            assert!(db.read_only(&allowed, "SELECT 1; RESET ROLE").await.is_err());
+            let empty = db.read_only(&allowed, "SELECT * FROM messages WHERE false").await.unwrap();
+            assert!(empty.rows.is_empty());
         });
     }
 }

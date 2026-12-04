@@ -10,6 +10,19 @@ pub async fn crawl(app: &App, guild: Id, full: bool) -> usize {
     if let Ok(threads) = app.rest.active_threads(guild).await {
         channels.extend(threads.iter().map(|thread| thread.id.get()));
     }
+    if full {
+        for parent in channels.clone() {
+            if let Ok(threads) = app.rest.archived_threads(parent).await {
+                for thread in &threads {
+                    app.cache().put_any(thread);
+                    let name = thread.name.clone().unwrap_or_default();
+                    let parent = parent.to_string();
+                    let _ = app.db().save_channel(&thread.id.to_string(), &guild.to_string(), &name, "thread", Some(&parent)).await;
+                }
+                channels.extend(threads.iter().map(|thread| thread.id.get()));
+            }
+        }
+    }
 
     let mut total = 0;
     for channel in channels {

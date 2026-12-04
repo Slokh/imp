@@ -28,6 +28,7 @@ const IMAGE_TYPES: [&str; 4] = ["image/gif", "image/jpeg", "image/png", "image/w
 const IMAGE_BYTES: u64 = 5 << 20;
 const ATTACHMENT_BYTES: u64 = 25 << 20;
 const TYPING: Duration = Duration::from_secs(8);
+const EMOJIS: usize = 60;
 const FAILED: &str = "Something went wrong on my side, so I could not finish that. Try again in a moment.";
 
 pub struct Agents {
@@ -345,6 +346,11 @@ impl Agents {
 
         let saved = self.save_attachments(message).await;
         let mut lines = vec![format!("<now>{}</now>", text::timestamp(now()))];
+        let emojis = self.app.cache().guild_of(channel).map(|guild| guild.emojis.iter().take(EMOJIS).cloned().collect::<Vec<_>>().join(" ")).unwrap_or_default();
+        if !emojis.is_empty() && db.emojis_seen(&key).await.ok().as_deref() != Some(emojis.as_str()) {
+            lines.push(format!("<server_emojis>Custom emojis on this server, to use in replies (as written) and reactions (as name:id): {emojis}</server_emojis>"));
+            let _ = db.save_emojis_seen(&key, &emojis).await;
+        }
         lines.extend(chat.iter().map(|entry| text::render(entry, "chat")));
         lines.push(text::render(stored, "message"));
         if !saved.is_empty() {
@@ -357,7 +363,7 @@ impl Agents {
             if IMAGE_TYPES.contains(&kind) && file.size <= IMAGE_BYTES
                 && let Ok(bytes) = self.app.rest.download(&file.url, IMAGE_BYTES).await
             {
-                images.push(format!("data:{kind};base64,{}", base64(&bytes)));
+                images.push(format!("data:{kind};base64,{}", text::base64(&bytes)));
             }
         }
         (lines.join("\n"), images)
@@ -405,33 +411,9 @@ pub fn now() -> i64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |time| time.as_millis() as i64)
 }
 
-fn base64(bytes: &[u8]) -> String {
-    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
-    for chunk in bytes.chunks(3) {
-        let value = (u32::from(chunk[0]) << 16) | (u32::from(*chunk.get(1).unwrap_or(&0)) << 8) | u32::from(*chunk.get(2).unwrap_or(&0));
-        for index in 0..4 {
-            if index <= chunk.len() {
-                out.push(TABLE[(value >> (18 - 6 * index) & 63) as usize] as char);
-            } else {
-                out.push('=');
-            }
-        }
-    }
-    out
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn base64_matches_the_standard_alphabet() {
-        assert_eq!(base64(b""), "");
-        assert_eq!(base64(b"f"), "Zg==");
-        assert_eq!(base64(b"fo"), "Zm8=");
-        assert_eq!(base64(b"foobar"), "Zm9vYmFy");
-    }
 
     #[test]
     fn session_ids_carry_their_channel() {

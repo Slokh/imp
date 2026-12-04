@@ -30,6 +30,7 @@ pub struct Cache {
 pub struct Guild {
     pub id: Id,
     pub name: String,
+    pub emojis: Vec<String>,
     owner: Id,
     roles: HashMap<Id, Role>,
     channels: HashMap<Id, Channel>,
@@ -53,6 +54,7 @@ impl Cache {
                     let mut cached = Guild {
                         id,
                         name: guild.name.clone(),
+                        emojis: emojis(&guild.emojis),
                         owner: guild.owner_id.get(),
                         roles: guild.roles.iter().map(|role| (role.id.get(), role.clone())).collect(),
                         channels: HashMap::new(),
@@ -72,6 +74,11 @@ impl Cache {
                 if let Some(guild) = self.guilds.get_mut(&update.id.get()) {
                     guild.name.clone_from(&update.name);
                     guild.owner = update.owner_id.get();
+                }
+            }
+            DispatchEvent::GuildEmojisUpdate(update) => {
+                if let Some(guild) = self.guilds.get_mut(&update.guild_id.get()) {
+                    guild.emojis = emojis(&update.emojis);
                 }
             }
             DispatchEvent::GuildDelete(deleted) => {
@@ -125,7 +132,7 @@ impl Cache {
         None
     }
 
-    fn put_any(&mut self, channel: &Channel) {
+    pub fn put_any(&mut self, channel: &Channel) {
         if let Some(guild) = channel.guild_id {
             self.put_channel(guild.get(), channel.clone());
         }
@@ -189,7 +196,7 @@ impl Cache {
             author_name,
             bot: message.author.bot,
             channel_id: message.channel_id.to_string(),
-            content: self.clean(guild, message),
+            content: with_previews(self.clean(guild, message), message),
             created_at: message.timestamp.as_micros() / 1000,
             guild_id: message.guild_id.map(|id| id.to_string()),
             id: message.id.to_string(),
@@ -292,6 +299,68 @@ impl Cache {
             .filter(|id| self.can_read(guild, *id, me))
             .collect()
     }
+}
+
+pub struct ChannelRow {
+    pub guild: String,
+    pub id: String,
+    pub kind: String,
+    pub name: String,
+    pub parent: Option<String>,
+}
+
+impl Cache {
+    pub fn channel_rows(&self, guild: Id, only: Option<&[Id]>) -> Vec<ChannelRow> {
+        let Some(found) = self.guilds.get(&guild) else { return Vec::new() };
+        found
+            .channels
+            .values()
+            .filter(|channel| only.is_none_or(|ids| ids.contains(&channel.id.get())))
+            .map(|channel| ChannelRow {
+                guild: guild.to_string(),
+                id: channel.id.to_string(),
+                kind: kind_name(channel.kind).to_owned(),
+                name: channel.name.clone().unwrap_or_default(),
+                parent: channel.parent_id.map(|parent| parent.to_string()),
+            })
+            .collect()
+    }
+}
+
+fn kind_name(kind: ChannelType) -> &'static str {
+    match kind {
+        ChannelType::GuildText => "text",
+        ChannelType::GuildVoice => "voice",
+        ChannelType::GuildCategory => "category",
+        ChannelType::GuildAnnouncement => "announcement",
+        ChannelType::AnnouncementThread | ChannelType::PublicThread => "thread",
+        ChannelType::PrivateThread => "private_thread",
+        ChannelType::GuildStageVoice => "stage",
+        ChannelType::GuildForum => "forum",
+        ChannelType::GuildMedia => "media",
+        _ => "other",
+    }
+}
+
+fn emojis(list: &[twilight_model::guild::Emoji]) -> Vec<String> {
+    list.iter()
+        .filter(|emoji| emoji.available)
+        .map(|emoji| format!("<{}:{}:{}>", if emoji.animated { "a" } else { "" }, emoji.name, emoji.id))
+        .collect()
+}
+
+fn with_previews(mut content: String, message: &Message) -> String {
+    for embed in &message.embeds {
+        let parts: Vec<&str> = [embed.title.as_deref(), embed.description.as_deref()].into_iter().flatten().filter(|part| !part.trim().is_empty()).collect();
+        if parts.is_empty() {
+            continue;
+        }
+        if !content.is_empty() {
+            content.push('\n');
+        }
+        content.push_str(&format!("[link preview: {}]", parts.join(" — ")));
+    }
+    content
 }
 
 impl Guild {

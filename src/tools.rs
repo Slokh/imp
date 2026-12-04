@@ -25,6 +25,7 @@ pub struct HostTool {
 pub fn all(app: &Arc<App>) -> Vec<HostTool> {
     definitions()
         .into_iter()
+        .filter(|(name, _, _)| *name != "generate_image" || app.images.is_some())
         .map(|(name, description, parameters)| HostTool {
             app: Arc::clone(app),
             definition: serde_json::from_value(json!({
@@ -59,6 +60,9 @@ fn output_schema(name: &str) -> Value {
     match name {
         "discord_search" => json!({ "type": "object", "properties": { "error": { "type": "string" }, "results": { "type": "array", "items": message } } }),
         "discord_read" => json!({ "type": "object", "properties": { "channel": { "type": ["string", "null"] }, "error": { "type": "string" }, "messages": { "type": "array", "items": message } } }),
+        "discord_sql" => json!({ "type": "object", "properties": { "rows": { "type": "array", "items": { "type": "object" } }, "truncated": { "type": "boolean" } } }),
+        "discord_attachment" => json!({ "type": "object", "properties": { "saved": { "type": "array", "items": { "type": "string" } }, "error": { "type": "string" } } }),
+        "generate_image" => json!({ "type": "object", "properties": { "path": { "type": "string" }, "attached": { "type": "string" } } }),
         "discord_react" => json!({ "type": "object", "properties": { "reacted": { "type": "boolean" } } }),
         "discord_poll" => json!({ "type": "object", "properties": { "message_id": { "type": "string" } } }),
         _ => json!({ "type": "object", "properties": { "attached": { "type": "string" }, "bytes": { "type": "integer" } } }),
@@ -99,13 +103,52 @@ fn definitions() -> Vec<(&'static str, &'static str, Value)> {
             }),
         ),
         (
+            "discord_sql",
+            "Run one read-only PostgreSQL SELECT over the server's archived messages, for counts, rankings, activity over time and anything search can't answer. \
+             It sees only channels everyone in the current channel can read. Tables: messages(message_id, channel_id, author_id, author_name, bot, content, attachments jsonb, reply_to, sent_at timestamptz, search tsvector) \
+             and channels(channel_id, name, kind, parent_id); join them on channel_id for names. Full-text: search @@ websearch_to_tsquery('english', '...'). \
+             Returns at most 200 rows as JSON objects; aggregate or LIMIT rather than reading raw rows. A query runs for at most 5 seconds.",
+            json!({
+                "type": "object",
+                "properties": { "query": { "type": "string", "description": "One SELECT (or WITH ... SELECT) statement." } },
+                "required": ["query"],
+            }),
+        ),
+        (
+            "discord_attachment",
+            "Save files attached to an earlier message into your workspace so you can read or analyze them. Give the message_id from search, read or a reply. \
+             Images are also shown to you directly.",
+            json!({
+                "type": "object",
+                "properties": {
+                    "message_id": { "type": "string" },
+                    "name": { "type": "string", "description": "Only the attachment with this file name; all of them when left out." },
+                },
+                "required": ["message_id"],
+            }),
+        ),
+        (
+            "generate_image",
+            "Generate an image from a text prompt, or edit or combine images you give it, and attach the result to your reply. \
+             Write a full, specific prompt: subject, style, composition and any text in the image.",
+            json!({
+                "type": "object",
+                "properties": {
+                    "prompt": { "type": "string", "maxLength": 4000 },
+                    "images": { "type": "array", "items": { "type": "string" }, "maxItems": 4, "description": "Workspace paths of images to edit or use as references." },
+                    "name": { "type": "string", "description": "File name for the result, without an extension." },
+                },
+                "required": ["prompt"],
+            }),
+        ),
+        (
             "discord_react",
-            "Add an emoji reaction to a message in the current channel (default: the message you are answering).",
+            "Add an emoji reaction to a message (default: the message you are answering). Give a message_id in the current channel, or a message link to another channel this channel can read.",
             json!({
                 "type": "object",
                 "properties": {
                     "emoji": { "type": "string", "description": "A unicode emoji or a custom emoji as name:id." },
-                    "message_id": { "type": "string" },
+                    "message_id": { "type": "string", "description": "A message id, or a link such as https://discord.com/channels/<server>/<channel>/<message>." },
                 },
                 "required": ["emoji"],
             }),
@@ -145,7 +188,7 @@ impl Tool for HostTool {
     }
 
     fn supports_parallel_tool_calls(&self) -> bool {
-        matches!(self.name, "discord_search" | "discord_read")
+        matches!(self.name, "discord_search" | "discord_read" | "discord_sql")
     }
 
     fn execute<'tool, 'context, 'call>(
@@ -179,6 +222,9 @@ pub async fn call(app: &App, turn: &Turn, name: &str, input: &Value) -> Result<V
     match name {
         "discord_search" => search(app, turn, input).await,
         "discord_read" => read(app, turn, input).await,
+        "discord_sql" => sql(app, turn, input).await,
+        "discord_attachment" => attachment(app, turn, input).await,
+        "generate_image" => image(app, turn, input).await,
         "discord_react" => react(app, turn, input).await,
         "discord_poll" => poll(app, turn, input).await,
         "attach_file" => attach(turn, input).await,
@@ -249,12 +295,89 @@ async fn read(app: &App, turn: &Turn, input: &Value) -> Result<Value, String> {
 
 async fn react(app: &App, turn: &Turn, input: &Value) -> Result<Value, String> {
     let emoji = string(input, "emoji").ok_or("emoji is required")?;
-    let message = match string(input, "message_id") {
-        Some(id) => id.parse::<Id>().map_err(|_| format!("Not a message id: {id}"))?,
-        None => turn.request,
+    let (channel, message) = match string(input, "message_id") {
+        Some(reference) => match link(reference) {
+            Some((channel, message)) => {
+                if channel != turn.channel && !turn.searchable(app).contains(&channel.to_string()) {
+                    return Err("That message is in a channel this channel can't read".into());
+                }
+                (channel, message)
+            }
+            None => (turn.channel, reference.parse::<Id>().map_err(|_| format!("Not a message id or link: {reference}"))?),
+        },
+        None => (turn.channel, turn.request),
     };
-    app.rest.react(turn.channel, message, emoji).await.map_err(|error| error.to_string())?;
+    app.rest.react(channel, message, emoji).await.map_err(|error| error.to_string())?;
     Ok(json!({ "reacted": true }))
+}
+
+fn link(reference: &str) -> Option<(Id, Id)> {
+    let path = reference.trim().split("/channels/").nth(1)?;
+    let mut parts = path.split('/');
+    let (_, channel, message) = (parts.next()?, parts.next()?, parts.next()?);
+    Some((channel.parse().ok()?, message.trim_end_matches(['?', '#']).parse().ok()?))
+}
+
+async fn sql(app: &App, turn: &Turn, input: &Value) -> Result<Value, String> {
+    let query = string(input, "query").ok_or("query is required")?;
+    let read = app.db().read_only(&turn.searchable(app), query).await?;
+    Ok(json!({ "rows": read.rows, "truncated": read.truncated }))
+}
+
+const ATTACHMENT_BYTES: u64 = 25 << 20;
+
+async fn attachment(app: &App, turn: &Turn, input: &Value) -> Result<Value, String> {
+    let id = string(input, "message_id").ok_or("message_id is required")?;
+    let (channel, message) = match link(id) {
+        Some(found) => found,
+        None => {
+            let stored = app.db().message(id).await?.ok_or(format!("No archived message {id}"))?;
+            (stored.channel_id.parse().map_err(|_| "bad channel id")?, id.parse().map_err(|_| "bad message id")?)
+        }
+    };
+    if channel != turn.channel && !turn.searchable(app).contains(&channel.to_string()) {
+        return Err("That message is in a channel this channel can't read".into());
+    }
+    let fresh = app.rest.message(channel, message).await.map_err(|error| error.to_string())?;
+    let wanted = string(input, "name");
+    let mut saved = Vec::new();
+    for file in fresh.attachments.iter().filter(|file| wanted.is_none_or(|name| file.filename == name)) {
+        if file.size > ATTACHMENT_BYTES {
+            continue;
+        }
+        let bytes = app.rest.download(&file.url, ATTACHMENT_BYTES).await.map_err(|error| error.to_string())?;
+        let path = format!("{}/attachments/{message}/{}", turn.root.display(), file.filename.replace('/', "_"));
+        turn.workspace.write(path.as_bytes(), &bytes).await?;
+        saved.push(path);
+    }
+    if saved.is_empty() {
+        return Ok(json!({ "error": "That message has no matching attachment of 25 MB or less", "saved": saved }));
+    }
+    Ok(json!({ "saved": saved }))
+}
+
+async fn image(app: &App, turn: &Turn, input: &Value) -> Result<Value, String> {
+    let images = app.images.as_ref().ok_or("Image generation is not set up")?;
+    let prompt = string(input, "prompt").ok_or("prompt is required")?;
+    let mut references = Vec::new();
+    for path in input["images"].as_array().into_iter().flatten().filter_map(Value::as_str) {
+        let full = if path.starts_with('/') { path.to_owned() } else { format!("{}/{path}", turn.root.display()) };
+        let bytes = turn.workspace.read(full.as_bytes()).await?.ok_or(format!("No file at {path}"))?;
+        let mime = match path.rsplit('.').next().map(str::to_ascii_lowercase).as_deref() {
+            Some("jpg" | "jpeg") => "image/jpeg",
+            Some("webp") => "image/webp",
+            Some("gif") => "image/gif",
+            _ => "image/png",
+        };
+        references.push((mime.to_owned(), bytes));
+    }
+    let made = images.generate(prompt, &references).await?;
+    let stem = string(input, "name").map_or_else(|| format!("image-{}", crate::agent::now()), |name| name.replace(['/', '.'], "_"));
+    let name = format!("{stem}.{}", made.extension);
+    let path = format!("{}/images/{name}", turn.root.display());
+    turn.workspace.write(path.as_bytes(), &made.bytes).await?;
+    turn.files.lock().expect("files lock").push(File { bytes: made.bytes, name: name.clone() });
+    Ok(json!({ "attached": name, "path": path }))
 }
 
 async fn poll(app: &App, turn: &Turn, input: &Value) -> Result<Value, String> {

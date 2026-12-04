@@ -21,7 +21,13 @@ Discord gateway event
 - **Permission scoping.** `discord_search` and `discord_read` only return channels that every reader of the current channel can read, so nothing private is repeated to a wider audience.
 - **Durable turns.** nanocode journals each turn in Postgres (schema `nanocode`). After a crash or deploy, an unfinished turn resumes and its reply is posted once.
 - **A virtual workspace.** Each channel gets its own file system in Postgres (schema `workspaces`), with nanocode's in-process shell. It runs no programs, has no network access, and cannot see the host's files or environment.
-- **Few tools.** `discord_search`, `discord_read`, `discord_react`, `discord_poll` and `attach_file`, plus Pyramid's `web_search` and `read_page`: each asks a separate search model (`IMP_SEARCH_MODEL`, default `claude-sonnet-4-6`) that uses Anthropic's web search or fetch and returns a short answer with sources, so pages never enter the conversation.
+- **Few tools.**
+  - `discord_search` and `discord_read`: full-text search and ordered reading of the archive.
+  - `discord_sql`: one read-only SELECT over the archive for counts, rankings and activity, like Pyramid's `log_query`. It runs on its own connection in a read-only transaction as the `imp_reader` role, which can only read two views (`discord.messages`, `discord.channels`) filtered to the channels search may see; a lexer ported from Pyramid rejects anything that could change the session first.
+  - `discord_attachment`: saves an earlier message's files into the workspace, fetching fresh links from Discord.
+  - `discord_react` (by message ID or link), `discord_poll` and `attach_file`.
+  - `generate_image`: Gemini image generation and editing, when `GEMINI_API_KEY` is set.
+  - Pyramid's `web_search` and `read_page`: each asks a separate search model (`IMP_SEARCH_MODEL`, default `claude-sonnet-4-6`) that uses Anthropic's web search or fetch and returns a short answer with sources, so pages never enter the conversation.
 
 ## Cost
 
@@ -42,7 +48,7 @@ Every turn logs its `cost` in dollars and the tools it called as JSON on stdout;
    https://discord.com/oauth2/authorize?client_id=<APPLICATION_ID>&scope=bot&permissions=563224831446080
    ```
 
-3. Copy `.env.example` to `.env` and set `DISCORD_TOKEN`, `ANTHROPIC_API_KEY` and `POSTGRES_PASSWORD` (or `DATABASE_URL` outside Docker).
+3. Copy `.env.example` to `.env` and set `DISCORD_TOKEN`, `ANTHROPIC_API_KEY` and `POSTGRES_PASSWORD` (or `DATABASE_URL` outside Docker). Set `GEMINI_API_KEY` to turn on image generation. The database user needs to create a role on first start (`imp_reader`); the Docker Compose user can.
 
 ## Run locally
 

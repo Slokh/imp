@@ -9,6 +9,8 @@ pub struct Config {
     pub discord_gateway: String,
     pub discord_token: String,
     pub endpoint: String,
+    pub gemini_key: Option<String>,
+    pub image_model: String,
     pub idle: std::time::Duration,
     pub model: ClaudeModel,
     pub search_model: String,
@@ -32,6 +34,8 @@ impl Config {
             discord_gateway: env("IMP_DISCORD_GATEWAY").unwrap_or_else(|| crate::discord::gateway::GATEWAY.to_owned()),
             discord_token: required("DISCORD_TOKEN")?,
             endpoint: env("IMP_ANTHROPIC_URL").unwrap_or_else(|| "https://api.anthropic.com/v1/messages".to_owned()),
+            gemini_key: env("GEMINI_API_KEY").filter(|key| !key.is_empty()),
+            image_model: env("IMP_IMAGE_MODEL").unwrap_or_else(|| "gemini-3.1-flash-image".to_owned()),
             idle: std::time::Duration::from_secs(number("IMP_IDLE_MINUTES", 10)? * 60),
             model: env("IMP_MODEL")
                 .unwrap_or_else(|| "claude-haiku-5-5".to_owned())

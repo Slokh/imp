@@ -4,7 +4,9 @@ mod archive;
 mod config;
 mod db;
 mod discord;
+mod image;
 mod postgres;
+mod sql_guard;
 mod text;
 mod tools;
 mod web;
@@ -39,15 +41,38 @@ fn main() -> std::process::ExitCode {
     }
 }
 
+async fn save_channels(app: &App, event: &DispatchEvent, created: Option<discord::Id>) {
+    let (guild, only) = match event {
+        DispatchEvent::ChannelCreate(channel) => (channel.0.guild_id, Some(vec![channel.0.id.get()])),
+        DispatchEvent::ChannelUpdate(channel) => (channel.0.guild_id, Some(vec![channel.0.id.get()])),
+        DispatchEvent::ThreadCreate(channel) => (channel.0.guild_id, Some(vec![channel.0.id.get()])),
+        DispatchEvent::ThreadUpdate(channel) => (channel.0.guild_id, Some(vec![channel.0.id.get()])),
+        DispatchEvent::ThreadListSync(sync) => (Some(sync.guild_id), Some(sync.threads.iter().map(|thread| thread.id.get()).collect())),
+        _ => (None, None),
+    };
+    let Some(guild) = guild.map(|guild| guild.get()).or(created) else { return };
+    let rows = app.cache().channel_rows(guild, only.as_deref());
+    for row in rows {
+        if let Err(error) = app.db().save_channel(&row.id, &row.guild, &row.name, &row.kind, row.parent.as_deref()).await {
+            log(json!({ "event": "channel.unsaved", "channel": row.id, "error": error }));
+        }
+    }
+}
+
 async fn run(backfill: bool) -> Result<(), String> {
     let config = Config::load(|name| std::env::var(name).ok())?;
-    let db = Db::open(postgres::app(&config.database_url).await?).await?;
+    let (sql, options) = postgres::app(&config.database_url).await?;
+    let db = Db::open(sql, options).await?;
+    let images = match &config.gemini_key {
+        Some(key) => Some(image::Images::new(key.clone(), config.image_model.clone())?),
+        None => None,
+    };
     let store = postgres::workspaces(&config.database_url).await?;
     let web = web::Web::new(&config)?;
     let rest = Rest::new(&config.discord_token, &config.discord_api).map_err(|error| error.to_string())?;
     let token = config.discord_token.clone();
     let gateway_url = config.discord_gateway.clone();
-    let app = Arc::new(App::new(config, db, rest, store, web));
+    let app = Arc::new(App::new(config, db, rest, store, web, images));
     let agents = agent::Agents::new(Arc::clone(&app), agent::runtime(&app).await?);
 
     let (events, mut inbox) = unbounded::channel();
@@ -57,6 +82,7 @@ async fn run(backfill: bool) -> Result<(), String> {
 
     while let Some(event) = inbox.next().await {
         let created = app.cache().apply(&event);
+        save_channels(&app, &event, created).await;
         match &event {
             DispatchEvent::Ready(ready) => {
                 expected = Some(ready.guilds.len());

@@ -119,6 +119,26 @@ impl Rest {
         self.call(Method::POST, &format!("/channels/{channel}/typing"), Body::Empty).await.map(drop)
     }
 
+    pub async fn message(&self, channel: Id, message: Id) -> Result<Message> {
+        self.get(&format!("/channels/{channel}/messages/{message}")).await
+    }
+
+    pub async fn archived_threads(&self, channel: Id) -> Result<Vec<Channel>> {
+        let mut found = Vec::new();
+        let mut before = String::new();
+        loop {
+            let value: Value = self.get(&format!("/channels/{channel}/threads/archived/public?limit=100{before}")).await?;
+            let threads: Vec<Channel> = serde_json::from_value(value["threads"].clone()).map_err(|error| Error(error.to_string()))?;
+            let last = value["threads"].as_array().and_then(|threads| threads.last()).and_then(|thread| thread["thread_metadata"]["archive_timestamp"].as_str()).map(str::to_owned);
+            let more = value["has_more"].as_bool().unwrap_or(false);
+            found.extend(threads);
+            match last {
+                Some(last) if more => before = format!("&before={}", encode(&last)),
+                _ => return Ok(found),
+            }
+        }
+    }
+
     pub async fn messages(&self, channel: Id, before: Option<Id>) -> Result<Vec<Message>> {
         let before = before.map(|id| format!("&before={id}")).unwrap_or_default();
         self.get(&format!("/channels/{channel}/messages?limit=100{before}")).await

@@ -13,6 +13,8 @@ A Discord agent: one Rust binary on nanocode with one Postgres database, as in P
 | `src/workspace.rs` | Per-channel virtual workspaces |
 | `src/postgres.rs` | nanocode's session store (schema `nanocode`) and workspace store (schema `workspaces`) |
 | `src/web.rs` | `web_search` and `read_page`, ported from Pyramid's `tools/web_search.rs` |
+| `src/sql_guard.rs` | The read-only SQL lexer for `discord_sql`, ported from Pyramid's `log_query` guard |
+| `src/image.rs` | `generate_image` on Gemini |
 | `src/discord/` | Gateway, REST, and the guild cache with permission checks |
 | `src/db.rs` | Schema `imp`: archived messages with Postgres full-text search, channel read marks, turns |
 | `src/archive.rs` | History crawl (catch-up on start, full with `--backfill`) |
@@ -23,7 +25,7 @@ A Discord agent: one Rust binary on nanocode with one Postgres database, as in P
 
 - nanocode owns the agent: model calls, Code Mode, web search, the workspace, compaction and durability. Add a tool only for something the model cannot do from the workspace or the web.
 - Everything runs on nanocode's executor. Do not add tokio or a second TLS stack.
-- Search and read return only channels every reader of the current channel can read (`Cache::searchable`). Keep that check in every tool that returns server content.
+- Search, read, SQL and attachments return only channels every reader of the current channel can read (`Cache::searchable`). Keep that check in every tool that returns server content. `discord_sql` enforces it in Postgres too: the `imp_reader` role reads only the filtered `discord` views.
 - The workspace stays virtual: no host file system, programs or network.
 - A reply never pings anyone but the person it answers (`allowed_mentions`).
 - Keep server names, member names and server content out of tracked files.
