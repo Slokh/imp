@@ -33,11 +33,36 @@ pub fn all(app: &Arc<App>) -> Vec<HostTool> {
                 "description": description,
                 "strict": false,
                 "parameters": parameters,
+                "output_schema": output_schema(name),
             }))
             .expect("tool definitions are valid"),
             name,
         })
         .collect()
+}
+
+fn output_schema(name: &str) -> Value {
+    let message = json!({
+        "type": "object",
+        "properties": {
+            "at": { "type": "string" },
+            "attachments": { "type": "array", "items": { "type": "string" } },
+            "author": { "type": "string" },
+            "author_id": { "type": "string" },
+            "channel": { "type": "string" },
+            "message_id": { "type": "string" },
+            "reply_to": { "type": ["string", "null"] },
+            "text": { "type": "string", "description": "The message, or for search a snippet with matches in **bold**." },
+            "url": { "type": "string" },
+        },
+    });
+    match name {
+        "discord_search" => json!({ "type": "object", "properties": { "error": { "type": "string" }, "results": { "type": "array", "items": message } } }),
+        "discord_read" => json!({ "type": "object", "properties": { "channel": { "type": ["string", "null"] }, "error": { "type": "string" }, "messages": { "type": "array", "items": message } } }),
+        "discord_react" => json!({ "type": "object", "properties": { "reacted": { "type": "boolean" } } }),
+        "discord_poll" => json!({ "type": "object", "properties": { "message_id": { "type": "string" } } }),
+        _ => json!({ "type": "object", "properties": { "attached": { "type": "string" }, "bytes": { "type": "integer" } } }),
+    }
 }
 
 fn definitions() -> Vec<(&'static str, &'static str, Value)> {
@@ -117,6 +142,10 @@ fn definitions() -> Vec<(&'static str, &'static str, Value)> {
 impl Tool for HostTool {
     fn definition(&self) -> ToolDefinition {
         self.definition.clone()
+    }
+
+    fn supports_parallel_tool_calls(&self) -> bool {
+        matches!(self.name, "discord_search" | "discord_read")
     }
 
     fn execute<'tool, 'context, 'call>(

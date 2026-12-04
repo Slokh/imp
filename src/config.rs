@@ -2,6 +2,7 @@ use nanocode::{ClaudeModel, Thinking};
 
 pub struct Config {
     pub api_key: String,
+    pub compact_at: u64,
     pub context_messages: usize,
     pub database_url: String,
     pub discord_api: String,
@@ -24,6 +25,7 @@ impl Config {
 
         Ok(Self {
             api_key: required("ANTHROPIC_API_KEY")?,
+            compact_at: number("IMP_COMPACT_AT_TOKENS", 50_000)?,
             context_messages: number("IMP_CONTEXT_MESSAGES", 40)? as usize,
             database_url: required("DATABASE_URL")?,
             discord_api: env("IMP_DISCORD_API").unwrap_or_else(|| crate::discord::rest::API.to_owned()),

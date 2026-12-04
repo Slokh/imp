@@ -10,6 +10,7 @@ use nanocode::{
     claude::RefusalFallbackScope,
     durability::SessionStore,
     tool_contract::ToolsBuildError,
+    tools::code_mode::CellGuard,
 };
 use nanocode_sync::{FutureExt, StreamExt, unbounded};
 use serde_json::{Value, json};
@@ -48,6 +49,13 @@ struct Live {
 }
 
 const KEEP_TOOL_RESULTS: usize = 12;
+const IN_FLIGHT: usize = 128;
+const CELL_GUARD: CellGuard = CellGuard {
+    calls_per_tool: 2_000,
+    refused_before_stop: 50,
+    failing_streak: 10,
+    failing_stall: Duration::from_secs(600),
+};
 const CLEAR_TOOL_RESULTS_AT_TOKENS: u64 = 100_000;
 
 pub async fn runtime(app: &Arc<App>) -> Result<(Nanocode, SessionStore), String> {
@@ -84,7 +92,9 @@ fn session_tools(app: &Arc<App>, session: &str) -> Result<Tools, ToolsBuildError
         .workspace(session, channel)
         .map_err(|error| ToolsBuildError::HostInitialization(error.to_string()))?;
     let mut builder = nanocode::claude::host_tools(root, Arc::new(workspace.clone()), Arc::new(workspace))?
-        .into_builder();
+        .into_builder()
+        .nested_call_limit(IN_FLIGHT)
+        .cell_guard(CELL_GUARD);
     for tool in app.web.tools() {
         builder = builder.tool(tool);
     }
@@ -280,6 +290,10 @@ impl Agents {
             None => self.runtime.spawn().session_id(session).build().await,
         };
         let (agent, events) = opened.map_err(|error| error.to_string())?;
+        agent
+            .set_auto_compact_token_limit(Some(self.app.config.compact_at))
+            .await
+            .map_err(|error| error.to_string())?;
         Ok(Live { agent, events })
     }
 
