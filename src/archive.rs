@@ -34,15 +34,15 @@ async fn crawl_channel(app: &App, channel: Id, full: bool) -> usize {
             break;
         }
 
-        let mut known = false;
-        {
+        let converted: Vec<_> = {
             let cache = app.cache();
-            let db = app.db();
-            for message in &batch {
-                known |= db.message(&message.id.to_string()).ok().flatten().is_some();
-                let _ = db.save_message(&cache.convert(message));
-                saved += 1;
-            }
+            batch.iter().map(|message| cache.convert(message)).collect()
+        };
+        let mut known = false;
+        for message in &converted {
+            known |= app.db().message(&message.id).await.ok().flatten().is_some();
+            let _ = app.db().save_message(message).await;
+            saved += 1;
         }
 
         before = batch.last().map(|message| message.id.get());
@@ -50,7 +50,7 @@ async fn crawl_channel(app: &App, channel: Id, full: bool) -> usize {
             break;
         }
         if known && full {
-            let oldest = app.db().oldest(&channel.to_string()).ok().flatten();
+            let oldest = app.db().oldest(&channel.to_string()).await.ok().flatten();
             before = oldest.and_then(|message| message.id.parse().ok()).or(before);
         }
         if batch.len() < 100 {

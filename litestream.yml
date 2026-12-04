@@ -1,4 +1,0 @@
-dbs:
-  - path: /data/imp.sqlite
-    replicas:
-      - url: ${LITESTREAM_REPLICA_URL}

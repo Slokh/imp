@@ -1,6 +1,6 @@
-use std::path::Path;
+use std::sync::Arc;
 
-use rusqlite::{Connection, OptionalExtension, Row, params, params_from_iter, types::Value};
+use nanocode::durability::{Sql, SqlAccess, SqlRow, SqlStatement};
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
@@ -70,241 +70,226 @@ pub struct PendingTurn {
     pub request_id: String,
 }
 
-const SCHEMA: &str = "
-CREATE TABLE IF NOT EXISTS messages (
-  id TEXT PRIMARY KEY,
-  guild_id TEXT,
-  channel_id TEXT NOT NULL,
-  author_id TEXT NOT NULL,
-  author_name TEXT NOT NULL,
-  bot INTEGER NOT NULL,
-  content TEXT NOT NULL,
-  attachments TEXT NOT NULL,
-  reply_to TEXT,
-  created_at INTEGER NOT NULL
+pub type Result<T> = std::result::Result<T, String>;
+
+const SCHEMA: [&str; 6] = [
+    "CREATE TABLE IF NOT EXISTS messages (
+       id TEXT PRIMARY KEY,
+       guild_id TEXT,
+       channel_id TEXT NOT NULL,
+       author_id TEXT NOT NULL,
+       author_name TEXT NOT NULL,
+       bot BOOLEAN NOT NULL,
+       content TEXT NOT NULL,
+       attachments JSONB NOT NULL,
+       reply_to TEXT,
+       created_at BIGINT NOT NULL,
+       search TSVECTOR GENERATED ALWAYS AS (to_tsvector('english', author_name || ' ' || content)) STORED
+     )",
+    "CREATE INDEX IF NOT EXISTS messages_channel ON messages (channel_id, created_at)",
+    "CREATE INDEX IF NOT EXISTS messages_author ON messages (author_id, created_at)",
+    "CREATE INDEX IF NOT EXISTS messages_search ON messages USING GIN (search)",
+    "CREATE TABLE IF NOT EXISTS sessions (channel_id TEXT PRIMARY KEY, seen_at BIGINT NOT NULL)",
+    "CREATE TABLE IF NOT EXISTS turns (
+       request_id TEXT PRIMARY KEY,
+       channel_id TEXT NOT NULL,
+       status TEXT NOT NULL,
+       prompt TEXT,
+       images JSONB,
+       created_at BIGINT NOT NULL
+     )",
+];
+
+const SAVE: &str = "INSERT INTO messages (id, guild_id, channel_id, author_id, author_name, bot, content, attachments, reply_to, created_at)
+     VALUES ($1, NULLIF($2, ''), $3, $4, $5, $6::boolean, $7, $8::jsonb, NULLIF($9, ''), $10::bigint)
+     ON CONFLICT (id) DO UPDATE SET content = excluded.content, attachments = excluded.attachments, author_name = excluded.author_name";
+
+macro_rules! select {
+    ($rest:literal) => {
+        concat!(
+            "SELECT id, guild_id, channel_id, author_id, author_name, bot::text, content, attachments::text, reply_to, created_at::text ",
+            $rest
+        )
+    };
+}
+
+const MESSAGE: &str = select!("FROM messages WHERE id = $1");
+const OLDEST: &str = select!("FROM messages WHERE channel_id = $1 ORDER BY created_at ASC LIMIT 1");
+const RECENT: &str = select!(
+    "FROM (SELECT * FROM messages WHERE channel_id = $1 AND created_at > $2::bigint AND created_at < $3::bigint
+           ORDER BY created_at DESC LIMIT $4::bigint) recent ORDER BY created_at ASC"
 );
-CREATE INDEX IF NOT EXISTS messages_channel ON messages (channel_id, created_at);
-CREATE INDEX IF NOT EXISTS messages_author ON messages (author_id, created_at);
-CREATE VIRTUAL TABLE IF NOT EXISTS messages_fts USING fts5 (
-  content, author_name, content = 'messages', content_rowid = 'rowid', tokenize = 'porter unicode61'
+const LATEST: &str = select!(
+    ", content AS snippet FROM messages
+     WHERE channel_id = ANY($1::text[])
+       AND (cardinality($2::text[]) = 0 OR author_id = ANY($2::text[]))
+       AND created_at > $3::bigint AND created_at < $4::bigint
+     ORDER BY created_at DESC LIMIT $5::bigint"
 );
-CREATE TRIGGER IF NOT EXISTS messages_ai AFTER INSERT ON messages BEGIN
-  INSERT INTO messages_fts (rowid, content, author_name) VALUES (new.rowid, new.content, new.author_name);
-END;
-CREATE TRIGGER IF NOT EXISTS messages_ad AFTER DELETE ON messages BEGIN
-  INSERT INTO messages_fts (messages_fts, rowid, content, author_name) VALUES ('delete', old.rowid, old.content, old.author_name);
-END;
-CREATE TRIGGER IF NOT EXISTS messages_au AFTER UPDATE ON messages BEGIN
-  INSERT INTO messages_fts (messages_fts, rowid, content, author_name) VALUES ('delete', old.rowid, old.content, old.author_name);
-  INSERT INTO messages_fts (rowid, content, author_name) VALUES (new.rowid, new.content, new.author_name);
-END;
-CREATE TABLE IF NOT EXISTS sessions (
-  channel_id TEXT PRIMARY KEY,
-  seen_at INTEGER NOT NULL
+const MATCHING: &str = select!(
+    ", ts_headline('english', content, query, 'StartSel=**, StopSel=**, MaxWords=35, MinWords=12, MaxFragments=1') AS snippet
+     FROM messages, websearch_to_tsquery('english', $6) query
+     WHERE search @@ query
+       AND channel_id = ANY($1::text[])
+       AND (cardinality($2::text[]) = 0 OR author_id = ANY($2::text[]))
+       AND created_at > $3::bigint AND created_at < $4::bigint
+     ORDER BY ts_rank_cd(search, query) DESC, created_at DESC LIMIT $5::bigint"
 );
-CREATE TABLE IF NOT EXISTS turns (
-  request_id TEXT PRIMARY KEY,
-  channel_id TEXT NOT NULL,
-  status TEXT NOT NULL,
-  prompt TEXT,
-  images TEXT,
-  created_at INTEGER NOT NULL
-);
-CREATE INDEX IF NOT EXISTS turns_pending ON turns (status, created_at);
-";
 
 pub struct Db {
-    connection: Connection,
+    sql: Arc<dyn Sql>,
 }
 
 impl Db {
-    pub fn open(path: &Path) -> rusqlite::Result<Self> {
-        let connection = Connection::open(path)?;
-        connection.pragma_update(None, "journal_mode", "WAL")?;
-        connection.pragma_update(None, "busy_timeout", 10_000)?;
-        connection.pragma_update(None, "synchronous", "NORMAL")?;
-        connection.execute_batch(SCHEMA)?;
-        Ok(Self { connection })
+    pub async fn open(sql: Arc<dyn Sql>) -> Result<Self> {
+        let statements: Vec<SqlStatement<'_>> = SCHEMA.iter().map(|sql| SqlStatement { params: Vec::new(), sql }).collect();
+        sql.run(SqlAccess::Schema, "imp.migrate", &statements).await.map_err(|error| error.to_string())?;
+        Ok(Self { sql })
     }
 
-    #[cfg(test)]
-    pub fn memory() -> rusqlite::Result<Self> {
-        let connection = Connection::open_in_memory()?;
-        connection.execute_batch(SCHEMA)?;
-        Ok(Self { connection })
+    async fn query(&self, access: SqlAccess, operation: &'static str, sql: &'static str, params: &[&str]) -> Result<Vec<SqlRow>> {
+        let statement = [SqlStatement { params: params.to_vec(), sql }];
+        let mut results = self.sql.run(access, operation, &statement).await.map_err(|error| error.to_string())?;
+        Ok(results.pop().unwrap_or_default())
     }
 
-    pub fn save_message(&self, message: &Message) -> rusqlite::Result<()> {
+    pub async fn save_message(&self, message: &Message) -> Result<()> {
         let attachments = serde_json::to_string(&message.attachments).unwrap_or_else(|_| "[]".to_owned());
-        self.connection
-            .prepare_cached(
-                "INSERT INTO messages (id, guild_id, channel_id, author_id, author_name, bot, content, attachments, reply_to, created_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
-                 ON CONFLICT (id) DO UPDATE SET content = excluded.content, attachments = excluded.attachments, author_name = excluded.author_name",
-            )?
-            .execute(params![
-                message.id,
-                message.guild_id,
-                message.channel_id,
-                message.author_id,
-                message.author_name,
-                message.bot,
-                message.content,
-                attachments,
-                message.reply_to,
-                message.created_at,
-            ])?;
-        Ok(())
+        let created = message.created_at.to_string();
+        self.query(
+            SqlAccess::Write,
+            "imp.save_message",
+            SAVE,
+            &[
+                &message.id,
+                message.guild_id.as_deref().unwrap_or_default(),
+                &message.channel_id,
+                &message.author_id,
+                &message.author_name,
+                if message.bot { "true" } else { "false" },
+                &message.content,
+                &attachments,
+                message.reply_to.as_deref().unwrap_or_default(),
+                &created,
+            ],
+        )
+        .await
+        .map(drop)
     }
 
-    pub fn delete_message(&self, id: &str) -> rusqlite::Result<()> {
-        self.connection.execute("DELETE FROM messages WHERE id = ?1", [id])?;
-        Ok(())
+    pub async fn delete_message(&self, id: &str) -> Result<()> {
+        self.query(SqlAccess::Write, "imp.delete_message", "DELETE FROM messages WHERE id = $1", &[id]).await.map(drop)
     }
 
-    pub fn message(&self, id: &str) -> rusqlite::Result<Option<Message>> {
-        self.connection
-            .prepare_cached("SELECT * FROM messages WHERE id = ?1")?
-            .query_row([id], to_message)
-            .optional()
+    pub async fn message(&self, id: &str) -> Result<Option<Message>> {
+        let rows = self.query(SqlAccess::Read, "imp.message", MESSAGE, &[id]).await?;
+        rows.first().map(to_message).transpose()
     }
 
-    pub fn oldest(&self, channel_id: &str) -> rusqlite::Result<Option<Message>> {
-        self.connection
-            .prepare_cached("SELECT * FROM messages WHERE channel_id = ?1 ORDER BY created_at ASC LIMIT 1")?
-            .query_row([channel_id], to_message)
-            .optional()
+    pub async fn oldest(&self, channel_id: &str) -> Result<Option<Message>> {
+        let rows = self.query(SqlAccess::Read, "imp.oldest", OLDEST, &[channel_id]).await?;
+        rows.first().map(to_message).transpose()
     }
 
-    pub fn recent(
-        &self,
-        channel_id: &str,
-        after: Option<i64>,
-        before: Option<i64>,
-        limit: usize,
-    ) -> rusqlite::Result<Vec<Message>> {
-        let mut found = self
-            .connection
-            .prepare_cached(
-                "SELECT * FROM messages WHERE channel_id = ?1 AND created_at > ?2 AND created_at < ?3
-                 ORDER BY created_at DESC LIMIT ?4",
-            )?
-            .query_map(
-                params![channel_id, after.unwrap_or(-1), before.unwrap_or(i64::MAX), limit as i64],
-                to_message,
-            )?
-            .collect::<rusqlite::Result<Vec<_>>>()?;
-        found.reverse();
-        Ok(found)
+    pub async fn recent(&self, channel_id: &str, after: Option<i64>, before: Option<i64>, limit: usize) -> Result<Vec<Message>> {
+        let (after, before, limit) = (after.unwrap_or(-1).to_string(), before.unwrap_or(i64::MAX).to_string(), limit.to_string());
+        let rows = self.query(SqlAccess::Read, "imp.recent", RECENT, &[channel_id, &after, &before, &limit]).await?;
+        rows.iter().map(to_message).collect()
     }
 
-    pub fn search(&self, filter: &SearchFilter<'_>) -> rusqlite::Result<Vec<(Message, String)>> {
+    pub async fn search(&self, filter: &SearchFilter<'_>) -> Result<Vec<(Message, String)>> {
         if filter.channel_ids.is_empty() {
             return Ok(Vec::new());
         }
+        let channels = array(filter.channel_ids);
+        let authors = array(filter.author_ids.unwrap_or_default());
+        let after = filter.after.unwrap_or(-1).to_string();
+        let before = filter.before.unwrap_or(i64::MAX).to_string();
+        let limit = filter.limit.to_string();
+        let query = filter.query.map(search_query).filter(|query| !query.is_empty());
 
-        let mut values: Vec<Value> = Vec::new();
-        let query = filter.query.map(fts_query).filter(|query| !query.is_empty());
-        if let Some(query) = &query {
-            values.push(Value::Text(query.clone()));
-        }
-
-        let mut clauses = vec![format!("m.channel_id IN ({})", marks(filter.channel_ids.len()))];
-        values.extend(filter.channel_ids.iter().cloned().map(Value::Text));
-        if let Some(authors) = filter.author_ids.filter(|authors| !authors.is_empty()) {
-            clauses.push(format!("m.author_id IN ({})", marks(authors.len())));
-            values.extend(authors.iter().cloned().map(Value::Text));
-        }
-        if let Some(after) = filter.after {
-            clauses.push("m.created_at > ?".to_owned());
-            values.push(Value::Integer(after));
-        }
-        if let Some(before) = filter.before {
-            clauses.push("m.created_at < ?".to_owned());
-            values.push(Value::Integer(before));
-        }
-        values.push(Value::Integer(filter.limit as i64));
-
-        let sql = match query {
-            Some(_) => format!(
-                "SELECT m.*, snippet(messages_fts, 0, '**', '**', '…', 48) AS snippet
-                 FROM messages_fts JOIN messages m ON m.rowid = messages_fts.rowid
-                 WHERE messages_fts MATCH ? AND {} ORDER BY bm25(messages_fts) LIMIT ?",
-                clauses.join(" AND ")
-            ),
-            None => format!(
-                "SELECT m.*, m.content AS snippet FROM messages m WHERE {} ORDER BY m.created_at DESC LIMIT ?",
-                clauses.join(" AND ")
-            ),
+        let rows = match &query {
+            Some(query) => {
+                self.query(SqlAccess::Read, "imp.search", MATCHING, &[&channels, &authors, &after, &before, &limit, query]).await?
+            }
+            None => self.query(SqlAccess::Read, "imp.latest", LATEST, &[&channels, &authors, &after, &before, &limit]).await?,
         };
-
-        self.connection
-            .prepare(&sql)?
-            .query_map(params_from_iter(values), |row| Ok((to_message(row)?, row.get::<_, String>("snippet")?)))?
+        rows.iter()
+            .map(|row| Ok((to_message(row)?, row.get(10).cloned().flatten().unwrap_or_default())))
             .collect()
     }
 
-    pub fn seen_at(&self, channel_id: &str) -> rusqlite::Result<Option<i64>> {
-        self.connection
-            .prepare_cached("SELECT seen_at FROM sessions WHERE channel_id = ?1")?
-            .query_row([channel_id], |row| row.get(0))
-            .optional()
+    pub async fn seen_at(&self, channel_id: &str) -> Result<Option<i64>> {
+        let rows = self
+            .query(SqlAccess::Read, "imp.seen_at", "SELECT seen_at::text FROM sessions WHERE channel_id = $1", &[channel_id])
+            .await?;
+        Ok(rows.first().and_then(|row| number(row, 0)))
     }
 
-    pub fn save_seen_at(&self, channel_id: &str, seen_at: i64) -> rusqlite::Result<()> {
-        self.connection.execute(
-            "INSERT INTO sessions (channel_id, seen_at) VALUES (?1, ?2)
+    pub async fn save_seen_at(&self, channel_id: &str, seen_at: i64) -> Result<()> {
+        self.query(
+            SqlAccess::Write,
+            "imp.save_seen_at",
+            "INSERT INTO sessions (channel_id, seen_at) VALUES ($1, $2::bigint)
              ON CONFLICT (channel_id) DO UPDATE SET seen_at = excluded.seen_at",
-            params![channel_id, seen_at],
-        )?;
-        Ok(())
+            &[channel_id, &seen_at.to_string()],
+        )
+        .await
+        .map(drop)
     }
 
-    pub fn start_turn(&self, turn: &PendingTurn, now: i64) -> rusqlite::Result<()> {
+    pub async fn start_turn(&self, turn: &PendingTurn, now: i64) -> Result<()> {
         let images = serde_json::to_string(&turn.images).unwrap_or_else(|_| "[]".to_owned());
-        self.connection.execute(
-            "INSERT INTO turns (request_id, channel_id, status, prompt, images, created_at) VALUES (?1, ?2, 'pending', ?3, ?4, ?5)
-             ON CONFLICT (request_id) DO NOTHING",
-            params![turn.request_id, turn.channel_id, turn.prompt, images, now],
-        )?;
-        Ok(())
+        self.query(
+            SqlAccess::Write,
+            "imp.start_turn",
+            "INSERT INTO turns (request_id, channel_id, status, prompt, images, created_at)
+             VALUES ($1, $2, 'pending', $3, $4::jsonb, $5::bigint) ON CONFLICT (request_id) DO NOTHING",
+            &[&turn.request_id, &turn.channel_id, &turn.prompt, &images, &now.to_string()],
+        )
+        .await
+        .map(drop)
     }
 
-    pub fn finish_turn(&self, request_id: &str, channel_id: &str, status: TurnStatus, now: i64) -> rusqlite::Result<()> {
-        self.connection.execute(
-            "INSERT INTO turns (request_id, channel_id, status, created_at) VALUES (?1, ?2, ?3, ?4)
+    pub async fn finish_turn(&self, request_id: &str, channel_id: &str, status: TurnStatus, now: i64) -> Result<()> {
+        self.query(
+            SqlAccess::Write,
+            "imp.finish_turn",
+            "INSERT INTO turns (request_id, channel_id, status, created_at) VALUES ($1, $2, $3, $4::bigint)
              ON CONFLICT (request_id) DO UPDATE SET status = excluded.status, prompt = NULL, images = NULL",
-            params![request_id, channel_id, status.as_str(), now],
-        )?;
-        Ok(())
+            &[request_id, channel_id, status.as_str(), &now.to_string()],
+        )
+        .await
+        .map(drop)
     }
 
-    pub fn turn_status(&self, request_id: &str) -> rusqlite::Result<Option<TurnStatus>> {
-        let status: Option<String> = self
-            .connection
-            .prepare_cached("SELECT status FROM turns WHERE request_id = ?1")?
-            .query_row([request_id], |row| row.get(0))
-            .optional()?;
-        Ok(status.as_deref().and_then(TurnStatus::parse))
+    pub async fn turn_status(&self, request_id: &str) -> Result<Option<TurnStatus>> {
+        let rows = self.query(SqlAccess::Read, "imp.turn_status", "SELECT status FROM turns WHERE request_id = $1", &[request_id]).await?;
+        Ok(rows.first().and_then(|row| row.first().cloned().flatten()).as_deref().and_then(TurnStatus::parse))
     }
 
-    pub fn pending_turns(&self) -> rusqlite::Result<Vec<PendingTurn>> {
-        self.connection
-            .prepare("SELECT request_id, channel_id, prompt, images FROM turns WHERE status = 'pending' ORDER BY created_at")?
-            .query_map([], |row| {
-                let images: Option<String> = row.get(3)?;
-                Ok(PendingTurn {
-                    channel_id: row.get(1)?,
-                    images: images.and_then(|text| serde_json::from_str(&text).ok()).unwrap_or_default(),
-                    prompt: row.get::<_, Option<String>>(2)?.unwrap_or_default(),
-                    request_id: row.get(0)?,
-                })
-            })?
-            .collect()
+    pub async fn pending_turns(&self) -> Result<Vec<PendingTurn>> {
+        let rows = self
+            .query(
+                SqlAccess::Read,
+                "imp.pending_turns",
+                "SELECT request_id, channel_id, prompt, images::text FROM turns WHERE status = 'pending' ORDER BY created_at",
+                &[],
+            )
+            .await?;
+        Ok(rows
+            .iter()
+            .map(|row| PendingTurn {
+                channel_id: text(row, 1),
+                images: row.get(3).cloned().flatten().and_then(|images| serde_json::from_str(&images).ok()).unwrap_or_default(),
+                prompt: text(row, 2),
+                request_id: text(row, 0),
+            })
+            .collect())
     }
 }
 
-pub fn fts_query(query: &str) -> String {
+pub fn search_query(query: &str) -> String {
     let mut terms = Vec::new();
     let mut rest = query;
     while let Some(start) = rest.find(|c: char| c == '"' || is_word(c)) {
@@ -312,50 +297,70 @@ pub fn fts_query(query: &str) -> String {
         if let Some(stripped) = rest.strip_prefix('"')
             && let Some(end) = stripped.find('"')
         {
-            let phrase = stripped[..end].trim();
+            let phrase: Vec<&str> = stripped[..end].split(|c: char| !is_word(c)).filter(|word| !word.is_empty()).collect();
             if !phrase.is_empty() {
-                terms.push(format!("\"{phrase}\""));
+                terms.push(format!("\"{}\"", phrase.join(" ")));
             }
             rest = &stripped[end + 1..];
             continue;
         }
-        let rest_word = rest.trim_start_matches('"');
-        let end = rest_word.find(|c: char| !is_word(c)).unwrap_or(rest_word.len());
-        if end > 0 {
-            terms.push(format!("\"{}\"", &rest_word[..end]));
+        let word = rest.trim_start_matches('"');
+        let end = word.find(|c: char| !is_word(c)).unwrap_or(word.len());
+        if end > 0 && !word[..end].eq_ignore_ascii_case("or") {
+            terms.push(word[..end].to_owned());
         }
-        rest = &rest_word[end.max(1).min(rest_word.len())..];
+        rest = &word[end.max(1).min(word.len())..];
     }
-    terms.join(" OR ")
+    terms.join(" or ")
 }
 
 fn is_word(c: char) -> bool {
-    c.is_alphanumeric() || matches!(c, '_' | '\'' | '-')
+    c.is_alphanumeric() || c == '_'
 }
 
-fn marks(count: usize) -> String {
-    vec!["?"; count].join(", ")
+fn array(values: &[String]) -> String {
+    let quoted: Vec<String> = values.iter().map(|value| format!("\"{}\"", value.replace(['"', '\\'], ""))).collect();
+    format!("{{{}}}", quoted.join(","))
 }
 
-fn to_message(row: &Row<'_>) -> rusqlite::Result<Message> {
-    let attachments: String = row.get("attachments")?;
+fn text(row: &SqlRow, index: usize) -> String {
+    row.get(index).cloned().flatten().unwrap_or_default()
+}
+
+fn number(row: &SqlRow, index: usize) -> Option<i64> {
+    row.get(index).cloned().flatten()?.parse().ok()
+}
+
+fn to_message(row: &SqlRow) -> Result<Message> {
     Ok(Message {
-        attachments: serde_json::from_str(&attachments).unwrap_or_default(),
-        author_id: row.get("author_id")?,
-        author_name: row.get("author_name")?,
-        bot: row.get("bot")?,
-        channel_id: row.get("channel_id")?,
-        content: row.get("content")?,
-        created_at: row.get("created_at")?,
-        guild_id: row.get("guild_id")?,
-        id: row.get("id")?,
-        reply_to: row.get("reply_to")?,
+        attachments: serde_json::from_str(&text(row, 7)).unwrap_or_default(),
+        author_id: text(row, 3),
+        author_name: text(row, 4),
+        bot: text(row, 5) == "true",
+        channel_id: text(row, 2),
+        content: text(row, 6),
+        created_at: number(row, 9).ok_or("a message row has no created_at")?,
+        guild_id: row.get(1).cloned().flatten(),
+        id: text(row, 0),
+        reply_to: row.get(8).cloned().flatten(),
     })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn search_queries_keep_words_and_phrases_and_drop_syntax() {
+        assert_eq!(search_query("game night \"board games\" -x OR y"), "game or night or \"board games\" or x or y");
+        assert_eq!(search_query("  ** ( ) "), "");
+    }
+
+    #[test]
+    fn arrays_quote_each_value() {
+        assert_eq!(array(&["1".into(), "a\"b".into()]), "{\"1\",\"ab\"}");
+        assert_eq!(array(&[]), "{}");
+    }
 
     fn message(id: &str, channel: &str, content: &str, at: i64) -> Message {
         Message {
@@ -372,55 +377,55 @@ mod tests {
         }
     }
 
-    #[test]
-    fn fts_query_quotes_terms_so_user_text_cannot_inject_syntax() {
-        assert_eq!(
-            fts_query("game night NEAR \"board games\" -x"),
-            "\"game\" OR \"night\" OR \"NEAR\" OR \"board games\" OR \"-x\""
-        );
-        assert_eq!(fts_query("  ** ( ) "), "");
+    async fn test_db() -> Option<Db> {
+        let url = std::env::var("IMP_TEST_DATABASE_URL").ok()?;
+        let sql: Arc<dyn Sql> = Arc::new(crate::postgres::sql(&url, "imp_test").await.expect("test database"));
+        let reset = [
+            SqlStatement { params: Vec::new(), sql: "DROP SCHEMA imp_test CASCADE" },
+            SqlStatement { params: Vec::new(), sql: "CREATE SCHEMA imp_test" },
+        ];
+        sql.run(SqlAccess::Schema, "imp.test_reset", &reset).await.expect("reset");
+        Some(Db::open(sql).await.expect("schema"))
     }
 
     #[test]
-    fn search_ranks_matches_and_only_returns_allowed_channels() {
-        let db = Db::memory().unwrap();
-        db.save_message(&message("1", "general", "board game night is on thursday", 1)).unwrap();
-        db.save_message(&message("2", "general", "lunch is at noon", 2)).unwrap();
-        db.save_message(&message("3", "mods", "game night ban list", 3)).unwrap();
-        let general = ["general".to_owned()];
+    fn database_round_trip() {
+        let runtime = nanocode_executor::Builder::new_current_thread().enable_all().build().unwrap();
+        runtime.block_on(async {
+            let Some(db) = test_db().await else {
+                eprintln!("IMP_TEST_DATABASE_URL is not set; skipping the database test");
+                return;
+            };
+            db.save_message(&message("1", "general", "board game night is on thursday", 1)).await.unwrap();
+            db.save_message(&message("2", "general", "lunch is at noon", 2)).await.unwrap();
+            db.save_message(&message("3", "mods", "game night ban list", 3)).await.unwrap();
+            let general = ["general".to_owned()];
+            let ids = |found: Vec<(Message, String)>| found.into_iter().map(|(m, _)| m.id).collect::<Vec<_>>();
 
-        let search = |query: &str| {
-            db.search(&SearchFilter { channel_ids: &general, limit: 10, query: Some(query), ..Default::default() })
-                .unwrap()
-        };
-        assert_eq!(search("game night").iter().map(|(m, _)| m.id.as_str()).collect::<Vec<_>>(), ["1"]);
+            let filter = |query| SearchFilter { channel_ids: &general, limit: 10, query: Some(query), ..Default::default() };
+            assert_eq!(ids(db.search(&filter("game nights")).await.unwrap()), ["1"]);
 
-        db.save_message(&message("1", "general", "board game night moved to friday", 1)).unwrap();
-        assert!(search("friday")[0].1.contains("**friday**"));
-        assert!(search("thursday").is_empty());
+            db.save_message(&message("1", "general", "board game night moved to friday", 1)).await.unwrap();
+            assert!(db.search(&filter("friday")).await.unwrap()[0].1.contains("**friday**"));
+            assert!(db.search(&filter("thursday")).await.unwrap().is_empty());
 
-        db.delete_message("1").unwrap();
-        assert!(search("friday").is_empty());
-    }
+            let latest = SearchFilter { channel_ids: &general, limit: 10, ..Default::default() };
+            assert_eq!(ids(db.search(&latest).await.unwrap()), ["2", "1"]);
+            let recent: Vec<_> = db.recent("general", Some(0), Some(5), 1).await.unwrap().into_iter().map(|m| m.id).collect();
+            assert_eq!(recent, ["2"]);
 
-    #[test]
-    fn recent_returns_messages_in_time_order_inside_the_window() {
-        let db = Db::memory().unwrap();
-        for index in 1..=5 {
-            db.save_message(&message(&index.to_string(), "general", "m", index)).unwrap();
-        }
-        let ids: Vec<_> = db.recent("general", Some(1), Some(5), 2).unwrap().into_iter().map(|m| m.id).collect();
-        assert_eq!(ids, ["3", "4"]);
-    }
+            db.delete_message("1").await.unwrap();
+            assert!(db.search(&filter("friday")).await.unwrap().is_empty());
 
-    #[test]
-    fn turns_keep_their_prompt_until_finished() {
-        let db = Db::memory().unwrap();
-        let turn = PendingTurn { channel_id: "c".into(), images: vec!["data:x".into()], prompt: "hi".into(), request_id: "r".into() };
-        db.start_turn(&turn, 1).unwrap();
-        assert_eq!(db.pending_turns().unwrap(), [turn]);
-        db.finish_turn("r", "c", TurnStatus::Delivered, 2).unwrap();
-        assert!(db.pending_turns().unwrap().is_empty());
-        assert_eq!(db.turn_status("r").unwrap(), Some(TurnStatus::Delivered));
+            let turn = PendingTurn { channel_id: "c".into(), images: vec!["data:x".into()], prompt: "hi".into(), request_id: "r".into() };
+            db.start_turn(&turn, 1).await.unwrap();
+            assert_eq!(db.pending_turns().await.unwrap(), [turn]);
+            db.finish_turn("r", "c", TurnStatus::Delivered, 2).await.unwrap();
+            assert!(db.pending_turns().await.unwrap().is_empty());
+            assert_eq!(db.turn_status("r").await.unwrap(), Some(TurnStatus::Delivered));
+
+            db.save_seen_at("c", 7).await.unwrap();
+            assert_eq!(db.seen_at("c").await.unwrap(), Some(7));
+        });
     }
 }

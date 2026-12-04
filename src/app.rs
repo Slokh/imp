@@ -16,7 +16,7 @@ use crate::{
 pub struct App {
     pub cache: Mutex<Cache>,
     pub config: Config,
-    pub db: Mutex<Db>,
+    pub db: Db,
     pub rest: Rest,
     pub store: Arc<dyn Store>,
     pub web: Arc<crate::web::Web>,
@@ -39,7 +39,7 @@ impl App {
             web,
             cache: Mutex::new(Cache::default()),
             config,
-            db: Mutex::new(db),
+            db,
             rest,
             store,
             turns: Mutex::new(HashMap::new()),
@@ -51,8 +51,8 @@ impl App {
         self.cache.lock().expect("cache lock")
     }
 
-    pub fn db(&self) -> MutexGuard<'_, Db> {
-        self.db.lock().expect("db lock")
+    pub const fn db(&self) -> &Db {
+        &self.db
     }
 
     pub fn turn(&self, session: &str) -> Option<Arc<Turn>> {

@@ -2,13 +2,13 @@
 
 A small Discord agent for a private server. Mention it or reply to it and it answers, using the server's history, the web, and a scratch workspace where it reads attachments and makes files.
 
-It is one Rust binary on [nanocode](https://github.com/nanocodexyz/nanocode). Like Pyramid, it keeps nanocode's sessions and workspaces in Postgres; the Discord message archive is a SQLite file. The binary uses about 40 MB of memory and runs on a small VM beside Postgres.
+It is one Rust binary on [nanocode](https://github.com/nanocodexyz/nanocode) with one Postgres database, as in Pyramid: the message archive, turn records, nanocode's sessions and the workspaces all live there. The binary uses about 40 MB of memory and runs on a small VM beside Postgres.
 
 ## How it works
 
 ```text
 Discord gateway event
-  -> saved to SQLite (full-text indexed)
+  -> saved to Postgres (full-text indexed)
   -> if it mentions or replies to the bot: a turn in that channel's nanocode session
        - messages sent since the last turn are included as context
        - a follow-up while a turn runs steers it (👀)
@@ -28,7 +28,6 @@ Discord gateway event
 | Item | Cost |
 | --- | --- |
 | VM (1 vCPU, 1–2 GB, with Postgres) | about $4–6 a month |
-| Backups (Litestream to S3 or R2) | cents a month |
 | Model (`claude-haiku-5-5`, low thinking) | about $0.0005–0.002 a turn in tests |
 | Web search (`claude-sonnet-4-6` plus Anthropic's search fee) | per search, only when the model searches |
 
@@ -64,17 +63,12 @@ cp .env.example .env   # fill it in
 docker compose up -d --build
 ```
 
-This starts Postgres and imp. To add backups, set the `LITESTREAM_*` values in `.env` and start with the backup profile: Litestream streams the message archive to S3 or R2 (restoring it first if the volume is empty), and `pgdump` writes a daily Postgres dump into the `backups` volume, keeping one per weekday.
-
-```sh
-docker compose --profile backup run --rm restore
-docker compose --profile backup up -d --build
-```
+This starts Postgres and imp. `docker compose --profile backup up -d` adds `pgdump`, which writes a daily dump into the `backups` volume and keeps one per weekday. The dumps stay on the VM: copy them off it, or use the provider's volume snapshots, for a backup that survives losing the VM.
 
 ## Development
 
 ```sh
-cargo test
+IMP_TEST_DATABASE_URL=postgres://... cargo test   # the database test skips without it
 cargo clippy --all-targets
 tests/smoke/run.sh   # real model turns through a fake Discord gateway and API (needs ANTHROPIC_API_KEY, DATABASE_URL and Node)
 ```

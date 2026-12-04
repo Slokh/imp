@@ -1,6 +1,6 @@
 # imp
 
-A Discord agent: one Rust binary on nanocode. nanocode's sessions and workspaces live in Postgres, as in Pyramid; the Discord archive and turn ledger are SQLite.
+A Discord agent: one Rust binary on nanocode with one Postgres database, as in Pyramid.
 
 ## Layout
 
@@ -14,7 +14,7 @@ A Discord agent: one Rust binary on nanocode. nanocode's sessions and workspaces
 | `src/postgres.rs` | nanocode's session store (schema `nanocode`) and workspace store (schema `workspaces`) |
 | `src/web.rs` | `web_search` and `read_page`, ported from Pyramid's `tools/web_search.rs` |
 | `src/discord/` | Gateway, REST, and the guild cache with permission checks |
-| `src/db.rs` | Archived messages with FTS5, channel sessions, turns |
+| `src/db.rs` | Schema `imp`: archived messages with Postgres full-text search, channel read marks, turns |
 | `src/archive.rs` | History crawl (catch-up on start, full with `--backfill`) |
 | `src/text.rs` | Prompt markup, reply splitting, time parsing |
 | `src/instructions.md` | The system prompt. Changing it starts new sessions |

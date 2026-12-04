@@ -41,8 +41,7 @@ fn main() -> std::process::ExitCode {
 
 async fn run(backfill: bool) -> Result<(), String> {
     let config = Config::load(|name| std::env::var(name).ok())?;
-    std::fs::create_dir_all(&config.data_dir).map_err(|error| error.to_string())?;
-    let db = Db::open(&config.data_dir.join("imp.sqlite")).map_err(|error| error.to_string())?;
+    let db = Db::open(postgres::app(&config.database_url).await?).await?;
     let store = postgres::workspaces(&config.database_url).await?;
     let web = web::Web::new(&config)?;
     let rest = Rest::new(&config.discord_token, &config.discord_api).map_err(|error| error.to_string())?;
@@ -74,7 +73,7 @@ async fn run(backfill: bool) -> Result<(), String> {
                         });
                     (cache.convert(message), addressed)
                 };
-                let _ = app.db().save_message(&stored);
+                let _ = app.db().save_message(&stored).await;
                 if addressed && !backfill {
                     let agents = Arc::clone(&agents);
                     let message = message.0.clone();
@@ -83,14 +82,14 @@ async fn run(backfill: bool) -> Result<(), String> {
             }
             DispatchEvent::MessageUpdate(message) if message.guild_id.is_some() => {
                 let stored = app.cache().convert(&message.0);
-                let _ = app.db().save_message(&stored);
+                let _ = app.db().save_message(&stored).await;
             }
             DispatchEvent::MessageDelete(deleted) => {
-                let _ = app.db().delete_message(&deleted.id.to_string());
+                let _ = app.db().delete_message(&deleted.id.to_string()).await;
             }
             DispatchEvent::MessageDeleteBulk(deleted) => {
                 for id in &deleted.ids {
-                    let _ = app.db().delete_message(&id.to_string());
+                    let _ = app.db().delete_message(&id.to_string()).await;
                 }
             }
             _ => {}
@@ -111,7 +110,10 @@ async fn run(backfill: bool) -> Result<(), String> {
         }
 
         let cache_app = Arc::clone(&app);
-        agents.resume(move |channel| cache_app.cache().guild_of(channel).is_some_and(|found| found.id == guild));
+        let resuming = Arc::clone(&agents);
+        nanocode_executor::spawn(async move {
+            resuming.resume(move |channel| cache_app.cache().guild_of(channel).is_some_and(|found| found.id == guild)).await;
+        });
         let crawl_app = Arc::clone(&app);
         nanocode_executor::spawn(async move {
             let saved = archive::crawl(&crawl_app, guild, false).await;

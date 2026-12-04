@@ -11,7 +11,7 @@ services:
       test: ["CMD", "pg_isready", "-U", "imp"]
       interval: 5s
       retries: 10
-    mem_limit: 256m
+    mem_limit: 384m
 
   imp:
     build: .
@@ -22,23 +22,7 @@ services:
     depends_on:
       postgres:
         condition: service_healthy
-    volumes: [data:/data]
     mem_limit: 256m
-
-  restore:
-    image: litestream/litestream:0.3
-    profiles: [backup]
-    command: restore -config /etc/litestream.yml -if-db-not-exists -if-replica-exists /data/imp.sqlite
-    env_file: .env
-    volumes: [data:/data, ./litestream.yml:/etc/litestream.yml:ro]
-
-  backup:
-    image: litestream/litestream:0.3
-    profiles: [backup]
-    restart: unless-stopped
-    command: replicate -config /etc/litestream.yml
-    env_file: .env
-    volumes: [data:/data, ./litestream.yml:/etc/litestream.yml:ro]
 
   pgdump:
     image: postgres:17-alpine
@@ -55,6 +39,5 @@ services:
     volumes: [backups:/backups]
 
 volumes:
-  data:
   postgres:
   backups:

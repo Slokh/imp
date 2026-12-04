@@ -4,6 +4,7 @@ use nanocode::durability::{SessionStore, Sql, SqlStore};
 use nanocode_store_sql::{PgConnection, PgOptions, PgPool, PgSql};
 use nanocode_workspace_fs::Store;
 
+const APP: &str = "imp";
 const CONNECTIONS: usize = 4;
 const SESSIONS: &str = "nanocode";
 const WORKSPACES: &str = "workspaces";
@@ -20,7 +21,11 @@ pub async fn workspaces(url: &str) -> Result<Arc<dyn Store>, String> {
     Ok(Arc::new(nanocode_workspace_fs::SqlStore::open(host, &migrated)))
 }
 
-async fn sql(url: &str, schema: &str) -> Result<PgSql, String> {
+pub async fn app(url: &str) -> Result<Arc<dyn Sql>, String> {
+    Ok(Arc::new(sql(url, APP).await?))
+}
+
+pub async fn sql(url: &str, schema: &str) -> Result<PgSql, String> {
     let mut options = PgOptions::parse(url).map_err(|error| error.to_string())?;
     options.settings.push(("search_path".to_owned(), schema.to_owned()));
     PgConnection::connect(&options)

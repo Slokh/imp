@@ -122,22 +122,22 @@ impl Agents {
         if let Some(control) = control
             && control.steer_with_id(request.to_string(), Prompt::new(prompt.clone())).await.is_ok()
         {
-            let _ = self.app.db().finish_turn(&request.to_string(), &channel.to_string(), TurnStatus::Steered, now());
+            let _ = self.app.db().finish_turn(&request.to_string(), &channel.to_string(), TurnStatus::Steered, now()).await;
             let _ = self.app.rest.react(channel, request, "👀").await;
             return;
         }
 
         let turn = PendingTurn { channel_id: channel.to_string(), images, prompt, request_id: request.to_string() };
-        if let Err(error) = self.app.db().start_turn(&turn, now()) {
-            crate::log(json!({ "event": "turn.unsaved", "request": turn.request_id, "error": error.to_string() }));
+        if let Err(error) = self.app.db().start_turn(&turn, now()).await {
+            crate::log(json!({ "event": "turn.unsaved", "request": turn.request_id, "error": error }));
         }
         self.submit(channel, turn);
     }
 
-    pub fn resume(self: &Arc<Self>, guild_channels: impl Fn(Id) -> bool) {
-        let pending = match self.app.db().pending_turns() {
+    pub async fn resume(self: &Arc<Self>, guild_channels: impl Fn(Id) -> bool) {
+        let pending = match self.app.db().pending_turns().await {
             Ok(pending) => pending,
-            Err(error) => return crate::log(json!({ "event": "resume.failed", "error": error.to_string() })),
+            Err(error) => return crate::log(json!({ "event": "resume.failed", "error": error })),
         };
         for turn in pending {
             let Ok(channel) = turn.channel_id.parse::<Id>() else { continue };
@@ -193,7 +193,7 @@ impl Agents {
             };
 
             let request: Id = turn.request_id.parse().unwrap_or_default();
-            if self.app.db().turn_status(&turn.request_id).ok().flatten() == Some(TurnStatus::Delivered) {
+            if self.app.db().turn_status(&turn.request_id).await.ok().flatten() == Some(TurnStatus::Delivered) {
                 continue;
             }
 
@@ -306,7 +306,7 @@ impl Agents {
                 let _ = self.app.rest.send(channel, &payload, &[]).await;
             }
         }
-        let _ = self.app.db().finish_turn(&request.to_string(), &channel.to_string(), TurnStatus::Delivered, now());
+        let _ = self.app.db().finish_turn(&request.to_string(), &channel.to_string(), TurnStatus::Delivered, now()).await;
     }
 
     async fn prompt(&self, message: &DiscordMessage, stored: &crate::db::Message) -> (String, Vec<String>) {
@@ -314,16 +314,15 @@ impl Agents {
         let me = self.app.cache().me.map(|id| id.to_string()).unwrap_or_default();
         let created = stored.created_at;
 
-        let (chat, parent) = {
-            let db = self.app.db();
-            let seen = db.seen_at(&channel.to_string()).ok().flatten();
-            let chat = db
-                .recent(&channel.to_string(), seen, Some(created), self.app.config.context_messages)
-                .unwrap_or_default();
-            let parent = stored.reply_to.as_deref().and_then(|id| db.message(id).ok().flatten());
-            let _ = db.save_seen_at(&channel.to_string(), created);
-            (chat, parent)
+        let db = self.app.db();
+        let key = channel.to_string();
+        let seen = db.seen_at(&key).await.ok().flatten();
+        let chat = db.recent(&key, seen, Some(created), self.app.config.context_messages).await.unwrap_or_default();
+        let parent = match stored.reply_to.as_deref() {
+            Some(id) => db.message(id).await.ok().flatten(),
+            None => None,
         };
+        let _ = db.save_seen_at(&key, created).await;
 
         let mut chat: Vec<_> = chat.into_iter().filter(|entry| entry.author_id != me).collect();
         if let Some(parent) = parent.filter(|parent| parent.author_id != me && !chat.iter().any(|entry| entry.id == parent.id)) {

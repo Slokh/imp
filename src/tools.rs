@@ -148,8 +148,8 @@ impl Tool for HostTool {
 
 pub async fn call(app: &App, turn: &Turn, name: &str, input: &Value) -> Result<Value, String> {
     match name {
-        "discord_search" => search(app, turn, input),
-        "discord_read" => read(app, turn, input),
+        "discord_search" => search(app, turn, input).await,
+        "discord_read" => read(app, turn, input).await,
         "discord_react" => react(app, turn, input).await,
         "discord_poll" => poll(app, turn, input).await,
         "attach_file" => attach(turn, input).await,
@@ -157,7 +157,7 @@ pub async fn call(app: &App, turn: &Turn, name: &str, input: &Value) -> Result<V
     }
 }
 
-fn search(app: &App, turn: &Turn, input: &Value) -> Result<Value, String> {
+async fn search(app: &App, turn: &Turn, input: &Value) -> Result<Value, String> {
     let allowed = turn.searchable(app);
     let channels = match string(input, "channel") {
         Some(reference) => vec![channel(app, turn, &allowed, reference)?.to_string()],
@@ -184,12 +184,12 @@ fn search(app: &App, turn: &Turn, input: &Value) -> Result<Value, String> {
             limit: limit(input, 20),
             query: string(input, "query"),
         })
-        .map_err(|error| error.to_string())?;
+        .await?;
 
     Ok(json!({ "results": results.iter().map(|(message, snippet)| view(app, message, snippet)).collect::<Vec<_>>() }))
 }
 
-fn read(app: &App, turn: &Turn, input: &Value) -> Result<Value, String> {
+async fn read(app: &App, turn: &Turn, input: &Value) -> Result<Value, String> {
     let allowed = turn.searchable(app);
     let target = match string(input, "channel") {
         Some(reference) => channel(app, turn, &allowed, reference)?,
@@ -200,20 +200,19 @@ fn read(app: &App, turn: &Turn, input: &Value) -> Result<Value, String> {
     let db = app.db();
 
     let messages = if let Some(around) = string(input, "around") {
-        let center = db.message(around).map_err(|error| error.to_string())?;
+        let center = db.message(around).await?;
         let Some(center) = center.filter(|message| message.channel_id == target_text) else {
             return Ok(json!({ "error": format!("No message {around} in that channel") }));
         };
         let half = count.div_ceil(2);
-        let mut messages = db.recent(&target_text, None, Some(center.created_at + 1), half).map_err(|error| error.to_string())?;
-        messages.extend(db.recent(&target_text, Some(center.created_at), None, count - half).map_err(|error| error.to_string())?);
+        let mut messages = db.recent(&target_text, None, Some(center.created_at + 1), half).await?;
+        messages.extend(db.recent(&target_text, Some(center.created_at), None, count - half).await?);
         messages
     } else {
-        let after = point(&db, input, "after")?;
-        let before = point(&db, input, "before")?;
-        db.recent(&target_text, after, before, count).map_err(|error| error.to_string())?
+        let after = point(db, input, "after").await?;
+        let before = point(db, input, "before").await?;
+        db.recent(&target_text, after, before, count).await?
     };
-    drop(db);
 
     let name = app.cache().guild_of(target).and_then(|guild| guild.channel_name(target).map(str::to_owned));
     Ok(json!({ "channel": name, "messages": messages.iter().map(|message| view(app, message, &message.content)).collect::<Vec<_>>() }))
@@ -302,9 +301,9 @@ fn time(input: &Value, key: &str) -> Result<Option<i64>, String> {
     }
 }
 
-fn point(db: &crate::db::Db, input: &Value, key: &str) -> Result<Option<i64>, String> {
+async fn point(db: &crate::db::Db, input: &Value, key: &str) -> Result<Option<i64>, String> {
     if let Some(value) = string(input, key)
-        && let Some(message) = db.message(value).map_err(|error| error.to_string())?
+        && let Some(message) = db.message(value).await?
     {
         return Ok(Some(message.created_at));
     }

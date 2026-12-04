@@ -10,7 +10,7 @@ port=${PORT:-7979}
 PORT=$port node fake-discord.mjs > "$data/discord.log" &
 fake=$!
 sleep 1
-DISCORD_TOKEN=test IMP_DATA_DIR="$data" IMP_DISCORD_API="http://127.0.0.1:$port" IMP_DISCORD_GATEWAY="ws://127.0.0.1:$port" \
+DISCORD_TOKEN=test IMP_DISCORD_API="http://127.0.0.1:$port" IMP_DISCORD_GATEWAY="ws://127.0.0.1:$port" \
   ../../target/debug/imp > "$data/imp.log" 2>&1 &
 imp=$!
 status=0

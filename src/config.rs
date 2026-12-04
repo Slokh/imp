@@ -1,12 +1,9 @@
-use std::path::PathBuf;
-
 use nanocode::{ClaudeModel, Thinking};
 
 pub struct Config {
     pub api_key: String,
     pub context_messages: usize,
     pub database_url: String,
-    pub data_dir: PathBuf,
     pub discord_api: String,
     pub discord_gateway: String,
     pub discord_token: String,
@@ -29,7 +26,6 @@ impl Config {
             api_key: required("ANTHROPIC_API_KEY")?,
             context_messages: number("IMP_CONTEXT_MESSAGES", 40)? as usize,
             database_url: required("DATABASE_URL")?,
-            data_dir: PathBuf::from(env("IMP_DATA_DIR").unwrap_or_else(|| "data".to_owned())),
             discord_api: env("IMP_DISCORD_API").unwrap_or_else(|| crate::discord::rest::API.to_owned()),
             discord_gateway: env("IMP_DISCORD_GATEWAY").unwrap_or_else(|| crate::discord::gateway::GATEWAY.to_owned()),
             discord_token: required("DISCORD_TOKEN")?,
