@@ -107,7 +107,7 @@ fn definitions() -> Vec<(&'static str, &'static str, Value)> {
             "Run one read-only PostgreSQL SELECT over the server's archived messages, for counts, rankings, activity over time and anything search can't answer. \
              It sees only channels everyone in the current channel can read. Tables: messages(message_id, channel_id, author_id, author_name, bot, content, attachments jsonb, reply_to, sent_at timestamptz, search tsvector) \
              and channels(channel_id, name, kind, parent_id); join them on channel_id for names. Full-text: search @@ websearch_to_tsquery('english', '...'). \
-             Returns at most 200 rows as JSON objects; aggregate or LIMIT rather than reading raw rows. A query runs for at most 5 seconds.",
+             Returns at most 200 rows as JSON objects (a row longer than 8,000 characters comes back cut short, as text); aggregate or LIMIT rather than reading raw rows. A query runs for at most 5 seconds.",
             json!({
                 "type": "object",
                 "properties": { "query": { "type": "string", "description": "One SELECT (or WITH ... SELECT) statement." } },
@@ -117,7 +117,7 @@ fn definitions() -> Vec<(&'static str, &'static str, Value)> {
         (
             "discord_attachment",
             "Save files attached to an earlier message into your workspace so you can read or analyze them. Give the message_id from search, read or a reply. \
-             Images are also shown to you directly.",
+             Read a saved image with the Read tool to see it.",
             json!({
                 "type": "object",
                 "properties": {
@@ -395,6 +395,9 @@ async fn poll(app: &App, turn: &Turn, input: &Value) -> Result<Value, String> {
             "duration": input["hours"].as_u64().unwrap_or(24),
             "question": { "text": question },
         },
+        // The same poll from the same turn (a turn replayed after a restart) posts once.
+        "enforce_nonce": true,
+        "nonce": format!("p{:x}{:08x}", turn.request, crate::agent::fingerprint(question)),
     });
     let sent = app.rest.send(turn.channel, &payload, &[]).await.map_err(|error| error.to_string())?;
     Ok(json!({ "message_id": sent["id"] }))

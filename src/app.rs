@@ -97,7 +97,16 @@ impl App {
 
 impl Turn {
     pub fn searchable(&self, app: &App) -> Vec<String> {
-        self.searchable.get_or_init(|| app.cache().searchable(self.channel)).clone()
+        if let Some(found) = self.searchable.get() {
+            return found.clone();
+        }
+        // While the member list loads, only the current channel is safe to read; the
+        // answer isn't kept, so a later call in the turn sees the full list once known.
+        let found = app.cache().searchable(self.channel);
+        match found {
+            Some(found) => self.searchable.get_or_init(|| found).clone(),
+            None => vec![self.channel.to_string()],
+        }
     }
 
     pub fn take_files(&self) -> Vec<File> {

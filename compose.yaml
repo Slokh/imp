@@ -3,17 +3,21 @@ services:
     image: postgres:17-alpine
     restart: unless-stopped
     environment:
-      POSTGRES_DB: imp
-      POSTGRES_USER: imp
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
-    volumes: [postgres:/var/lib/postgresql/data]
+    # The superuser stays inside this container; imp connects as imp, an ordinary
+    # role that owns its database and may create its read-only imp_reader role.
+    volumes:
+      - postgres:/var/lib/postgresql/data
+      - ./postgres-init.sh:/docker-entrypoint-initdb.d/imp.sh:ro
     healthcheck:
-      test: ["CMD", "pg_isready", "-U", "imp"]
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "postgres"]
       interval: 5s
       retries: 10
     mem_limit: 384m
 
   imp:
+    # CI publishes this image from main; docker compose build builds it here instead.
+    image: ghcr.io/slokh/imp:latest
     build: .
     restart: unless-stopped
     env_file: .env
@@ -32,7 +36,7 @@ services:
       PGPASSWORD: ${POSTGRES_PASSWORD}
     entrypoint: ["/bin/sh", "-c"]
     command:
-      - while true; do pg_dump -h postgres -U imp -Fc imp > /backups/imp-$$(date +%u).dump; sleep 86400; done
+      - while true; do pg_dump -h postgres -U imp -d imp -Fc > /backups/imp-$$(date +%u).dump; sleep 86400; done
     depends_on:
       postgres:
         condition: service_healthy

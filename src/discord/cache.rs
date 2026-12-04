@@ -1,7 +1,10 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use twilight_model::{
-    channel::{Channel, ChannelType, Message, permission_overwrite::PermissionOverwrite},
+    channel::{
+        Channel, ChannelType, Message,
+        permission_overwrite::{PermissionOverwrite, PermissionOverwriteType},
+    },
     gateway::{
         event::DispatchEvent,
         payload::incoming::GuildCreate,
@@ -23,6 +26,7 @@ const READABLE: Permissions = Permissions::VIEW_CHANNEL.union(Permissions::READ_
 #[derive(Default)]
 pub struct Cache {
     pub me: Option<Id>,
+    pub my_name: String,
     guilds: HashMap<Id, Guild>,
     channel_guild: HashMap<Id, Id>,
 }
@@ -35,6 +39,9 @@ pub struct Guild {
     roles: HashMap<Id, Role>,
     channels: HashMap<Id, Channel>,
     members: HashMap<Id, Person>,
+    /// Every member chunk asked for on GUILD_CREATE has arrived. Until then the
+    /// member list is partial, so no channel's audience can be known.
+    members_ready: bool,
 }
 
 #[derive(Clone)]
@@ -47,7 +54,10 @@ struct Person {
 impl Cache {
     pub fn apply(&mut self, event: &DispatchEvent) -> Option<Id> {
         match event {
-            DispatchEvent::Ready(ready) => self.me = Some(ready.user.id.get()),
+            DispatchEvent::Ready(ready) => {
+                self.me = Some(ready.user.id.get());
+                self.my_name = ready.user.name.clone();
+            }
             DispatchEvent::GuildCreate(created) => {
                 if let GuildCreate::Available(guild) = created.as_ref() {
                     let id = guild.id.get();
@@ -59,6 +69,7 @@ impl Cache {
                         roles: guild.roles.iter().map(|role| (role.id.get(), role.clone())).collect(),
                         channels: HashMap::new(),
                         members: HashMap::new(),
+                        members_ready: false,
                     };
                     for member in &guild.members {
                         cached.members.insert(member.user.id.get(), person(member));
@@ -125,6 +136,11 @@ impl Cache {
             DispatchEvent::MemberChunk(chunk) => {
                 for member in &chunk.members {
                     self.put_member(chunk.guild_id, member);
+                }
+                if chunk.chunk_index + 1 >= chunk.chunk_count
+                    && let Some(guild) = self.guilds.get_mut(&chunk.guild_id.get())
+                {
+                    guild.members_ready = true;
                 }
             }
             _ => {}
@@ -267,12 +283,35 @@ impl Cache {
         .contains(READABLE)
     }
 
-    pub fn searchable(&self, from: Id) -> Vec<String> {
-        let Some(guild) = self.guild_of(from) else { return vec![from.to_string()] };
+    /// The channels everyone who can read `from` can also read, or None while the
+    /// member list is still loading and the audience can't be known yet.
+    pub fn searchable(&self, from: Id) -> Option<Vec<String>> {
+        let Some(guild) = self.guild_of(from) else { return Some(vec![from.to_string()]) };
+        if !guild.members_ready {
+            return None;
+        }
+        // Members with the same roles read the same channels, unless a channel names
+        // them in an overwrite or they own the server, so one of each role set will do.
+        let personal: HashSet<Id> = guild
+            .channels
+            .values()
+            .flat_map(|channel| channel.permission_overwrites.iter().flatten())
+            .filter(|overwrite| overwrite.kind == PermissionOverwriteType::Member)
+            .map(|overwrite| overwrite.id.get())
+            .collect();
+        let mut role_sets = HashSet::new();
         let audience: Vec<Id> = guild
             .members
-            .keys()
-            .copied()
+            .iter()
+            .filter(|(id, person)| {
+                if **id == guild.owner || personal.contains(*id) {
+                    return true;
+                }
+                let mut roles = person.roles.clone();
+                roles.sort_unstable();
+                role_sets.insert(roles)
+            })
+            .map(|(id, _)| *id)
             .filter(|member| self.can_read(guild, from, *member))
             .collect();
 
@@ -286,7 +325,7 @@ impl Cache {
                 ids.push(id.to_string());
             }
         }
-        ids
+        Some(ids)
     }
 
     pub fn readable_by_me(&self, guild: &Guild) -> Vec<Id> {
@@ -431,3 +470,75 @@ fn person(member: &Member) -> Person {
 fn user_name(user: &User) -> String {
     user.global_name.clone().unwrap_or_else(|| user.name.clone())
 }
+
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    const GUILD: Id = 1;
+    const GENERAL: Id = 10;
+    const MODS: Id = 11;
+    const MOD_ROLE: Id = 2;
+
+    fn role(id: Id, permissions: Permissions) -> Role {
+        serde_json::from_value(json!({
+            "id": id.to_string(), "name": "r", "color": 0, "hoist": false, "managed": false,
+            "mentionable": false, "permissions": permissions.bits().to_string(), "position": 0, "flags": 0,
+        }))
+        .unwrap()
+    }
+
+    fn channel(id: Id, name: &str, hidden_from_everyone_but: Option<Id>) -> Channel {
+        let overwrites = match hidden_from_everyone_but {
+            None => json!([]),
+            Some(role) => json!([
+                { "id": GUILD.to_string(), "type": 0, "allow": "0", "deny": Permissions::VIEW_CHANNEL.bits().to_string() },
+                { "id": role.to_string(), "type": 0, "allow": Permissions::VIEW_CHANNEL.bits().to_string(), "deny": "0" },
+            ]),
+        };
+        serde_json::from_value(json!({ "id": id.to_string(), "type": 0, "name": name, "guild_id": GUILD.to_string(), "permission_overwrites": overwrites })).unwrap()
+    }
+
+    fn cache(members_ready: bool) -> Cache {
+        let member = |roles: Vec<Id>| Person { name: "m".into(), roles, username: "m".into() };
+        let guild = Guild {
+            id: GUILD,
+            name: "server".into(),
+            emojis: Vec::new(),
+            owner: 99,
+            roles: HashMap::from([(GUILD, role(GUILD, READABLE)), (MOD_ROLE, role(MOD_ROLE, Permissions::empty()))]),
+            channels: HashMap::from([(GENERAL, channel(GENERAL, "general", None)), (MODS, channel(MODS, "mods", Some(MOD_ROLE)))]),
+            members: (100..200).map(|id| (id, member(Vec::new()))).chain([(5, member(vec![MOD_ROLE])), (6, member(vec![MOD_ROLE]))]).collect(),
+            members_ready,
+        };
+        Cache {
+            me: Some(5),
+            my_name: "imp".into(),
+            guilds: HashMap::from([(GUILD, guild)]),
+            channel_guild: HashMap::from([(GENERAL, GUILD), (MODS, GUILD)]),
+        }
+    }
+
+    fn sorted(ids: Option<Vec<String>>) -> Option<Vec<String>> {
+        ids.map(|mut ids| {
+            ids.sort();
+            ids
+        })
+    }
+
+    #[test]
+    fn search_scope_is_unknown_until_the_member_list_loads() {
+        assert_eq!(cache(false).searchable(GENERAL), None);
+    }
+
+    #[test]
+    fn a_public_channel_cannot_see_a_mods_channel_but_mods_see_both() {
+        let cache = cache(true);
+        assert_eq!(sorted(cache.searchable(GENERAL)), Some(vec![GENERAL.to_string()]));
+        assert_eq!(sorted(cache.searchable(MODS)), Some(vec![GENERAL.to_string(), MODS.to_string()]));
+    }
+}
+

@@ -48,7 +48,7 @@ Every turn logs its `cost` in dollars and the tools it called as JSON on stdout;
    https://discord.com/oauth2/authorize?client_id=<APPLICATION_ID>&scope=bot&permissions=563224831446080
    ```
 
-3. Copy `.env.example` to `.env` and set `DISCORD_TOKEN`, `ANTHROPIC_API_KEY` and `POSTGRES_PASSWORD` (or `DATABASE_URL` outside Docker). Set `GEMINI_API_KEY` to turn on image generation. The database user needs to create a role on first start (`imp_reader`); the Docker Compose user can.
+3. Copy `.env.example` to `.env` and set `DISCORD_TOKEN`, `ANTHROPIC_API_KEY` and `POSTGRES_PASSWORD` (or `DATABASE_URL` outside Docker). Set `GEMINI_API_KEY` to turn on image generation. Outside Docker, imp's database user needs no superuser rights, only to own its database and create one role on first start (`imp_reader`): `CREATE ROLE imp LOGIN CREATEROLE PASSWORD '…'; CREATE DATABASE imp OWNER imp;` (as `postgres-init.sh` does for Docker Compose).
 
 ## Run locally
 
@@ -66,10 +66,11 @@ On any Linux VM with Docker:
 ```sh
 git clone https://github.com/Slokh/imp && cd imp
 cp .env.example .env   # fill it in
-docker compose up -d --build
+docker login ghcr.io   # a GitHub token with read:packages, since the image is private
+docker compose pull && docker compose up -d
 ```
 
-This starts Postgres and imp. `docker compose --profile backup up -d` adds `pgdump`, which writes a daily dump into the `backups` volume and keeps one per weekday. The dumps stay on the VM: copy them off it, or use the provider's volume snapshots, for a backup that survives losing the VM.
+This starts Postgres and imp from the image CI builds on every push to `main` (`ghcr.io/slokh/imp`), so the VM never compiles Rust; `docker compose up -d --build` builds it on the VM instead, which needs a few GB of memory. Postgres's superuser stays inside its container: `postgres-init.sh` makes imp an ordinary role that owns its database, on the volume's first start. `docker compose --profile backup up -d` adds `pgdump`, which writes a daily dump into the `backups` volume and keeps one per weekday. The dumps stay on the VM: copy them off it, or use the provider's volume snapshots, for a backup that survives losing the VM.
 
 ## Development
 

@@ -119,6 +119,8 @@ const SCHEMA: [&str; 15] = [
 ];
 
 pub const READ_ROWS: usize = 200;
+/// Longest row text read back, so one huge value can't fill imp's memory.
+pub const ROW_CHARS: usize = 8_000;
 
 const SAVE: &str = "INSERT INTO messages (id, guild_id, channel_id, author_id, author_name, bot, content, attachments, reply_to, created_at)
      VALUES ($1, NULLIF($2, ''), $3, $4, $5, $6::boolean, $7, $8::jsonb, NULLIF($9, ''), $10::bigint)
@@ -183,7 +185,7 @@ impl Db {
              SET LOCAL ROLE imp_reader; \
              SET LOCAL search_path = discord, pg_catalog; \
              SELECT current_user::text; \
-             SELECT row_to_json(read)::text FROM (\n{query}\n) read LIMIT {}; \
+             SELECT left(row_to_json(read)::text, {ROW_CHARS}) FROM (\n{query}\n) read LIMIT {}; \
              ROLLBACK",
             channels.join(","),
             READ_ROWS + 1,
@@ -527,6 +529,8 @@ mod tests {
             assert_eq!(names.rows, [serde_json::json!({ "name": "general" })]);
             assert!(db.read_only(&allowed, "SELECT count(*) FROM imp.messages").await.is_err());
             assert!(db.read_only(&allowed, "SELECT 1; RESET ROLE").await.is_err());
+            let long = db.read_only(&allowed, "SELECT repeat('x', 100000) AS text").await.unwrap();
+            assert_eq!(long.rows[0].as_str().map(str::len), Some(ROW_CHARS));
             let empty = db.read_only(&allowed, "SELECT * FROM messages WHERE false").await.unwrap();
             assert!(empty.rows.is_empty());
         });

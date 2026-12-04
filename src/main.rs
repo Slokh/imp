@@ -78,7 +78,11 @@ async fn run(backfill: bool) -> Result<(), String> {
     let (events, mut inbox) = unbounded::channel();
     let gateway = nanocode_executor::spawn(discord::gateway::run(token, gateway_url, events));
     let mut expected: Option<usize> = None;
-    let mut ready_guilds = HashSet::new();
+    // Guilds caught up since the last READY: a fresh gateway session (not a resume)
+    // may have missed messages, so every READY catches each guild up again.
+    let mut caught_up = HashSet::new();
+    // Unfinished turns resume once per process, on the guild's first GUILD_CREATE.
+    let mut resumed = HashSet::new();
 
     while let Some(event) = inbox.next().await {
         let created = app.cache().apply(&event);
@@ -86,6 +90,7 @@ async fn run(backfill: bool) -> Result<(), String> {
         match &event {
             DispatchEvent::Ready(ready) => {
                 expected = Some(ready.guilds.len());
+                caught_up.clear();
                 log(json!({ "event": "ready", "user": ready.user.name, "guilds": ready.guilds.len() }));
             }
             DispatchEvent::MessageCreate(message) if message.guild_id.is_some() => {
@@ -101,9 +106,7 @@ async fn run(backfill: bool) -> Result<(), String> {
                 };
                 let _ = app.db().save_message(&stored).await;
                 if addressed && !backfill {
-                    let agents = Arc::clone(&agents);
-                    let message = message.0.clone();
-                    nanocode_executor::spawn(async move { agents.handle(message).await });
+                    agents.enqueue(message.0.clone());
                 }
             }
             DispatchEvent::MessageUpdate(message) if message.guild_id.is_some() => {
@@ -122,24 +125,26 @@ async fn run(backfill: bool) -> Result<(), String> {
         }
 
         let Some(guild) = created else { continue };
-        if !ready_guilds.insert(guild) {
+        if !caught_up.insert(guild) {
             continue;
         }
         if backfill {
             let saved = archive::crawl(&app, guild, true).await;
             log(json!({ "event": "backfill.guild", "guild": guild, "saved": saved }));
-            if expected.is_some_and(|expected| ready_guilds.len() >= expected) {
+            if expected.is_some_and(|expected| caught_up.len() >= expected) {
                 log(json!({ "event": "backfill.done" }));
                 return Ok(());
             }
             continue;
         }
 
-        let cache_app = Arc::clone(&app);
-        let resuming = Arc::clone(&agents);
-        nanocode_executor::spawn(async move {
-            resuming.resume(move |channel| cache_app.cache().guild_of(channel).is_some_and(|found| found.id == guild)).await;
-        });
+        if resumed.insert(guild) {
+            let cache_app = Arc::clone(&app);
+            let resuming = Arc::clone(&agents);
+            nanocode_executor::spawn(async move {
+                resuming.resume(move |channel| cache_app.cache().guild_of(channel).is_some_and(|found| found.id == guild)).await;
+            });
+        }
         let crawl_app = Arc::clone(&app);
         nanocode_executor::spawn(async move {
             let saved = archive::crawl(&crawl_app, guild, false).await;

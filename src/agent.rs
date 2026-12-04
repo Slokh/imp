@@ -36,6 +36,7 @@ pub struct Agents {
     runtime: Nanocode,
     store: SessionStore,
     sessions: Mutex<HashMap<Id, Handle>>,
+    intakes: Mutex<HashMap<Id, unbounded::Sender<DiscordMessage>>>,
 }
 
 #[derive(Clone)]
@@ -113,16 +114,35 @@ fn channel_of(session: &str) -> Option<Id> {
     session.strip_prefix("imp-")?.split('-').next()?.parse().ok()
 }
 
-fn fingerprint(text: &str) -> u32 {
+pub fn fingerprint(text: &str) -> u32 {
     text.bytes().fold(0x811c_9dc5_u32, |hash, byte| (hash ^ u32::from(byte)).wrapping_mul(0x0100_0193))
 }
 
 impl Agents {
     pub fn new(app: Arc<App>, (runtime, store): (Nanocode, SessionStore)) -> Arc<Self> {
-        Arc::new(Self { app, runtime, sessions: Mutex::new(HashMap::new()), store })
+        Arc::new(Self { app, runtime, sessions: Mutex::new(HashMap::new()), intakes: Mutex::new(HashMap::new()), store })
     }
 
-    pub async fn handle(self: &Arc<Self>, message: DiscordMessage) {
+    /// Takes a message addressed to imp. Each channel handles its messages one at a
+    /// time in the order they arrived, so prompts are built in order and each chat
+    /// message appears in exactly one of them.
+    pub fn enqueue(self: &Arc<Self>, message: DiscordMessage) {
+        let channel = message.channel_id.get();
+        let mut intakes = self.intakes.lock().expect("intakes lock");
+        let intake = intakes.entry(channel).or_insert_with(|| {
+            let (intake, mut inbox) = unbounded::channel::<DiscordMessage>();
+            let agents = Arc::clone(self);
+            nanocode_executor::spawn(async move {
+                while let Some(message) = inbox.next().await {
+                    agents.handle(message).await;
+                }
+            });
+            intake
+        });
+        let _ = intake.send(message);
+    }
+
+    async fn handle(self: &Arc<Self>, message: DiscordMessage) {
         let channel = message.channel_id.get();
         let request = message.id.get();
         let stored = self.app.cache().convert(&message);
@@ -131,7 +151,7 @@ impl Agents {
         let handle = self.session(channel);
         let control = handle.running.lock().expect("running lock").clone();
         if let Some(control) = control
-            && control.steer_with_id(request.to_string(), Prompt::new(prompt.clone())).await.is_ok()
+            && control.steer_with_id(request.to_string(), input(&prompt, &images)).await.is_ok()
         {
             let _ = self.app.db().finish_turn(&request.to_string(), &channel.to_string(), TurnStatus::Steered, now()).await;
             let _ = self.app.rest.react(channel, request, "👀").await;
@@ -248,14 +268,7 @@ impl Agents {
 
         let state = self.app.begin(session, channel, request).map_err(|error| error.to_string())?;
         let outcome = async {
-            let prompt = match turn.images.is_empty() {
-                true => Prompt::new(turn.prompt.clone()),
-                false => {
-                    let mut content = vec![UserInput::Text { text: turn.prompt.clone() }];
-                    content.extend(turn.images.iter().map(|image_url| UserInput::Image { image_url: image_url.clone(), detail: None }));
-                    Prompt::content(content)
-                }
-            };
+            let prompt = input(&turn.prompt, &turn.images);
             let started = agent
                 .prompt(PromptRequest::new(prompt).request_id(&turn.request_id))
                 .await
@@ -313,11 +326,25 @@ impl Agents {
         let parts = text::split(text, text::REPLY_LIMIT);
         if !parts.is_empty() || !files.is_empty() {
             let first = parts.first().map_or("", String::as_str);
-            if let Err(error) = self.app.rest.reply(channel, request, first, &files).await {
-                crate::log(json!({ "event": "deliver.failed", "request": request, "error": error.to_string() }));
+            let nonce = format!("r{request}");
+            if let Err(error) = self.app.rest.reply(channel, request, first, &files, &nonce).await {
+                crate::log(json!({ "event": "deliver.failed", "request": request, "files": files.len(), "error": error.to_string() }));
+                if !files.is_empty() {
+                    // Discord refuses an upload that is too large; the words still go out.
+                    let names = files.iter().map(|file| file.name.as_str()).collect::<Vec<_>>().join(", ");
+                    let note = format!("(Discord would not take {names}, most likely because it is too large to upload.)");
+                    let (first, note) = if first.is_empty() { (note.as_str(), None) } else { (first, Some(note.as_str())) };
+                    if let Err(error) = self.app.rest.reply(channel, request, first, &[], &nonce).await {
+                        crate::log(json!({ "event": "deliver.failed", "request": request, "error": error.to_string() }));
+                    }
+                    if let Some(note) = note {
+                        let payload = json!({ "allowed_mentions": { "parse": [] }, "content": note, "enforce_nonce": true, "nonce": format!("r{request}-f") });
+                        let _ = self.app.rest.send(channel, &payload, &[]).await;
+                    }
+                }
             }
-            for part in parts.iter().skip(1) {
-                let payload = json!({ "allowed_mentions": { "parse": [] }, "content": part });
+            for (index, part) in parts.iter().enumerate().skip(1) {
+                let payload = json!({ "allowed_mentions": { "parse": [] }, "content": part, "enforce_nonce": true, "nonce": format!("r{request}-{index}") });
                 let _ = self.app.rest.send(channel, &payload, &[]).await;
             }
         }
@@ -345,7 +372,17 @@ impl Agents {
         }
 
         let saved = self.save_attachments(message).await;
-        let mut lines = vec![format!("<now>{}</now>", text::timestamp(now()))];
+        let place = {
+            let cache = self.app.cache();
+            let guild = cache.guild_of(channel);
+            format!(
+                "<place server=\"{}\" channel=\"#{}\" you=\"{}\"/>",
+                text::escape(guild.map_or("", |guild| guild.name.as_str())),
+                text::escape(guild.and_then(|guild| guild.channel_name(channel)).unwrap_or_default()),
+                text::escape(&cache.my_name),
+            )
+        };
+        let mut lines = vec![format!("<now>{}</now>", text::timestamp(now())), place];
         let emojis = self.app.cache().guild_of(channel).map(|guild| guild.emojis.iter().take(EMOJIS).cloned().collect::<Vec<_>>().join(" ")).unwrap_or_default();
         if !emojis.is_empty() && db.emojis_seen(&key).await.ok().as_deref() != Some(emojis.as_str()) {
             lines.push(format!("<server_emojis>Custom emojis on this server, to use in replies (as written) and reactions (as name:id): {emojis}</server_emojis>"));
@@ -385,6 +422,15 @@ impl Agents {
         }
         saved
     }
+}
+
+fn input(prompt: &str, images: &[String]) -> Prompt {
+    if images.is_empty() {
+        return Prompt::new(prompt.to_owned());
+    }
+    let mut content = vec![UserInput::Text { text: prompt.to_owned() }];
+    content.extend(images.iter().map(|image_url| UserInput::Image { image_url: image_url.clone(), detail: None }));
+    Prompt::content(content)
 }
 
 #[derive(Default)]

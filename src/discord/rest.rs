@@ -101,11 +101,15 @@ impl Rest {
         }
     }
 
-    pub async fn reply(&self, channel: Id, message: Id, content: &str, files: &[File]) -> Result<Value> {
+    /// Replies to a message. Discord posts one message per nonce for a few minutes,
+    /// so a reply sent again after a restart doesn't appear twice.
+    pub async fn reply(&self, channel: Id, message: Id, content: &str, files: &[File], nonce: &str) -> Result<Value> {
         let payload = json!({
             "allowed_mentions": { "parse": [], "replied_user": true },
             "content": content,
+            "enforce_nonce": true,
             "message_reference": { "fail_if_not_exists": false, "message_id": message.to_string() },
+            "nonce": nonce,
         });
         self.send(channel, &payload, files).await
     }

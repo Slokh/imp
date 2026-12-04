@@ -108,7 +108,10 @@ wss.on('connection', (socket) => {
   socket.on('message', (raw) => {
     const frame = JSON.parse(raw.toString())
     if (frame.op === 1) return send(11, null)
-    if (frame.op === 8) return out({ gateway: 'request_members', guild: frame.d.guild_id })
+    if (frame.op === 8) {
+      out({ gateway: 'request_members', guild: frame.d.guild_id })
+      return setTimeout(() => dispatch('GUILD_MEMBERS_CHUNK', { guild_id: frame.d.guild_id, members: guild.members, chunk_index: 0, chunk_count: 1, not_found: [] }), 100)
+    }
     if (frame.op === 6) {
       out({ gateway: 'resume', seq: frame.d.seq })
       return dispatch('RESUMED', {})
