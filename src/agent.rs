@@ -18,6 +18,7 @@ use twilight_model::channel::Message as DiscordMessage;
 
 use crate::{
     app::App,
+    config::Model,
     db::{PendingTurn, TurnStatus},
     discord::Id,
     text, tools,
@@ -67,7 +68,6 @@ const CELL_GUARD: CellGuard = CellGuard {
     failing_stall: Duration::from_secs(600),
 };
 const CLEAR_TOOL_RESULTS_AT_TOKENS: u64 = 100_000;
-
 pub async fn runtime(app: &Arc<App>) -> Result<(Nanocode, SessionStore), String> {
     let store = crate::postgres::sessions(&app.config.database_url).await?;
     let factory_app = Arc::clone(app);
@@ -79,20 +79,35 @@ pub async fn runtime(app: &Arc<App>) -> Result<(Nanocode, SessionStore), String>
             .tool_result_clearing(KEEP_TOOL_RESULTS, CLEAR_TOOL_RESULTS_AT_TOKENS)
             .steer_preempts_model(true))
     });
-    let runtime = Nanocode::builder()
+    let builder = Nanocode::builder()
         .claude(claude)
         .workspace(std::env::temp_dir())
         .without_cua()
         .without_runners()
         .durability(store.clone())
         .instructions(INSTRUCTIONS)
-        .tools_factory(move |handle| session_tools(&factory_app, handle.session_id()))
-        .for_backend::<Claude>()
-        .model(app.config.model)
-        .thinking(app.config.thinking)
-        .build_async()
-        .await
-        .map_err(|error| error.to_string())?;
+        .tools_factory(move |handle| session_tools(&factory_app, handle.session_id()));
+    let thinking = app.config.thinking;
+    let runtime = match &app.config.model {
+        Model::Claude(model) => builder.for_backend::<Claude>().model(*model).thinking(thinking).build_async().await,
+        Model::OpenRouter(model) => {
+            let key = app.config.openrouter_key.clone().ok_or("OPENROUTER_API_KEY is required for an OpenRouter model")?;
+            let model = nanocode::Model::Custom(nanocode::CustomModel::new(model));
+            let client = nanocode::OpenAi::builder(nanocode::oai::OpenAiAuth::api_key(key))
+                .chat_gateway(nanocode::oai::transport::ChatGateway::openrouter())
+                .model(model)
+                .build()
+                .map_err(|error| error.to_string())?;
+            builder
+                .openai(nanocode::CodexHarness::new(client))
+                .for_backend::<nanocode::Codex>()
+                .model(model)
+                .thinking(thinking)
+                .build_async()
+                .await
+        }
+    }
+    .map_err(|error| error.to_string())?;
     Ok((runtime, store))
 }
 
@@ -114,9 +129,12 @@ fn session_tools(app: &Arc<App>, session: &str) -> Result<Tools, ToolsBuildError
 }
 
 /// One session per reply chain: a top-level message starts one, and every reply
-/// under it, however deep, continues it.
-pub fn session_id(channel: Id, thread: &str) -> String {
-    format!("imp-{channel}-{thread}-{:08x}", fingerprint(INSTRUCTIONS))
+/// under it, however deep, continues it. The instructions are part of the id, and so
+/// is an OpenRouter model, so switching backends starts fresh sessions (a saved
+/// session only resumes on the backend that wrote it).
+pub fn session_id(channel: Id, thread: &str, model: &str) -> String {
+    let salt = if model.contains('/') { format!("{INSTRUCTIONS}\n{model}") } else { INSTRUCTIONS.to_owned() };
+    format!("imp-{channel}-{thread}-{:08x}", fingerprint(&salt))
 }
 
 pub fn channel_of(session: &str) -> Option<Id> {
@@ -174,7 +192,7 @@ impl Agents {
             None => Vec::new(),
         };
         let thread = thread_root(&stored.id, stored.reply_to.as_deref(), &ancestors);
-        let session = session_id(channel, &thread);
+        let session = session_id(channel, &thread, self.app.config.model.id());
         let (prompt, images) = self.prompt(&message, &stored, &session, &ancestors).await;
 
         let turn = PendingTurn { channel_id: channel.to_string(), images, prompt, request_id: request.to_string(), thread_id: thread };
@@ -216,7 +234,7 @@ impl Agents {
     }
 
     fn submit(self: &Arc<Self>, channel: Id, turn: PendingTurn) {
-        let session = session_id(channel, &turn.thread_id);
+        let session = session_id(channel, &turn.thread_id, self.app.config.model.id());
         let mut sessions = self.sessions.lock().expect("sessions lock");
         let handle = sessions.entry(session.clone()).or_insert_with(|| self.start(&session, channel)).clone();
         if handle.jobs.send(turn).is_err() {
@@ -566,10 +584,11 @@ mod tests {
 
     #[test]
     fn session_ids_carry_their_channel_and_thread() {
-        let session = session_id(1234, "99");
+        let session = session_id(1234, "99", "claude-opus-5-5");
         assert_eq!(channel_of(&session), Some(1234));
         assert_eq!(thread_of(&session), Some("99"));
-        assert_ne!(session, session_id(1234, "100"));
+        assert_ne!(session, session_id(1234, "100", "claude-opus-5-5"));
+        assert_ne!(session, session_id(1234, "99", "google/gemini-4-neon"));
     }
 
     #[test]
