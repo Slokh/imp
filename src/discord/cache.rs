@@ -188,6 +188,27 @@ impl Cache {
         self.guilds.get(&id)
     }
 
+    /// A person addressed imp: they mentioned it, mentioned its own bot role (the
+    /// role Discord manages for it, which shares its name), or replied to it.
+    pub fn addresses_me(&self, message: &Message) -> bool {
+        let Some(me) = self.me else { return false };
+        if message.author.bot {
+            return false;
+        }
+        let my_role = |role: &TwilightId<RoleMarker>| {
+            message
+                .guild_id
+                .and_then(|guild| self.guilds.get(&guild.get()))
+                .and_then(|guild| guild.roles.get(&role.get()))
+                .and_then(|role| role.tags.as_ref())
+                .and_then(|tags| tags.bot_id)
+                .is_some_and(|bot| bot.get() == me)
+        };
+        message.mentions.iter().any(|user| user.id.get() == me)
+            || message.mention_roles.iter().any(my_role)
+            || message.referenced_message.as_ref().is_some_and(|parent| parent.author.id.get() == me)
+    }
+
     pub fn convert(&self, message: &Message) -> db::Message {
         let guild = message.guild_id.and_then(|id| self.guilds.get(&id.get()));
         let author_name = message
@@ -540,6 +561,31 @@ mod tests {
             ids.sort();
             ids
         })
+    }
+
+    fn message(content: &str, mention_roles: &[Id]) -> Message {
+        serde_json::from_value(json!({
+            "id": "500", "channel_id": GENERAL.to_string(), "guild_id": GUILD.to_string(),
+            "author": { "id": "100", "username": "m", "discriminator": "0", "avatar": null },
+            "content": content, "timestamp": "2026-12-05T00:00:00+00:00", "edited_timestamp": null,
+            "tts": false, "mention_everyone": false, "mentions": [],
+            "mention_roles": mention_roles.iter().map(|id| id.to_string()).collect::<Vec<_>>(),
+            "attachments": [], "embeds": [], "pinned": false, "type": 0,
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn mentioning_my_bot_role_addresses_me_but_other_roles_do_not() {
+        const MY_ROLE: Id = 3;
+        let mut cache = cache(true);
+        let mut mine = role(MY_ROLE, Permissions::empty());
+        mine.managed = true;
+        mine.tags = Some(serde_json::from_value(json!({ "bot_id": "5" })).unwrap());
+        cache.guilds.get_mut(&GUILD).unwrap().roles.insert(MY_ROLE, mine);
+        assert!(cache.addresses_me(&message("<@&3> hi", &[MY_ROLE])));
+        assert!(!cache.addresses_me(&message("<@&2> hi", &[MOD_ROLE])));
+        assert!(!cache.addresses_me(&message("hi", &[])));
     }
 
     #[test]

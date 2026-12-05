@@ -9,7 +9,7 @@ It is one Rust binary on [nanocode](https://github.com/nanocodexyz/nanocode) wit
 ```text
 Discord gateway event
   -> saved to Postgres (full-text indexed)
-  -> if it mentions or replies to the bot: a turn in that channel's nanocode session
+  -> if it mentions or replies to the bot: a turn in that reply chain's nanocode session
        - messages sent since the last turn are included as context
        - a follow-up while a turn runs steers it (👀)
   -> nanocode runs the turn: Code Mode, a virtual workspace, imp's tools
@@ -17,10 +17,10 @@ Discord gateway event
 ```
 
 - **One process, one executor.** imp talks to Discord (gateway and REST) with nanocode's own HTTP and WebSocket clients on nanocode's executor. [twilight-model](https://crates.io/crates/twilight-model) supplies the Discord types and permission math.
-- **One session per channel or thread.** Everyone in the channel shares the conversation, like a thread with a colleague. Each message carries its sender, and the model trusts only that.
+- **One session per reply chain.** A top-level message starts a session whose first prompt carries the channel's recent messages and the server's name; every reply under it, from anyone, continues that session. Each message carries its sender, and the model trusts only that.
 - **Permission scoping.** `discord_search` and `discord_read` only return channels that every reader of the current channel can read, so nothing private is repeated to a wider audience.
 - **Durable turns.** nanocode journals each turn in Postgres (schema `nanocode`). After a crash or deploy, an unfinished turn resumes and its reply is posted once.
-- **A virtual workspace.** Each channel gets its own file system in Postgres (schema `workspaces`), with nanocode's in-process shell. It runs no programs, has no network access, and cannot see the host's files or environment.
+- **A virtual workspace.** Each session gets its own file system in Postgres (schema `workspaces`), with nanocode's in-process shell. It runs no programs, has no network access, and cannot see the host's files or environment.
 - **Few tools.**
   - `discord_search` and `discord_read`: full-text search and ordered reading of the archive.
   - `discord_sql`: one read-only SELECT over the archive for counts, rankings and activity, like Pyramid's `log_query`. It runs on its own connection in a read-only transaction as the `imp_reader` role, which can only read two views (`discord.messages`, `discord.channels`) filtered to the channels search may see; a lexer ported from Pyramid rejects anything that could change the session first.

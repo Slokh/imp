@@ -35,7 +35,7 @@ pub struct Agents {
     app: Arc<App>,
     runtime: Nanocode,
     store: SessionStore,
-    sessions: Mutex<HashMap<Id, Handle>>,
+    sessions: Mutex<HashMap<String, Handle>>,
     intakes: Mutex<HashMap<Id, unbounded::Sender<DiscordMessage>>>,
 }
 
@@ -97,9 +97,8 @@ pub async fn runtime(app: &Arc<App>) -> Result<(Nanocode, SessionStore), String>
 }
 
 fn session_tools(app: &Arc<App>, session: &str) -> Result<Tools, ToolsBuildError> {
-    let channel = channel_of(session).unwrap_or_default();
     let (root, workspace) = app
-        .workspace(session, channel)
+        .workspace(session)
         .map_err(|error| ToolsBuildError::HostInitialization(error.to_string()))?;
     let mut builder = nanocode::claude::host_tools(root, Arc::new(workspace.clone()), Arc::new(workspace))?
         .into_builder()
@@ -114,12 +113,28 @@ fn session_tools(app: &Arc<App>, session: &str) -> Result<Tools, ToolsBuildError
     builder.build()
 }
 
-pub fn session_id(channel: Id) -> String {
-    format!("imp-{channel}-{:08x}", fingerprint(INSTRUCTIONS))
+/// One session per reply chain: a top-level message starts one, and every reply
+/// under it, however deep, continues it.
+pub fn session_id(channel: Id, thread: &str) -> String {
+    format!("imp-{channel}-{thread}-{:08x}", fingerprint(INSTRUCTIONS))
 }
 
-fn channel_of(session: &str) -> Option<Id> {
+pub fn channel_of(session: &str) -> Option<Id> {
     session.strip_prefix("imp-")?.split('-').next()?.parse().ok()
+}
+
+pub fn thread_of(session: &str) -> Option<&str> {
+    session.strip_prefix("imp-")?.split('-').nth(1)
+}
+
+/// The message a reply chain starts from: the oldest archived ancestor, or the
+/// message it replies to when that one isn't archived.
+pub fn thread_root(message: &str, reply_to: Option<&str>, ancestors: &[crate::db::Message]) -> String {
+    match (reply_to, ancestors.last()) {
+        (None, _) => message.to_owned(),
+        (Some(parent), None) => parent.to_owned(),
+        (Some(_), Some(oldest)) => oldest.reply_to.clone().unwrap_or_else(|| oldest.id.clone()),
+    }
 }
 
 pub fn fingerprint(text: &str) -> u32 {
@@ -154,10 +169,16 @@ impl Agents {
         let channel = message.channel_id.get();
         let request = message.id.get();
         let stored = self.app.cache().convert(&message);
-        let (prompt, images) = self.prompt(&message, &stored).await;
+        let ancestors = match stored.reply_to.as_deref() {
+            Some(parent) => self.app.db().ancestors(parent).await.unwrap_or_default(),
+            None => Vec::new(),
+        };
+        let thread = thread_root(&stored.id, stored.reply_to.as_deref(), &ancestors);
+        let session = session_id(channel, &thread);
+        let (prompt, images) = self.prompt(&message, &stored, &session, &ancestors).await;
 
-        let turn = PendingTurn { channel_id: channel.to_string(), images, prompt, request_id: request.to_string() };
-        let handle = self.session(channel);
+        let turn = PendingTurn { channel_id: channel.to_string(), images, prompt, request_id: request.to_string(), thread_id: thread };
+        let handle = self.session(&session, channel);
         let control = {
             let mut running = handle.running.lock().expect("running lock");
             let control = running.control.clone();
@@ -195,28 +216,29 @@ impl Agents {
     }
 
     fn submit(self: &Arc<Self>, channel: Id, turn: PendingTurn) {
+        let session = session_id(channel, &turn.thread_id);
         let mut sessions = self.sessions.lock().expect("sessions lock");
-        let handle = sessions.entry(channel).or_insert_with(|| self.start(channel)).clone();
+        let handle = sessions.entry(session.clone()).or_insert_with(|| self.start(&session, channel)).clone();
         if handle.jobs.send(turn).is_err() {
-            sessions.remove(&channel);
+            sessions.remove(&session);
         }
     }
 
-    fn session(self: &Arc<Self>, channel: Id) -> Handle {
-        self.sessions.lock().expect("sessions lock").entry(channel).or_insert_with(|| self.start(channel)).clone()
+    fn session(self: &Arc<Self>, session: &str, channel: Id) -> Handle {
+        self.sessions.lock().expect("sessions lock").entry(session.to_owned()).or_insert_with(|| self.start(session, channel)).clone()
     }
 
-    fn start(self: &Arc<Self>, channel: Id) -> Handle {
+    fn start(self: &Arc<Self>, session: &str, channel: Id) -> Handle {
         let (jobs, inbox) = unbounded::channel();
         let handle = Handle { jobs, running: Arc::new(Mutex::new(Running::default())) };
         let agents = Arc::clone(self);
         let running = Arc::clone(&handle.running);
-        nanocode_executor::spawn(async move { agents.own(channel, inbox, running).await });
+        let session = session.to_owned();
+        nanocode_executor::spawn(async move { agents.own(session, channel, inbox, running).await });
         handle
     }
 
-    async fn own(self: Arc<Self>, channel: Id, mut inbox: unbounded::Receiver<PendingTurn>, running: Arc<Mutex<Running>>) {
-        let session = session_id(channel);
+    async fn own(self: Arc<Self>, session: String, channel: Id, mut inbox: unbounded::Receiver<PendingTurn>, running: Arc<Mutex<Running>>) {
         let mut live: Option<Live> = None;
 
         loop {
@@ -231,7 +253,7 @@ impl Agents {
                     match inbox.next().now_or_never().flatten() {
                         Some(turn) => turn,
                         None => {
-                            sessions.remove(&channel);
+                            sessions.remove(&session);
                             break;
                         }
                     }
@@ -250,7 +272,7 @@ impl Agents {
             let (text, files) = match outcome {
                 Ok(done) => done,
                 Err(error) => {
-                    crate::log(json!({ "event": "turn.failed", "channel": channel, "request": request, "error": error }));
+                    crate::log(json!({ "event": "turn.failed", "session": session, "channel": channel, "request": request, "error": error }));
                     if let Some(open) = live.take() {
                         let _ = open.agent.shutdown().await;
                     }
@@ -302,7 +324,7 @@ impl Agents {
                 seen.observe(&event);
             }
             let result = result.map_err(|error| error.to_string())?;
-            crate::log(json!({ "event": "turn.completed", "channel": channel, "request": request, "cost": seen.cost, "tools": seen.tools }));
+            crate::log(json!({ "event": "turn.completed", "session": session, "channel": channel, "request": request, "cost": seen.cost, "tools": seen.tools }));
             Ok::<_, String>(result.final_message().to_owned())
         }
         .await;
@@ -379,27 +401,32 @@ impl Agents {
         let _ = self.app.db().finish_turn(&request.to_string(), &channel.to_string(), TurnStatus::Delivered, now()).await;
     }
 
-    async fn prompt(&self, message: &DiscordMessage, stored: &crate::db::Message) -> (String, Vec<String>) {
+    /// A session's first prompt carries the channel's recent messages (yours from other
+    /// conversations included) and the reply chain above the message. Later prompts
+    /// carry only the chain messages the session has not seen.
+    async fn prompt(
+        &self,
+        message: &DiscordMessage,
+        stored: &crate::db::Message,
+        session: &str,
+        ancestors: &[crate::db::Message],
+    ) -> (String, Vec<String>) {
         let channel = message.channel_id.get();
         let me = self.app.cache().me.map(|id| id.to_string()).unwrap_or_default();
         let created = stored.created_at;
 
         let db = self.app.db();
-        let key = channel.to_string();
-        let seen = db.seen_at(&key).await.ok().flatten();
-        let chat = db.recent(&key, seen, Some(created), self.app.config.context_messages).await.unwrap_or_default();
-        let parent = match stored.reply_to.as_deref() {
-            Some(id) => db.message(id).await.ok().flatten(),
-            None => None,
+        let key = session;
+        let seen = db.seen_at(key).await.ok().flatten();
+        let limit = self.app.config.context_messages;
+        let recent = match seen {
+            None => db.recent(&channel.to_string(), None, Some(created), limit).await.unwrap_or_default(),
+            Some(_) => Vec::new(),
         };
-        let _ = db.save_seen_at(&key, created).await;
+        let _ = db.save_seen_at(key, created).await;
+        let chat = context(recent, ancestors, seen, &me, limit);
 
-        let mut chat: Vec<_> = chat.into_iter().filter(|entry| entry.author_id != me).collect();
-        if let Some(parent) = parent.filter(|parent| parent.author_id != me && !chat.iter().any(|entry| entry.id == parent.id)) {
-            chat.insert(0, parent);
-        }
-
-        let saved = self.save_attachments(message).await;
+        let saved = self.save_attachments(message, session).await;
         let place = {
             let cache = self.app.cache();
             let guild = cache.guild_of(channel);
@@ -412,9 +439,9 @@ impl Agents {
         };
         let mut lines = vec![format!("<now>{}</now>", text::timestamp(now())), place];
         let emojis = self.app.cache().guild_of(channel).map(|guild| guild.emojis.iter().take(EMOJIS).cloned().collect::<Vec<_>>().join(" ")).unwrap_or_default();
-        if !emojis.is_empty() && db.emojis_seen(&key).await.ok().as_deref() != Some(emojis.as_str()) {
+        if !emojis.is_empty() && db.emojis_seen(key).await.ok().as_deref() != Some(emojis.as_str()) {
             lines.push(format!("<server_emojis>Custom emojis on this server, to use in replies (as written) and reactions (as name:id): {emojis}</server_emojis>"));
-            let _ = db.save_emojis_seen(&key, &emojis).await;
+            let _ = db.save_emojis_seen(key, &emojis).await;
         }
         lines.extend(chat.iter().map(|entry| text::render(entry, "chat")));
         lines.push(text::render(stored, "message"));
@@ -434,9 +461,8 @@ impl Agents {
         (lines.join("\n"), images)
     }
 
-    async fn save_attachments(&self, message: &DiscordMessage) -> Vec<String> {
-        let channel = message.channel_id.get();
-        let Ok((root, workspace)) = self.app.workspace(&session_id(channel), channel) else { return Vec::new() };
+    async fn save_attachments(&self, message: &DiscordMessage, session: &str) -> Vec<String> {
+        let Ok((root, workspace)) = self.app.workspace(session) else { return Vec::new() };
         let mut saved = Vec::new();
         for file in &message.attachments {
             if file.size > ATTACHMENT_BYTES {
@@ -450,6 +476,24 @@ impl Agents {
         }
         saved
     }
+}
+
+/// The messages shown before the one being answered, oldest first: the channel's
+/// recent messages for a new session, then the reply chain above the message,
+/// skipping what the session has already seen and its own replies.
+fn context(recent: Vec<crate::db::Message>, ancestors: &[crate::db::Message], seen: Option<i64>, me: &str, limit: usize) -> Vec<crate::db::Message> {
+    let mut chat = recent;
+    let unseen = ancestors
+        .iter()
+        .filter(|entry| seen.is_none_or(|seen| entry.created_at > seen && entry.author_id != me))
+        .take(limit);
+    for entry in unseen {
+        if !chat.iter().any(|known| known.id == entry.id) {
+            chat.push(entry.clone());
+        }
+    }
+    chat.sort_by_key(|entry| entry.created_at);
+    chat
 }
 
 fn input(prompt: &str, images: &[String]) -> Prompt {
@@ -491,8 +535,50 @@ pub fn now() -> i64 {
 mod tests {
     use super::*;
 
+    fn message(id: &str, author: &str, reply_to: Option<&str>, at: i64) -> crate::db::Message {
+        crate::db::Message {
+            attachments: Vec::new(),
+            author_id: author.into(),
+            author_name: author.into(),
+            bot: false,
+            channel_id: "c".into(),
+            content: String::new(),
+            created_at: at,
+            guild_id: None,
+            id: id.into(),
+            reply_to: reply_to.map(str::to_owned),
+        }
+    }
+
     #[test]
-    fn session_ids_carry_their_channel() {
-        assert_eq!(channel_of(&session_id(1234)), Some(1234));
+    fn session_ids_carry_their_channel_and_thread() {
+        let session = session_id(1234, "99");
+        assert_eq!(channel_of(&session), Some(1234));
+        assert_eq!(thread_of(&session), Some("99"));
+        assert_ne!(session, session_id(1234, "100"));
+    }
+
+    #[test]
+    fn a_reply_chain_is_one_thread_and_a_top_level_message_starts_its_own() {
+        // 1 <- 2 (imp) <- 3: replying anywhere in the chain lands on 1.
+        let ancestors = [message("2", "imp", Some("1"), 2), message("1", "sam", None, 1)];
+        assert_eq!(thread_root("3", Some("2"), &ancestors), "1");
+        assert_eq!(thread_root("1", None, &[]), "1");
+        assert_eq!(thread_root("4", None, &[]), "4");
+        // A parent outside the archive starts the chain itself.
+        assert_eq!(thread_root("5", Some("0"), &[]), "0");
+        let cut = [message("2", "imp", Some("1"), 2)];
+        assert_eq!(thread_root("3", Some("2"), &cut), "1");
+    }
+
+    #[test]
+    fn a_new_session_sees_the_channel_and_a_continuing_one_only_unseen_chain_messages() {
+        let recent = vec![message("10", "ann", None, 10), message("11", "imp", Some("9"), 11)];
+        let ancestors = [message("12", "bob", Some("1"), 12), message("1", "sam", None, 1)];
+        let ids = |chat: Vec<crate::db::Message>| chat.into_iter().map(|entry| entry.id).collect::<Vec<_>>();
+        assert_eq!(ids(context(recent, &ancestors, None, "imp", 40)), ["1", "10", "11", "12"]);
+
+        let ancestors = [message("13", "imp", Some("12"), 13), message("12", "bob", Some("1"), 12), message("1", "sam", None, 1)];
+        assert_eq!(ids(context(Vec::new(), &ancestors, Some(5), "imp", 40)), ["12"]);
     }
 }

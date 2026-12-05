@@ -21,8 +21,9 @@ const LIMITS: Limits = Limits {
 const DIRECTORY: u32 = 0o755;
 const PATH: &str = "/usr/local/bin:/usr/bin:/bin";
 
-pub fn root(channel: u64) -> PathBuf {
-    PathBuf::from(format!("/imp/{channel}"))
+/// Each reply chain has its own workspace.
+pub fn root(channel: u64, thread: &str) -> PathBuf {
+    PathBuf::from(format!("/imp/{channel}/{thread}"))
 }
 
 pub fn start(store: Arc<dyn Store>, root: &std::path::Path) -> io::Result<Workspace> {

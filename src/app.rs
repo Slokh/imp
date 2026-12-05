@@ -61,12 +61,14 @@ impl App {
         self.turns.lock().expect("turns lock").get(session).cloned()
     }
 
-    pub fn workspace(&self, session: &str, channel: Id) -> std::io::Result<(PathBuf, Workspace)> {
+    pub fn workspace(&self, session: &str) -> std::io::Result<(PathBuf, Workspace)> {
         let mut workspaces = self.workspaces.lock().expect("workspaces lock");
         if let Some(found) = workspaces.get(session) {
             return Ok(found.clone());
         }
-        let root = crate::workspace::root(channel);
+        let channel = crate::agent::channel_of(session).unwrap_or_default();
+        let thread = crate::agent::thread_of(session).unwrap_or_default();
+        let root = crate::workspace::root(channel, thread);
         let workspace = crate::workspace::start(Arc::clone(&self.store), &root)?;
         workspaces.insert(session.to_owned(), (root.clone(), workspace.clone()));
         Ok((root, workspace))
@@ -77,7 +79,7 @@ impl App {
     }
 
     pub fn begin(&self, session: &str, channel: Id, request: Id) -> std::io::Result<Arc<Turn>> {
-        let (root, workspace) = self.workspace(session, channel)?;
+        let (root, workspace) = self.workspace(session)?;
         let turn = Arc::new(Turn {
             channel,
             files: Mutex::new(Vec::new()),
