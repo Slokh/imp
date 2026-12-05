@@ -65,6 +65,7 @@ fn output_schema(name: &str) -> Value {
         "generate_image" => json!({ "type": "object", "properties": { "path": { "type": "string" }, "attached": { "type": "string" } } }),
         "discord_react" => json!({ "type": "object", "properties": { "reacted": { "type": "boolean" } } }),
         "discord_poll" => json!({ "type": "object", "properties": { "message_id": { "type": "string" } } }),
+        "discord_set_avatar" => json!({ "type": "object", "properties": { "updated": { "type": "boolean" } } }),
         _ => json!({ "type": "object", "properties": { "attached": { "type": "string" }, "bytes": { "type": "integer" } } }),
     }
 }
@@ -168,6 +169,16 @@ fn definitions() -> Vec<(&'static str, &'static str, Value)> {
             }),
         ),
         (
+            "discord_set_avatar",
+            "Change your own Discord profile picture to a workspace image (PNG, JPEG, GIF or WebP, up to 8 MB), such as one generate_image made. \
+             It changes your picture everywhere, so use it only when someone asks you to change how you look.",
+            json!({
+                "type": "object",
+                "properties": { "path": { "type": "string", "description": "Absolute path, or relative to the workspace." } },
+                "required": ["path"],
+            }),
+        ),
+        (
             "attach_file",
             "Attach a workspace file (an image, chart, CSV or document you made) to your reply.",
             json!({
@@ -227,6 +238,7 @@ pub async fn call(app: &App, turn: &Turn, name: &str, input: &Value) -> Result<V
         "generate_image" => image(app, turn, input).await,
         "discord_react" => react(app, turn, input).await,
         "discord_poll" => poll(app, turn, input).await,
+        "discord_set_avatar" => set_avatar(app, turn, input).await,
         "attach_file" => attach(turn, input).await,
         _ => Err(format!("unknown tool {name}")),
     }
@@ -403,6 +415,32 @@ async fn poll(app: &App, turn: &Turn, input: &Value) -> Result<Value, String> {
     Ok(json!({ "message_id": sent["id"] }))
 }
 
+const AVATAR_BYTES: usize = 8 << 20;
+
+async fn set_avatar(app: &App, turn: &Turn, input: &Value) -> Result<Value, String> {
+    let path = string(input, "path").ok_or("path is required")?;
+    let full = if path.starts_with('/') { path.to_owned() } else { format!("{}/{path}", turn.root.display()) };
+    let bytes = turn.workspace.read(full.as_bytes()).await?.ok_or(format!("No file at {path}"))?;
+    if bytes.len() > AVATAR_BYTES {
+        return Err("The image is larger than 8 MB".into());
+    }
+    let mime = image_type(&bytes).ok_or("The file is not a PNG, JPEG, GIF or WebP image")?;
+    let uri = format!("data:{mime};base64,{}", text::base64(&bytes));
+    app.rest.set_avatar(&uri).await.map_err(|error| error.to_string())?;
+    Ok(json!({ "updated": true }))
+}
+
+/// The image type from the file's first bytes, so a mislabeled file still uploads correctly.
+fn image_type(bytes: &[u8]) -> Option<&'static str> {
+    match bytes {
+        [0x89, b'P', b'N', b'G', ..] => Some("image/png"),
+        [0xFF, 0xD8, 0xFF, ..] => Some("image/jpeg"),
+        [b'G', b'I', b'F', b'8', ..] => Some("image/gif"),
+        [b'R', b'I', b'F', b'F', _, _, _, _, b'W', b'E', b'B', b'P', ..] => Some("image/webp"),
+        _ => None,
+    }
+}
+
 async fn attach(turn: &Turn, input: &Value) -> Result<Value, String> {
     let path = string(input, "path").ok_or("path is required")?;
     let full = match path.starts_with('/') {
@@ -467,4 +505,15 @@ async fn point(db: &crate::db::Db, input: &Value, key: &str) -> Result<Option<i6
 
 fn limit(input: &Value, default: usize) -> usize {
     input["limit"].as_u64().map_or(default, |limit| limit.clamp(1, RESULT_LIMIT) as usize)
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn avatar_type_comes_from_the_bytes() {
+        assert_eq!(super::image_type(b"\x89PNG\r\n"), Some("image/png"));
+        assert_eq!(super::image_type(b"\xFF\xD8\xFF\xE0"), Some("image/jpeg"));
+        assert_eq!(super::image_type(b"RIFF\0\0\0\0WEBPVP8 "), Some("image/webp"));
+        assert_eq!(super::image_type(b"hello"), None);
+    }
 }

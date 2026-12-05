@@ -150,6 +150,11 @@ impl Rest {
         self.call(Method::PUT, &path, Body::Empty).await.map(drop)
     }
 
+    /// Replaces the bot's own profile picture with a data: image URI.
+    pub async fn set_avatar(&self, data_uri: &str) -> Result<()> {
+        self.call(Method::PATCH, "/users/@me", Body::Json(&json!({ "avatar": data_uri }))).await.map(drop)
+    }
+
     pub async fn typing(&self, channel: Id) -> Result<()> {
         self.call(Method::POST, &format!("/channels/{channel}/typing"), Body::Empty).await.map(drop)
     }
