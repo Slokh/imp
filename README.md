@@ -26,7 +26,7 @@ Discord gateway event
   - `discord_sql`: one read-only SELECT over the archive for counts, rankings and activity, like Pyramid's `log_query`. It runs on its own connection in a read-only transaction as the `imp_reader` role, which can only read two views (`discord.messages`, `discord.channels`) filtered to the channels search may see; a lexer ported from Pyramid rejects anything that could change the session first.
   - `discord_attachment`: saves an earlier message's files into the workspace, fetching fresh links from Discord.
   - `discord_react` (by message ID or link), `discord_poll` and `attach_file`.
-  - `generate_image`: Gemini image generation and editing, when `GEMINI_API_KEY` is set.
+  - `generate_image`: Gemini image generation and editing, through Gemini's API when `GEMINI_API_KEY` is set or through OpenRouter when `OPENROUTER_API_KEY` is.
   - Pyramid's `web_search` and `read_page`: each asks a separate search model (`IMP_SEARCH_MODEL`, default `claude-sonnet-4-6`) that uses Anthropic's web search or fetch and returns a short answer with sources, so pages never enter the conversation.
 
 ## Cost
@@ -48,7 +48,7 @@ Every turn logs its `cost` in dollars and the tools it called as JSON on stdout;
    https://discord.com/oauth2/authorize?client_id=<APPLICATION_ID>&scope=bot&permissions=563224831446080
    ```
 
-3. Copy `.env.example` to `.env` and set `DISCORD_TOKEN`, `ANTHROPIC_API_KEY` and `POSTGRES_PASSWORD` (or `DATABASE_URL` outside Docker). Set `GEMINI_API_KEY` to turn on image generation. Outside Docker, imp's database user needs no superuser rights, only to own its database and create one role on first start (`imp_reader`): `CREATE ROLE imp LOGIN CREATEROLE PASSWORD '…'; CREATE DATABASE imp OWNER imp;` (as `postgres-init.sh` does for Docker Compose).
+3. Copy `.env.example` to `.env` and set `DISCORD_TOKEN`, `ANTHROPIC_API_KEY` and `POSTGRES_PASSWORD` (or `DATABASE_URL` outside Docker). Set `GEMINI_API_KEY` or `OPENROUTER_API_KEY` to turn on image generation. Outside Docker, imp's database user needs no superuser rights, only to own its database and create one role on first start (`imp_reader`): `CREATE ROLE imp LOGIN CREATEROLE PASSWORD '…'; CREATE DATABASE imp OWNER imp;` (as `postgres-init.sh` does for Docker Compose).
 
 ## Run locally
 
