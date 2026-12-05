@@ -105,6 +105,12 @@ ORDER BY t.created_at DESC LIMIT $n;" | run
     ;;
   message)
     id=$(id_of "${2:?usage: debug.sh message <link|id>}")
+    # imp's own reply belongs to the turn of the message it answered.
+    req=$(sql "\pset tuples_only on
+\pset format unaligned
+SELECT coalesce((SELECT reply_to FROM imp.messages WHERE id = '$id' AND bot AND reply_to IS NOT NULL), '$id');" | run | grep -E '^[0-9]+$' | tail -1)
+    req=${req:-$id}
+    [ "$req" != "$id" ] && echo "(a bot message: showing the turn for the message it answered, $req)"
     sql "\echo '--- the message and the chain above it (nearest first)'
 WITH RECURSIVE chain AS (
   SELECT id, reply_to, 0 AS depth FROM imp.messages WHERE id = '$id'
@@ -115,10 +121,10 @@ FROM chain c JOIN imp.messages m USING (id) ORDER BY c.depth;
 \echo '--- replies to it'
 SELECT id, author_name, bot, left(regexp_replace(content, '\s+', ' ', 'g'), 300) AS content FROM imp.messages WHERE reply_to = '$id' ORDER BY created_at;
 \echo '--- imp turn (no row: imp never took it)'
-SELECT request_id, channel_id, thread_id, status, to_timestamp(created_at / 1000)::timestamp(0) AS at_utc FROM imp.turns WHERE request_id = '$id';
-$(session_sql "$id" 40 "$id")" | run
+SELECT request_id, channel_id, thread_id, status, to_timestamp(created_at / 1000)::timestamp(0) AS at_utc FROM imp.turns WHERE request_id = '$req';
+$(session_sql "$req" 40 "$req")" | run
     echo "--- log lines"
-    printf "k logs deploy/imp --since=168h | grep '%s' | tail -50\n" "$id" | run
+    printf "k logs deploy/imp --since=168h | grep -E '%s|%s' | tail -50 || true\n" "$id" "$req" | run
     ;;
   session)
     target=${2:?usage: debug.sh session <session-id|message-id> [n]}; n=${3:-40}
