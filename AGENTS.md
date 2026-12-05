@@ -7,10 +7,10 @@ A Discord agent: one Rust binary on nanocode with one Postgres database, as in P
 | File | Owns |
 | --- | --- |
 | `src/main.rs` | Startup, the gateway event loop, archiving, routing addressed messages |
-| `src/agent.rs` | One nanocode session per channel: prompts, steering, the turn loop, delivery, restart recovery |
+| `src/agent.rs` | One nanocode session per reply chain (a top-level message starts one): prompts, steering, the turn loop, delivery, restart recovery |
 | `src/tools.rs` | The tools the model calls (search, read, react, poll, attach) |
 | `src/app.rs` | Shared state and the per-turn context tools read |
-| `src/workspace.rs` | Per-channel virtual workspaces |
+| `src/workspace.rs` | Per-session virtual workspaces |
 | `src/postgres.rs` | nanocode's session store (schema `nanocode`) and workspace store (schema `workspaces`) |
 | `src/web.rs` | `web_search` and `read_page`, ported from Pyramid's `tools/web_search.rs` |
 | `src/sql_guard.rs` | The read-only SQL lexer for `discord_sql`, ported from Pyramid's `log_query` guard |
@@ -20,6 +20,7 @@ A Discord agent: one Rust binary on nanocode with one Postgres database, as in P
 | `src/archive.rs` | History crawl (catch-up on start, full with `--backfill`) |
 | `src/text.rs` | Prompt markup, reply splitting, time parsing |
 | `src/instructions.md` | The system prompt. Changing it starts new sessions |
+| `scripts/debug.sh`, `scripts/prod.sh` | Read-only production debugging over Systems Manager (see `.agents/skills/imp-production-debug`) |
 
 ## Rules
 

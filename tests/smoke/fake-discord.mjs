@@ -81,7 +81,13 @@ const server = http.createServer((request, response) => {
       const fileText = multipart ? body.split('\r\n\r\n').slice(2).map((part) => part.split('\r\n--')[0]).join(' | ') : ''
       out({ rest: 'send', channel: url.split('/')[2], reply_to: payload.message_reference?.message_id, content: payload.content, poll: payload.poll?.question?.text, mentions: payload.allowed_mentions, files, fileText: fileText.slice(0, 200) })
       sent.push(payload)
-      return json(response, { id: nextId() })
+      const id = nextId()
+      payload.id = id
+      // Discord echoes the bot's own messages through the gateway, so imp archives its replies.
+      const reference = payload.message_reference?.message_id
+      const own = message(id, url.split('/')[2], bot, payload.content ?? '', reference ? { message_reference: { message_id: reference, channel_id: url.split('/')[2], guild_id: '1' }, type: 19 } : {})
+      dispatchAll?.('MESSAGE_CREATE', own)
+      return json(response, { id })
     }
     out({ rest: 'unhandled', method: request.method, url })
     response.writeHead(404)
@@ -98,12 +104,14 @@ const empty = (response) => {
 }
 
 const sockets = new Set()
+let dispatchAll = null
 let seq = 0
 const wss = new WebSocketServer({ server })
 wss.on('connection', (socket) => {
   sockets.add(socket)
   const send = (op, d, t = null) => socket.send(JSON.stringify({ op, d, s: op === 0 ? ++seq : null, t }))
   const dispatch = (t, d) => send(0, d, t)
+  dispatchAll = dispatch
   send(10, { heartbeat_interval: 41250 })
   socket.on('message', (raw) => {
     const frame = JSON.parse(raw.toString())
@@ -156,6 +164,12 @@ async function script(dispatch) {
   await until(() => sent.some((payload) => payload.message_reference?.message_id === '2005'), 90_000)
   dispatch('MESSAGE_CREATE', message('2006', '10', alex, '<@900> what budget is in the notes file sam posted earlier?'))
   await until(() => sent.some((payload) => payload.message_reference?.message_id === '2006'), 90_000)
+  // A reply to imp's answer continues that answer's session, not the channel's.
+  const answer = sent.find((payload) => payload.message_reference?.message_id === '2004')
+  dispatch('MESSAGE_CREATE', message('2007', '10', alex, 'and the release before that one?', {
+    type: 19, message_reference: { message_id: answer.id, channel_id: '10', guild_id: '1' }, referenced_message: byId.get(answer.id),
+  }))
+  await until(() => sent.some((payload) => payload.message_reference?.message_id === '2007'), 120_000)
   out({ done: true })
   process.exit(0)
 }

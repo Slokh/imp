@@ -1,0 +1,135 @@
+#!/usr/bin/env bash
+# Pulls what production knows about imp: deploy state, logs, turns, sessions and messages.
+# Every database read is read-only. Output holds server content: keep it out of commits, PRs and public text.
+#
+#   scripts/debug.sh status                 image, pod, restarts, recent events, failure count
+#   scripts/debug.sh logs [since] [regex]   imp's log lines (default 1h), optionally filtered
+#   scripts/debug.sh errors [since]         everything but routine lines (default 24h)
+#   scripts/debug.sh turns [n]              the latest n turns (default 20): status, session, message
+#   scripts/debug.sh message <link|id>      one message: its reply chain, turn, session, prompt and reply
+#   scripts/debug.sh session <id> [n]       a session's turns and last n log events (default 40); <id> may be a message ID
+#   scripts/debug.sh sql '<query>'          any read-only SQL (schemas imp and nanocode)
+#
+# The pod keeps logs only since it started; turns, sessions and messages stay in Postgres.
+set -euo pipefail
+here=$(cd "$(dirname "$0")" && pwd)
+run() { "$here/prod.sh" -; }
+id_of() {
+  local id=${1##*/}
+  [[ "$id" =~ ^[0-9]+$ ]] || { echo "not a Discord message link or ID: $1" >&2; exit 64; }
+  echo "$id"
+}
+# A host script that feeds the SQL to imp_sql.
+sql() { printf "imp_sql <<'SQL'\n%s\nSQL\n" "$1"; }
+since_ok() { [[ "$1" =~ ^[0-9]+[smhd]$ ]] || { echo "since looks like 30m, 2h or 1d" >&2; exit 64; }; }
+
+# SQL that finds a session (by its ID, or by a message a turn answered) and prints its
+# transcript: the last $2 entries, or with a message ID as $3, entries from that message's prompt on.
+session_sql() {
+  local order=DESC
+  [ -n "$3" ] && order=ASC
+  cat <<EOF
+SELECT coalesce((
+  SELECT id FROM nanocode.states WHERE id = '$1'
+  UNION ALL
+  (SELECT s.id FROM imp.turns t JOIN nanocode.states s
+     ON s.id ~ ('^imp-' || t.channel_id || '-' || coalesce(t.thread_id || '-', '') || '[0-9a-f]{8}\$')
+   WHERE t.request_id = '$1' ORDER BY s.ord DESC LIMIT 1)
+  LIMIT 1), '') AS scope \gset
+\echo '--- session' :scope
+SELECT payload::jsonb #>> '{nanocode_session,model}' AS model,
+       to_timestamp((payload::jsonb #>> '{nanocode_session,created_at_ms}')::bigint / 1000)::timestamp(0) AS created_utc,
+       to_timestamp((payload::jsonb #>> '{nanocode_session,updated_at_ms}')::bigint / 1000)::timestamp(0) AS updated_utc
+FROM nanocode.states WHERE id = :'scope';
+\echo '--- transcript (record, role, content); calls are the tools Code Mode ran'
+WITH entries AS (
+  SELECT r.id, substr(r.value, 2)::jsonb AS body
+  FROM nanocode.records r
+  WHERE r.holder = :'scope' AND (r.value LIKE '={"role"%' OR r.value LIKE '={"calls"%')
+), shown AS (
+  SELECT id, coalesce(body->>'role', 'calls') AS role,
+    CASE WHEN body ? 'calls' THEN (
+      SELECT string_agg(format('%s %s %s', c->>'name', c->>'status', c->'input'), E'\n') FROM jsonb_array_elements(body->'calls') c)
+    ELSE (
+      SELECT string_agg(CASE c->>'type'
+        WHEN 'text' THEN c->>'text'
+        WHEN 'thinking' THEN '[thinking] ' || (c->>'thinking')
+        WHEN 'tool_use' THEN '[' || (c->>'name') || '] ' || coalesce(c#>>'{input,code}', (c->'input')::text)
+        WHEN 'tool_result' THEN '[result] ' || coalesce((
+          SELECT string_agg(x->>'text', ' ') FROM jsonb_array_elements(CASE jsonb_typeof(c->'content') WHEN 'array' THEN c->'content' ELSE '[]' END) x), c->>'content')
+        ELSE c::text END, E'\n')
+      FROM jsonb_array_elements(CASE jsonb_typeof(body->'content') WHEN 'array' THEN body->'content'
+                                ELSE jsonb_build_array(jsonb_build_object('type', 'text', 'text', body->>'content')) END) c)
+    END AS content
+  FROM entries
+)
+SELECT id AS record, role, left(content, 3000) AS content FROM (
+  SELECT * FROM shown
+  WHERE '$3' = '' OR id >= coalesce((SELECT min(id) FROM shown WHERE role = 'user' AND content LIKE '%<message %message_id="$3"%'), 0)
+  ORDER BY id $order LIMIT $2) picked
+ORDER BY id;
+EOF
+}
+
+case "${1:-}" in
+  status)
+    run <<'EOF'
+k get deploy imp -o jsonpath='{.spec.template.spec.containers[0].image}{"\n"}'
+k get pods -o wide
+k get events --sort-by=.lastTimestamp | tail -15
+k logs deploy/imp --since=168h | grep -E '"event":"(ready|fatal|turn.resumed)' | tail -5
+echo "--- failure lines in the last 24h"
+k logs deploy/imp --since=24h | grep -cE '"event":"(turn.failed|deliver.failed|fatal|resume.failed|turn.unsaved|steer.unread)' || true
+EOF
+    ;;
+  logs)
+    since=${2:-1h}; since_ok "$since"
+    pattern=$(printf %s "${3:-.}" | base64 | tr -d '\n')
+    run <<EOF
+k logs deploy/imp --since=$since | grep -E "\$(echo $pattern | base64 -d)" | tail -500
+EOF
+    ;;
+  errors)
+    since=${2:-24h}; since_ok "$since"
+    run <<EOF
+k logs deploy/imp --since=$since | grep -vE '"event":"(crawl|catchup|turn.completed|ready)' | tail -300
+k logs deploy/imp --previous 2>/dev/null | tail -50 | sed 's/^/previous container: /'
+EOF
+    ;;
+  turns)
+    n=${2:-20}; [[ "$n" =~ ^[0-9]+$ ]] || exit 64
+    sql "SELECT to_timestamp(t.created_at / 1000)::timestamp(0) AS at_utc, t.request_id, t.channel_id, t.thread_id, t.status,
+       left(regexp_replace(m.content, '\s+', ' ', 'g'), 100) AS message
+FROM imp.turns t LEFT JOIN imp.messages m ON m.id = t.request_id
+ORDER BY t.created_at DESC LIMIT $n;" | run
+    ;;
+  message)
+    id=$(id_of "${2:?usage: debug.sh message <link|id>}")
+    sql "\echo '--- the message and the chain above it (nearest first)'
+WITH RECURSIVE chain AS (
+  SELECT id, reply_to, 0 AS depth FROM imp.messages WHERE id = '$id'
+  UNION ALL SELECT m.id, m.reply_to, c.depth + 1 FROM imp.messages m JOIN chain c ON m.id = c.reply_to WHERE c.depth < 1000)
+SELECT c.depth, m.id, m.reply_to, m.channel_id, m.author_name, m.bot, to_timestamp(m.created_at / 1000)::timestamp(0) AS at_utc,
+       left(regexp_replace(m.content, '\s+', ' ', 'g'), 200) AS content
+FROM chain c JOIN imp.messages m USING (id) ORDER BY c.depth;
+\echo '--- replies to it'
+SELECT id, author_name, bot, left(regexp_replace(content, '\s+', ' ', 'g'), 300) AS content FROM imp.messages WHERE reply_to = '$id' ORDER BY created_at;
+\echo '--- imp turn (no row: imp never took it)'
+SELECT request_id, channel_id, thread_id, status, to_timestamp(created_at / 1000)::timestamp(0) AS at_utc FROM imp.turns WHERE request_id = '$id';
+$(session_sql "$id" 40 "$id")" | run
+    echo "--- log lines"
+    printf "k logs deploy/imp --since=168h | grep '%s' | tail -50\n" "$id" | run
+    ;;
+  session)
+    target=${2:?usage: debug.sh session <session-id|message-id> [n]}; n=${3:-40}
+    [[ "$target" =~ ^[A-Za-z0-9-]+$ && "$n" =~ ^[0-9]+$ ]] || exit 64
+    sql "$(session_sql "$target" "$n" "")" | run
+    ;;
+  sql)
+    sql "${2:?usage: debug.sh sql '<query>'}" | run
+    ;;
+  *)
+    sed -n '2,13p' "$0" | sed 's/^# \{0,1\}//'
+    exit 64
+    ;;
+esac

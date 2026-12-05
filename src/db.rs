@@ -70,11 +70,13 @@ pub struct PendingTurn {
     pub images: Vec<String>,
     pub prompt: String,
     pub request_id: String,
+    /// The reply chain's first message, which names the turn's session.
+    pub thread_id: String,
 }
 
 pub type Result<T> = std::result::Result<T, String>;
 
-const SCHEMA: [&str; 15] = [
+const SCHEMA: [&str; 16] = [
     "CREATE TABLE IF NOT EXISTS messages (
        id TEXT PRIMARY KEY,
        guild_id TEXT,
@@ -116,6 +118,7 @@ const SCHEMA: [&str; 15] = [
        FROM channels
        WHERE id = ANY(string_to_array(current_setting('imp.channels', true), ','))",
     "GRANT SELECT ON discord.messages, discord.channels TO imp_reader",
+    "ALTER TABLE turns ADD COLUMN IF NOT EXISTS thread_id TEXT",
 ];
 
 pub const READ_ROWS: usize = 200;
@@ -137,6 +140,14 @@ macro_rules! select {
 }
 
 const MESSAGE: &str = select!("FROM messages WHERE id = $1");
+const ANCESTORS: &str = select!(
+    "FROM (WITH RECURSIVE chain AS (
+             SELECT messages.*, 0 AS depth FROM messages WHERE id = $1
+             UNION ALL
+             SELECT messages.*, chain.depth + 1 FROM messages JOIN chain ON messages.id = chain.reply_to
+             WHERE chain.depth < 1000)
+           SELECT * FROM chain) chain ORDER BY depth"
+);
 const OLDEST: &str = select!("FROM messages WHERE channel_id = $1 ORDER BY created_at ASC LIMIT 1");
 const RECENT: &str = select!(
     "FROM (SELECT * FROM messages WHERE channel_id = $1 AND created_at > $2::bigint AND created_at < $3::bigint
@@ -262,6 +273,13 @@ impl Db {
         rows.first().map(to_message).transpose()
     }
 
+    /// A message and the messages it replies to, nearest first, as far as the
+    /// archive reaches.
+    pub async fn ancestors(&self, id: &str) -> Result<Vec<Message>> {
+        let rows = self.query(SqlAccess::Read, "imp.ancestors", ANCESTORS, &[id]).await?;
+        rows.iter().map(to_message).collect()
+    }
+
     pub async fn oldest(&self, channel_id: &str) -> Result<Option<Message>> {
         let rows = self.query(SqlAccess::Read, "imp.oldest", OLDEST, &[channel_id]).await?;
         rows.first().map(to_message).transpose()
@@ -295,20 +313,21 @@ impl Db {
             .collect()
     }
 
-    pub async fn seen_at(&self, channel_id: &str) -> Result<Option<i64>> {
+    /// When a session last built a prompt (the sessions table is keyed by session ID).
+    pub async fn seen_at(&self, session: &str) -> Result<Option<i64>> {
         let rows = self
-            .query(SqlAccess::Read, "imp.seen_at", "SELECT seen_at::text FROM sessions WHERE channel_id = $1", &[channel_id])
+            .query(SqlAccess::Read, "imp.seen_at", "SELECT seen_at::text FROM sessions WHERE channel_id = $1", &[session])
             .await?;
         Ok(rows.first().and_then(|row| number(row, 0)))
     }
 
-    pub async fn save_seen_at(&self, channel_id: &str, seen_at: i64) -> Result<()> {
+    pub async fn save_seen_at(&self, session: &str, seen_at: i64) -> Result<()> {
         self.query(
             SqlAccess::Write,
             "imp.save_seen_at",
             "INSERT INTO sessions (channel_id, seen_at) VALUES ($1, $2::bigint)
              ON CONFLICT (channel_id) DO UPDATE SET seen_at = excluded.seen_at",
-            &[channel_id, &seen_at.to_string()],
+            &[session, &seen_at.to_string()],
         )
         .await
         .map(drop)
@@ -335,9 +354,9 @@ impl Db {
         self.query(
             SqlAccess::Write,
             "imp.start_turn",
-            "INSERT INTO turns (request_id, channel_id, status, prompt, images, created_at)
-             VALUES ($1, $2, 'pending', $3, $4::jsonb, $5::bigint) ON CONFLICT (request_id) DO NOTHING",
-            &[&turn.request_id, &turn.channel_id, &turn.prompt, &images, &now.to_string()],
+            "INSERT INTO turns (request_id, channel_id, status, prompt, images, created_at, thread_id)
+             VALUES ($1, $2, 'pending', $3, $4::jsonb, $5::bigint, $6) ON CONFLICT (request_id) DO NOTHING",
+            &[&turn.request_id, &turn.channel_id, &turn.prompt, &images, &now.to_string(), &turn.thread_id],
         )
         .await
         .map(drop)
@@ -365,7 +384,7 @@ impl Db {
             .query(
                 SqlAccess::Read,
                 "imp.pending_turns",
-                "SELECT request_id, channel_id, prompt, images::text FROM turns WHERE status = 'pending' ORDER BY created_at",
+                "SELECT request_id, channel_id, prompt, images::text, coalesce(thread_id, request_id) FROM turns WHERE status = 'pending' ORDER BY created_at",
                 &[],
             )
             .await?;
@@ -376,6 +395,7 @@ impl Db {
                 images: row.get(3).cloned().flatten().and_then(|images| serde_json::from_str(&images).ok()).unwrap_or_default(),
                 prompt: text(row, 2),
                 request_id: text(row, 0),
+                thread_id: text(row, 4),
             })
             .collect())
     }
@@ -510,12 +530,21 @@ mod tests {
             db.delete_message("1").await.unwrap();
             assert!(db.search(&filter("friday")).await.unwrap().is_empty());
 
-            let turn = PendingTurn { channel_id: "c".into(), images: vec!["data:x".into()], prompt: "hi".into(), request_id: "r".into() };
+            let turn = PendingTurn { channel_id: "c".into(), images: vec!["data:x".into()], prompt: "hi".into(), request_id: "r".into(), thread_id: "t".into() };
             db.start_turn(&turn, 1).await.unwrap();
             assert_eq!(db.pending_turns().await.unwrap(), [turn]);
             db.finish_turn("r", "c", TurnStatus::Delivered, 2).await.unwrap();
             assert!(db.pending_turns().await.unwrap().is_empty());
             assert_eq!(db.turn_status("r").await.unwrap(), Some(TurnStatus::Delivered));
+
+            let mut reply = message("21", "general", "reply", 21);
+            reply.reply_to = Some("20".into());
+            let mut top = message("20", "general", "top", 20);
+            top.reply_to = Some("missing".into());
+            db.save_message(&top).await.unwrap();
+            db.save_message(&reply).await.unwrap();
+            let chain: Vec<_> = db.ancestors("21").await.unwrap().into_iter().map(|m| m.id).collect();
+            assert_eq!(chain, ["21", "20"]);
 
             db.save_seen_at("c", 7).await.unwrap();
             assert_eq!(db.seen_at("c").await.unwrap(), Some(7));
