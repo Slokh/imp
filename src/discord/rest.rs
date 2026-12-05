@@ -7,6 +7,8 @@ use twilight_model::channel::{Channel, Message};
 
 use super::Id;
 
+const SUPPRESS_EMBEDS: u64 = 1 << 2;
+
 pub const API: &str = "https://discord.com/api/v10";
 const ATTEMPTS: usize = 5;
 
@@ -117,8 +119,13 @@ impl Rest {
         serde_json::from_value(value).map_err(|error| Error(error.to_string()))
     }
 
+    /// Posts a message. Link embeds stay collapsed (SUPPRESS_EMBEDS), so a reply
+    /// that cites links doesn't fill the channel with previews.
     pub async fn send(&self, channel: Id, payload: &Value, files: &[File]) -> Result<Value> {
         let path = format!("/channels/{channel}/messages");
+        let mut payload = payload.clone();
+        payload["flags"] = (payload["flags"].as_u64().unwrap_or(0) | SUPPRESS_EMBEDS).into();
+        let payload = &payload;
         match files.is_empty() {
             true => self.call(Method::POST, &path, Body::Json(payload)).await,
             false => self.call(Method::POST, &path, Body::Multipart(payload, files)).await,
