@@ -16,12 +16,14 @@ struct Resume {
     url: String,
 }
 
-pub async fn run(token: String, gateway: String, events: unbounded::Sender<DispatchEvent>) -> Result<(), String> {
+/// Runs the gateway connection, sending each payload from commands (such as a
+/// presence update) as it arrives.
+pub async fn run(token: String, gateway: String, events: unbounded::Sender<DispatchEvent>, mut commands: unbounded::Receiver<Value>) -> Result<(), String> {
     let mut resume: Option<Resume> = None;
     let mut backoff = Duration::from_secs(1);
 
     loop {
-        match connect(&token, &gateway, &mut resume, &events).await {
+        match connect(&token, &gateway, &mut resume, &events, &mut commands).await {
             Ok(Ending::Reconnect) => backoff = Duration::from_secs(1),
             Ok(Ending::Fresh) => {
                 resume = None;
@@ -50,7 +52,13 @@ enum Failure {
     Retry(String),
 }
 
-async fn connect(token: &str, gateway: &str, resume: &mut Option<Resume>, events: &unbounded::Sender<DispatchEvent>) -> Result<Ending, Failure> {
+async fn connect(
+    token: &str,
+    gateway: &str,
+    resume: &mut Option<Resume>,
+    events: &unbounded::Sender<DispatchEvent>,
+    commands: &mut unbounded::Receiver<Value>,
+) -> Result<Ending, Failure> {
     let base = resume.as_ref().map_or(gateway, |resume| resume.url.as_str());
     let url = format!("{}/?v=10&encoding=json", base.trim_end_matches('/'));
     let tls = nanocode_tls::native_client_config().await.map_err(|error| Failure::Retry(error.to_string()))?;
@@ -93,6 +101,9 @@ async fn connect(token: &str, gateway: &str, resume: &mut Option<Resume>, events
             });
         }
         nanocode_sync::select! {
+            Some(command) = commands.next() => {
+                send(&mut socket, &command).await?;
+            }
             Some(guild) = retries.next() => {
                 send(&mut socket, &request_members(&guild)).await?;
             }

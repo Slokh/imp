@@ -65,7 +65,9 @@ fn output_schema(name: &str) -> Value {
         "generate_image" => json!({ "type": "object", "properties": { "path": { "type": "string" }, "attached": { "type": "string" } } }),
         "discord_react" => json!({ "type": "object", "properties": { "reacted": { "type": "boolean" } } }),
         "discord_poll" => json!({ "type": "object", "properties": { "message_id": { "type": "string" } } }),
-        "discord_set_avatar" => json!({ "type": "object", "properties": { "updated": { "type": "boolean" } } }),
+        "discord_profile" => json!({ "type": "object", "properties": { "changed": { "type": "array", "items": { "type": "string" } }, "errors": { "type": "array", "items": { "type": "string" } } } }),
+        "discord_message" => json!({ "type": "object", "properties": { "done": { "type": "boolean" } } }),
+        "discord_emoji" => json!({ "type": "object", "properties": { "emoji": { "type": "string", "description": "Write this in replies, or give it to discord_react." } } }),
         _ => json!({ "type": "object", "properties": { "attached": { "type": "string" }, "bytes": { "type": "integer" } } }),
     }
 }
@@ -169,13 +171,54 @@ fn definitions() -> Vec<(&'static str, &'static str, Value)> {
             }),
         ),
         (
-            "discord_set_avatar",
-            "Change your own Discord profile picture to a workspace image (PNG, JPEG, GIF or WebP, up to 8 MB), such as one generate_image made. \
-             It changes your picture everywhere, so use it only when someone asks you to change how you look.",
+            "discord_profile",
+            "Change how you appear on Discord: your profile picture, banner, nickname in this server, About Me text, and online status or activity. \
+             Give only the fields to change. Images are workspace paths (PNG, JPEG, GIF or WebP), such as one generate_image made. \
+             Use it when someone asks you to change how you look or what you show. Discord limits how often the picture and banner can change.",
             json!({
                 "type": "object",
-                "properties": { "path": { "type": "string", "description": "Absolute path, or relative to the workspace." } },
-                "required": ["path"],
+                "properties": {
+                    "avatar": { "type": "string", "description": "Workspace path of the new profile picture." },
+                    "banner": { "type": "string", "description": "Workspace path of the new profile banner (wide, about 5:2)." },
+                    "nickname": { "type": "string", "maxLength": 32, "description": "Your name in this server; an empty string goes back to your username." },
+                    "about": { "type": "string", "maxLength": 400, "description": "The About Me text on your profile." },
+                    "status": { "type": "string", "enum": ["online", "idle", "dnd", "invisible"] },
+                    "activity": {
+                        "type": "object",
+                        "description": "What your profile shows you doing. Type none clears it.",
+                        "properties": {
+                            "type": { "type": "string", "enum": ["custom", "playing", "listening", "watching", "competing", "none"] },
+                            "text": { "type": "string", "maxLength": 128 },
+                        },
+                        "required": ["type"],
+                    },
+                },
+            }),
+        ),
+        (
+            "discord_message",
+            "Edit or delete one of your own earlier messages, such as when someone asks you to fix or remove what you said. Only your own messages.",
+            json!({
+                "type": "object",
+                "properties": {
+                    "action": { "type": "string", "enum": ["edit", "delete"] },
+                    "message_id": { "type": "string", "description": "A message id in the current channel, or a message link." },
+                    "text": { "type": "string", "maxLength": 2000, "description": "The new text, for edit." },
+                },
+                "required": ["action", "message_id"],
+            }),
+        ),
+        (
+            "discord_emoji",
+            "Make a new custom emoji of your own from a workspace image, such as one generate_image made. It works in every server, in your replies and with discord_react, \
+             and stays available in later conversations. Use it when someone asks for a new emoji.",
+            json!({
+                "type": "object",
+                "properties": {
+                    "name": { "type": "string", "minLength": 2, "maxLength": 32, "description": "Letters, digits and underscores." },
+                    "path": { "type": "string", "description": "Workspace path of the image; it is shrunk to 128 px." },
+                },
+                "required": ["name", "path"],
             }),
         ),
         (
@@ -238,7 +281,9 @@ pub async fn call(app: &App, turn: &Turn, name: &str, input: &Value) -> Result<V
         "generate_image" => image(app, turn, input).await,
         "discord_react" => react(app, turn, input).await,
         "discord_poll" => poll(app, turn, input).await,
-        "discord_set_avatar" => set_avatar(app, turn, input).await,
+        "discord_profile" => profile(app, turn, input).await,
+        "discord_message" => own_message(app, turn, input).await,
+        "discord_emoji" => emoji(app, turn, input).await,
         "attach_file" => attach(turn, input).await,
         _ => Err(format!("unknown tool {name}")),
     }
@@ -415,20 +460,165 @@ async fn poll(app: &App, turn: &Turn, input: &Value) -> Result<Value, String> {
     Ok(json!({ "message_id": sent["id"] }))
 }
 
-const AVATAR_BYTES: usize = 8 << 20;
+const IMAGE_BYTES: usize = 8 << 20;
 
-async fn set_avatar(app: &App, turn: &Turn, input: &Value) -> Result<Value, String> {
-    let path = string(input, "path").ok_or("path is required")?;
+async fn workspace_file(turn: &Turn, path: &str) -> Result<Vec<u8>, String> {
     let full = if path.starts_with('/') { path.to_owned() } else { format!("{}/{path}", turn.root.display()) };
-    let bytes = turn.workspace.read(full.as_bytes()).await?.ok_or(format!("No file at {path}"))?;
-    if bytes.len() > AVATAR_BYTES {
-        return Err("The image is larger than 8 MB".into());
-    }
-    let mime = image_type(&bytes).ok_or("The file is not a PNG, JPEG, GIF or WebP image")?;
-    let uri = format!("data:{mime};base64,{}", text::base64(&bytes));
-    app.rest.set_avatar(&uri).await.map_err(|error| error.to_string())?;
-    Ok(json!({ "updated": true }))
+    turn.workspace.read(full.as_bytes()).await?.ok_or(format!("No file at {path}"))
 }
+
+/// A workspace image as a data: URI, shrunk to fit within side x side pixels as a PNG.
+/// A GIF stays as it is so its animation survives.
+async fn image_uri(turn: &Turn, path: &str, side: u32) -> Result<String, String> {
+    let bytes = workspace_file(turn, path).await?;
+    let mime = image_type(&bytes).ok_or(format!("{path} is not a PNG, JPEG, GIF or WebP image"))?;
+    let (mime, bytes) = match mime {
+        "image/gif" => (mime, bytes),
+        _ => ("image/png", shrink(&bytes, side)?),
+    };
+    if bytes.len() > IMAGE_BYTES {
+        return Err(format!("{path} is larger than 8 MB"));
+    }
+    Ok(format!("data:{mime};base64,{}", text::base64(&bytes)))
+}
+
+fn shrink(bytes: &[u8], side: u32) -> Result<Vec<u8>, String> {
+    let mut decoded = image::load_from_memory(bytes).map_err(|error| format!("The image could not be read: {error}"))?;
+    if decoded.width() > side || decoded.height() > side {
+        decoded = decoded.resize(side, side, image::imageops::FilterType::Lanczos3);
+    }
+    let mut out = std::io::Cursor::new(Vec::new());
+    decoded.write_to(&mut out, image::ImageFormat::Png).map_err(|error| error.to_string())?;
+    Ok(out.into_inner())
+}
+
+async fn profile(app: &App, turn: &Turn, input: &Value) -> Result<Value, String> {
+    let mut changed = Vec::new();
+    let mut errors = Vec::new();
+
+    let mut user = serde_json::Map::new();
+    for (field, side) in [("avatar", 1024), ("banner", 1500)] {
+        if let Some(path) = string(input, field) {
+            match image_uri(turn, path, side).await {
+                Ok(uri) => drop(user.insert(field.to_owned(), uri.into())),
+                Err(error) => errors.push(error),
+            }
+        }
+    }
+    if !user.is_empty() {
+        let fields: Vec<String> = user.keys().cloned().collect();
+        match app.rest.set_user(&Value::Object(user)).await {
+            Ok(()) => changed.extend(fields),
+            Err(error) => errors.push(error.to_string()),
+        }
+    }
+
+    if let Some(nickname) = input["nickname"].as_str() {
+        let guild = app.cache().guild_of(turn.channel).map(|guild| guild.id).ok_or("This channel is in no server")?;
+        let nick = nickname.trim();
+        match app.rest.set_member(guild, &json!({ "nick": if nick.is_empty() { Value::Null } else { nick.into() } })).await {
+            Ok(()) => changed.push("nickname".to_owned()),
+            Err(error) => errors.push(error.to_string()),
+        }
+    }
+
+    if let Some(about) = input["about"].as_str() {
+        match app.rest.set_application(&json!({ "description": about.trim() })).await {
+            Ok(()) => changed.push("about".to_owned()),
+            Err(error) => errors.push(error.to_string()),
+        }
+    }
+
+    if input["status"].is_string() || input["activity"].is_object() {
+        let saved = app.db().setting("presence").await?.and_then(|saved| serde_json::from_str::<Value>(&saved).ok());
+        let presence = presence(saved, input)?;
+        app.db().save_setting("presence", &presence.to_string()).await?;
+        app.gateway.send(json!({ "op": 3, "d": presence })).map_err(|_| "The gateway is not running")?;
+        changed.push("presence".to_owned());
+    }
+
+    if changed.is_empty() && errors.is_empty() {
+        return Err("Give at least one field to change".into());
+    }
+    crate::log(json!({ "event": "profile.updated", "changed": changed, "errors": errors, "request": turn.request }));
+    Ok(json!({ "changed": changed, "errors": errors }))
+}
+
+/// The presence to send: the saved one with this call's status and activity on top.
+fn presence(saved: Option<Value>, input: &Value) -> Result<Value, String> {
+    let mut presence = saved.unwrap_or_else(|| json!({ "activities": [], "afk": false, "since": null, "status": "online" }));
+    if let Some(status) = input["status"].as_str() {
+        presence["status"] = status.into();
+    }
+    if input["activity"].is_object() {
+        let kind = input["activity"]["type"].as_str().unwrap_or("none");
+        let label = input["activity"]["text"].as_str().map(str::trim).unwrap_or_default();
+        presence["activities"] = match (kind, label) {
+            ("none", _) => json!([]),
+            (_, "") => return Err("activity text is required".into()),
+            ("custom", label) => json!([{ "name": "Custom Status", "state": label, "type": 4 }]),
+            (kind, label) => {
+                let code = match kind {
+                    "playing" => 0,
+                    "listening" => 2,
+                    "watching" => 3,
+                    "competing" => 5,
+                    other => return Err(format!("Unknown activity type {other}")),
+                };
+                json!([{ "name": label, "type": code }])
+            }
+        };
+    }
+    Ok(presence)
+}
+
+async fn own_message(app: &App, turn: &Turn, input: &Value) -> Result<Value, String> {
+    let reference = string(input, "message_id").ok_or("message_id is required")?;
+    let (channel, message) = match link(reference) {
+        Some(found) => found,
+        None => (turn.channel, reference.parse::<Id>().map_err(|_| format!("Not a message id or link: {reference}"))?),
+    };
+    if channel != turn.channel && !turn.searchable(app).contains(&channel.to_string()) {
+        return Err("That message is in a channel this channel can't read".into());
+    }
+    let found = app.rest.message(channel, message).await.map_err(|error| error.to_string())?;
+    if Some(found.author.id.get()) != app.cache().me {
+        return Err("That message isn't yours; you can only change your own messages".into());
+    }
+    match string(input, "action") {
+        Some("delete") => app.rest.delete(channel, message).await.map_err(|error| error.to_string())?,
+        Some("edit") => {
+            let content = string(input, "text").ok_or("text is required to edit")?;
+            app.rest.edit(channel, message, content).await.map_err(|error| error.to_string())?;
+        }
+        _ => return Err("action must be edit or delete".into()),
+    }
+    crate::log(json!({ "event": "message.changed", "action": input["action"], "message": message, "request": turn.request }));
+    Ok(json!({ "done": true }))
+}
+
+async fn emoji(app: &App, turn: &Turn, input: &Value) -> Result<Value, String> {
+    let name: String = string(input, "name")
+        .ok_or("name is required")?
+        .chars()
+        .map(|character| if character.is_ascii_alphanumeric() { character } else { '_' })
+        .take(32)
+        .collect();
+    if name.len() < 2 {
+        return Err("name needs at least 2 letters or digits".into());
+    }
+    let path = string(input, "path").ok_or("path is required")?;
+    let uri = image_uri(turn, path, 128).await?;
+    if uri.len() > 350_000 {
+        return Err("The emoji image is over Discord's 256 KB limit; use a smaller or simpler image".into());
+    }
+    let application = app.cache().application.ok_or("Not connected to Discord yet")?;
+    let created = app.rest.create_application_emoji(application, &name, &uri).await.map_err(|error| error.to_string())?;
+    app.bot_emojis.lock().expect("bot emojis lock").push(created.clone());
+    crate::log(json!({ "event": "emoji.created", "emoji": created, "request": turn.request }));
+    Ok(json!({ "emoji": created }))
+}
+
 
 /// The image type from the file's first bytes, so a mislabeled file still uploads correctly.
 fn image_type(bytes: &[u8]) -> Option<&'static str> {
@@ -509,6 +699,27 @@ fn limit(input: &Value, default: usize) -> usize {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn presence_keeps_what_a_call_leaves_out() {
+        let set = super::presence(None, &serde_json::json!({ "activity": { "type": "custom", "text": "plotting" } })).unwrap();
+        assert_eq!(set["status"], "online");
+        assert_eq!(set["activities"][0]["state"], "plotting");
+        let idle = super::presence(Some(set), &serde_json::json!({ "status": "idle" })).unwrap();
+        assert_eq!(idle["activities"][0]["type"], 4);
+        assert_eq!(idle["status"], "idle");
+        let cleared = super::presence(Some(idle), &serde_json::json!({ "activity": { "type": "none" } })).unwrap();
+        assert_eq!(cleared["activities"], serde_json::json!([]));
+        assert!(super::presence(None, &serde_json::json!({ "activity": { "type": "playing" } })).is_err());
+    }
+
+    #[test]
+    fn small_images_stay_small() {
+        let mut out = std::io::Cursor::new(Vec::new());
+        image::DynamicImage::new_rgba8(512, 256).write_to(&mut out, image::ImageFormat::Png).unwrap();
+        let shrunk = image::load_from_memory(&super::shrink(out.get_ref(), 128).unwrap()).unwrap();
+        assert_eq!((shrunk.width(), shrunk.height()), (128, 64));
+    }
+
     #[test]
     fn avatar_type_comes_from_the_bytes() {
         assert_eq!(super::image_type(b"\x89PNG\r\n"), Some("image/png"));

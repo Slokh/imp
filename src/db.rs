@@ -76,7 +76,7 @@ pub struct PendingTurn {
 
 pub type Result<T> = std::result::Result<T, String>;
 
-const SCHEMA: [&str; 16] = [
+const SCHEMA: [&str; 17] = [
     "CREATE TABLE IF NOT EXISTS messages (
        id TEXT PRIMARY KEY,
        guild_id TEXT,
@@ -119,6 +119,7 @@ const SCHEMA: [&str; 16] = [
        WHERE id = ANY(string_to_array(current_setting('imp.channels', true), ','))",
     "GRANT SELECT ON discord.messages, discord.channels TO imp_reader",
     "ALTER TABLE turns ADD COLUMN IF NOT EXISTS thread_id TEXT",
+    "CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)",
 ];
 
 pub const READ_ROWS: usize = 200;
@@ -331,6 +332,36 @@ impl Db {
         )
         .await
         .map(drop)
+    }
+
+    pub async fn setting(&self, key: &str) -> Result<Option<String>> {
+        let rows = self.query(SqlAccess::Read, "imp.setting", "SELECT value FROM settings WHERE key = $1", &[key]).await?;
+        Ok(rows.first().map(|row| text(row, 0)))
+    }
+
+    pub async fn save_setting(&self, key: &str, value: &str) -> Result<()> {
+        self.query(
+            SqlAccess::Write,
+            "imp.save_setting",
+            "INSERT INTO settings (key, value) VALUES ($1, $2) ON CONFLICT (key) DO UPDATE SET value = excluded.value",
+            &[key, value],
+        )
+        .await
+        .map(drop)
+    }
+
+    /// How often each custom emoji id appears in messages since the given time (ms).
+    pub async fn emoji_counts(&self, since: i64) -> Result<std::collections::HashMap<String, u64>> {
+        let rows = self
+            .query(
+                SqlAccess::Read,
+                "imp.emoji_counts",
+                r"SELECT found[1], count(*)::text FROM messages, regexp_matches(content, '<a?:\w+:(\d+)>', 'g') AS found
+                 WHERE created_at > $1::bigint AND content LIKE '%<%:%>%' GROUP BY 1",
+                &[&since.to_string()],
+            )
+            .await?;
+        Ok(rows.iter().map(|row| (text(row, 0), text(row, 1).parse().unwrap_or(0))).collect())
     }
 
     pub async fn emojis_seen(&self, channel_id: &str) -> Result<String> {
