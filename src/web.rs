@@ -125,6 +125,21 @@ impl Web {
         })
     }
 
+    async fn x_post(&self, id: &str) -> Result<String, String> {
+        let request = self.client.get(format!("https://api.fxtwitter.com/status/{id}")).header("user-agent", "imp").send();
+        let response = nanocode_executor::timeout(Duration::from_secs(20), request)
+            .await
+            .map_err(|_| "timed out".to_owned())?
+            .map_err(|error| error.to_string())?;
+        let status = response.status();
+        let text = response.text().await.map_err(|error| error.to_string())?;
+        if !status.is_success() {
+            return Err(format!("HTTP {status}: {}", cut(&text, 300)));
+        }
+        let reply: Value = serde_json::from_str(&text).map_err(|error| error.to_string())?;
+        x_text(&reply["tweet"]).ok_or_else(|| "no post in the reply".to_owned())
+    }
+
     async fn ask(&self, ask: Ask<'_>) -> Result<Found, String> {
         let (instructions, input, mut tool, domains) = match &ask {
             Ask::Search { domains, query } => (
@@ -210,6 +225,13 @@ impl WebTool {
             return Ok(ToolOutput::error("question must be at most 2000 characters. Nothing was read."));
         }
         let question = if question.is_empty() { "What does this page say? Summarize it." } else { question };
+        // Anthropic's fetch gets nothing from X, so a post is read from FxTwitter's public API.
+        if let Some(id) = x_post(&url) {
+            match self.web.x_post(id).await {
+                Ok(answer) => return Ok(output(Found { answer, sources: vec![(url.clone(), String::new())] }, None)),
+                Err(error) => crate::log(json!({ "event": "read_page.x_failed", "error": error })),
+            }
+        }
         Ok(match self.web.ask(Ask::Read { host: &host, question, url: &url }).await {
             Ok(found) => output(found, Some(url)),
             Err(error) => {
@@ -321,6 +343,55 @@ fn page_url(value: &str) -> Option<(String, String)> {
     Some((value.to_owned(), host))
 }
 
+/// The ID of an X (Twitter) post from its link on x.com, twitter.com or a fixer domain.
+fn x_post(url: &str) -> Option<&str> {
+    let rest = url.strip_prefix("https://").or_else(|| url.strip_prefix("http://"))?;
+    let mut parts = rest.split(['?', '#']).next()?.split('/');
+    let host = parts.next()?.to_ascii_lowercase();
+    let host = host.strip_prefix("www.").or_else(|| host.strip_prefix("mobile.")).unwrap_or(&host);
+    if !["x.com", "twitter.com", "fxtwitter.com", "vxtwitter.com", "fixupx.com", "fixvx.com"].contains(&host) {
+        return None;
+    }
+    let (_user, status, id) = (parts.next()?, parts.next()?, parts.next()?);
+    (status == "status" && !id.is_empty() && id.len() <= 25 && id.bytes().all(|b| b.is_ascii_digit())).then_some(id)
+}
+
+/// A post as text: who, when, what it says (links expanded), what it quotes, and its media.
+fn x_text(tweet: &Value) -> Option<String> {
+    let id = tweet["id"].as_str()?;
+    let mut out = format!(
+        "Post {id} by {} (@{}) on {}:
+{}",
+        tweet["author"]["name"].as_str().unwrap_or_default(),
+        tweet["author"]["screen_name"].as_str().unwrap_or_default(),
+        tweet["created_at"].as_str().unwrap_or_default(),
+        tweet["text"].as_str().unwrap_or_default(),
+    );
+    if let Some(article) = tweet["article"].as_object() {
+        out.push_str(&format!(
+            "
+X article: {}
+{}",
+            article.get("title").and_then(Value::as_str).unwrap_or_default(),
+            article.get("preview_text").and_then(Value::as_str).unwrap_or_default()
+        ));
+    }
+    if let Some(quote) = tweet.get("quote").filter(|quote| quote.is_object()).and_then(x_text) {
+        out.push_str(&format!("
+It quotes:
+{quote}"));
+    }
+    for media in tweet["media"]["all"].as_array().into_iter().flatten() {
+        if let Some(url) = media["url"].as_str() {
+            out.push_str(&format!("
+[{}] {url}", media["type"].as_str().unwrap_or("media")));
+        }
+    }
+    out.push_str("
+(Read a link in the post with read_page to see what it says.)");
+    Some(out)
+}
+
 fn cut(text: &str, limit: usize) -> String {
     match text.char_indices().nth(limit) {
         Some((index, _)) => format!("{}…", &text[..index]),
@@ -341,6 +412,21 @@ mod tests {
         assert_eq!(page_url("http://169.254.169.254/latest"), None);
         assert_eq!(page_url("https://user:pass@example.com/"), None);
         assert_eq!(page_url("https://example.com/a b"), None);
+    }
+
+    #[test]
+    fn finds_x_posts_by_their_links() {
+        assert_eq!(x_post("https://x.com/anthropicai/status/2129264898932899987?s=46"), Some("2129264898932899987"));
+        assert_eq!(x_post("https://mobile.twitter.com/a/status/12#m"), Some("12"));
+        assert_eq!(x_post("https://x.com/anthropicai"), None);
+        assert_eq!(x_post("https://example.com/a/status/12"), None);
+        let text = x_text(&json!({ "id": "1", "text": "hi https://a.com", "author": { "name": "A", "screen_name": "a" }, "created_at": "now",
+            "quote": { "id": "2", "text": "q", "author": { "name": "B", "screen_name": "b" } }, "media": { "all": [{ "type": "photo", "url": "https://p" }] } })).unwrap();
+        assert!(text.starts_with("Post 1 by A (@a) on now:
+hi https://a.com
+It quotes:
+Post 2 by B (@b)"));
+        assert!(text.contains("[photo] https://p"));
     }
 
     #[test]
