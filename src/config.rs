@@ -10,7 +10,8 @@ pub struct Config {
     pub discord_token: String,
     pub endpoint: String,
     pub gemini_key: Option<String>,
-    pub image_model: String,
+    pub image_model: Option<String>,
+    pub openrouter_key: Option<String>,
     pub idle: std::time::Duration,
     pub model: ClaudeModel,
     pub search_model: String,
@@ -18,6 +19,17 @@ pub struct Config {
 }
 
 impl Config {
+    /// Image generation: Gemini's API when GEMINI_API_KEY is set, else OpenRouter when OPENROUTER_API_KEY is.
+    pub fn images(&self) -> Option<(crate::image::Backend, String, String)> {
+        use crate::image::Backend;
+        let (backend, key, model) = match (&self.gemini_key, &self.openrouter_key) {
+            (Some(key), _) => (Backend::Gemini, key, "gemini-3.1-flash-image"),
+            (None, Some(key)) => (Backend::OpenRouter, key, "google/gemini-3.1-flash-image"),
+            (None, None) => return None,
+        };
+        Some((backend, key.clone(), self.image_model.clone().unwrap_or_else(|| model.to_owned())))
+    }
+
     pub fn load(env: impl Fn(&str) -> Option<String>) -> Result<Self, String> {
         let required = |name: &str| env(name).filter(|value| !value.is_empty()).ok_or(format!("{name} is required"));
         let number = |name: &str, default: u64| match env(name).filter(|value| !value.is_empty()) {
@@ -35,7 +47,8 @@ impl Config {
             discord_token: required("DISCORD_TOKEN")?,
             endpoint: env("IMP_ANTHROPIC_URL").unwrap_or_else(|| "https://api.anthropic.com/v1/messages".to_owned()),
             gemini_key: env("GEMINI_API_KEY").filter(|key| !key.is_empty()),
-            image_model: env("IMP_IMAGE_MODEL").unwrap_or_else(|| "gemini-3.1-flash-image".to_owned()),
+            image_model: env("IMP_IMAGE_MODEL").filter(|model| !model.is_empty()),
+            openrouter_key: env("OPENROUTER_API_KEY").filter(|key| !key.is_empty()),
             idle: std::time::Duration::from_secs(number("IMP_IDLE_MINUTES", 10)? * 60),
             model: env("IMP_MODEL")
                 .unwrap_or_else(|| "claude-haiku-5-5".to_owned())

@@ -63,8 +63,8 @@ async fn run(backfill: bool) -> Result<(), String> {
     let config = Config::load(|name| std::env::var(name).ok())?;
     let (sql, options) = postgres::app(&config.database_url).await?;
     let db = Db::open(sql, options).await?;
-    let images = match &config.gemini_key {
-        Some(key) => Some(image::Images::new(key.clone(), config.image_model.clone())?),
+    let images = match config.images() {
+        Some((backend, key, model)) => Some(image::Images::new(backend, key, model)?),
         None => None,
     };
     let store = postgres::workspaces(&config.database_url).await?;
