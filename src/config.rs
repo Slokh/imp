@@ -1,5 +1,30 @@
 use nanocode::{ClaudeModel, Thinking};
 
+/// The model imp runs on: a Claude model through the Anthropic Messages API (or a
+/// compatible endpoint such as OpenRouter's), or any OpenRouter model by its
+/// vendor/name id (such as google/gemini-4-neon) through OpenRouter's chat API.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Model {
+    Claude(ClaudeModel),
+    OpenRouter(String),
+}
+
+impl Model {
+    pub fn id(&self) -> &str {
+        match self {
+            Self::Claude(model) => model.as_str(),
+            Self::OpenRouter(model) => model,
+        }
+    }
+
+    fn parse(id: &str) -> Result<Self, String> {
+        match id.trim() {
+            id if id.contains('/') => Ok(Self::OpenRouter(id.to_owned())),
+            id => id.parse().map(Self::Claude).map_err(|error| error.to_string()),
+        }
+    }
+}
+
 pub struct Config {
     pub api_key: String,
     pub compact_at: u64,
@@ -13,7 +38,7 @@ pub struct Config {
     pub image_model: Option<String>,
     pub openrouter_key: Option<String>,
     pub idle: std::time::Duration,
-    pub model: ClaudeModel,
+    pub model: Model,
     pub search_model: String,
     pub thinking: Thinking,
 }
@@ -37,7 +62,7 @@ impl Config {
             Some(value) => value.parse::<u64>().map_err(|_| format!("{name} must be a non-negative integer")),
         };
 
-        Ok(Self {
+        let config = Self {
             api_key: required("ANTHROPIC_API_KEY")?,
             compact_at: number("IMP_COMPACT_AT_TOKENS", 50_000)?,
             context_messages: number("IMP_CONTEXT_MESSAGES", 40)? as usize,
@@ -50,15 +75,16 @@ impl Config {
             image_model: env("IMP_IMAGE_MODEL").filter(|model| !model.is_empty()),
             openrouter_key: env("OPENROUTER_API_KEY").filter(|key| !key.is_empty()),
             idle: std::time::Duration::from_secs(number("IMP_IDLE_MINUTES", 10)? * 60),
-            model: env("IMP_MODEL")
-                .unwrap_or_else(|| "claude-haiku-5-5".to_owned())
-                .parse()
-                .map_err(|error| format!("IMP_MODEL: {error}"))?,
+            model: Model::parse(&env("IMP_MODEL").unwrap_or_else(|| "claude-haiku-5-5".to_owned())).map_err(|error| format!("IMP_MODEL: {error}"))?,
             search_model: env("IMP_SEARCH_MODEL").unwrap_or_else(|| "claude-sonnet-4-6".to_owned()),
             thinking: env("IMP_THINKING")
                 .unwrap_or_else(|| "low".to_owned())
                 .parse()
                 .map_err(|error| format!("IMP_THINKING: {error}"))?,
-        })
+        };
+        if matches!(config.model, Model::OpenRouter(_)) && config.openrouter_key.is_none() {
+            return Err(format!("IMP_MODEL {} needs OPENROUTER_API_KEY", config.model.id()));
+        }
+        Ok(config)
     }
 }
