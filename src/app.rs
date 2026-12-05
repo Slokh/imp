@@ -21,6 +21,10 @@ pub struct App {
     pub store: Arc<dyn Store>,
     pub web: Arc<crate::web::Web>,
     pub images: Option<crate::image::Images>,
+    /// The bot's own emojis (usable in any server), loaded on READY.
+    pub bot_emojis: Mutex<Vec<String>>,
+    /// Payloads for the gateway connection, such as presence updates.
+    pub gateway: nanocode_sync::unbounded::Sender<serde_json::Value>,
     turns: Mutex<HashMap<String, Arc<Turn>>>,
     workspaces: Mutex<HashMap<String, (PathBuf, Workspace)>>,
 }
@@ -35,8 +39,18 @@ pub struct Turn {
 }
 
 impl App {
-    pub fn new(config: Config, db: Db, rest: Rest, store: Arc<dyn Store>, web: Arc<crate::web::Web>, images: Option<crate::image::Images>) -> Self {
+    pub fn new(
+        config: Config,
+        db: Db,
+        rest: Rest,
+        store: Arc<dyn Store>,
+        web: Arc<crate::web::Web>,
+        images: Option<crate::image::Images>,
+        gateway: nanocode_sync::unbounded::Sender<serde_json::Value>,
+    ) -> Self {
         Self {
+            bot_emojis: Mutex::new(Vec::new()),
+            gateway,
             images,
             web,
             cache: Mutex::new(Cache::default()),

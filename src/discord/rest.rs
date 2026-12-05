@@ -146,8 +146,45 @@ impl Rest {
     }
 
     pub async fn react(&self, channel: Id, message: Id, emoji: &str) -> Result<()> {
-        let path = format!("/channels/{channel}/messages/{message}/reactions/{}/@me", encode(emoji.trim_matches(['<', '>', ':'])));
+        let path = format!("/channels/{channel}/messages/{message}/reactions/{}/@me", encode(&reaction(emoji)));
         self.call(Method::PUT, &path, Body::Empty).await.map(drop)
+    }
+
+    /// Changes the bot's own account: avatar and banner (data: image URIs).
+    pub async fn set_user(&self, fields: &Value) -> Result<()> {
+        self.call(Method::PATCH, "/users/@me", Body::Json(fields)).await.map(drop)
+    }
+
+    /// Changes the bot's member profile in one server, such as its nickname.
+    pub async fn set_member(&self, guild: Id, fields: &Value) -> Result<()> {
+        self.call(Method::PATCH, &format!("/guilds/{guild}/members/@me"), Body::Json(fields)).await.map(drop)
+    }
+
+    /// Changes the bot's application, such as the About Me text on its profile.
+    pub async fn set_application(&self, fields: &Value) -> Result<()> {
+        self.call(Method::PATCH, "/applications/@me", Body::Json(fields)).await.map(drop)
+    }
+
+    pub async fn edit(&self, channel: Id, message: Id, content: &str) -> Result<()> {
+        let payload = json!({ "allowed_mentions": { "parse": [] }, "content": content });
+        self.call(Method::PATCH, &format!("/channels/{channel}/messages/{message}"), Body::Json(&payload)).await.map(drop)
+    }
+
+    pub async fn delete(&self, channel: Id, message: Id) -> Result<()> {
+        self.call(Method::DELETE, &format!("/channels/{channel}/messages/{message}"), Body::Empty).await.map(drop)
+    }
+
+    /// The bot's own emojis, usable in any server, as <:name:id> or <a:name:id>.
+    pub async fn application_emojis(&self, application: Id) -> Result<Vec<String>> {
+        let value: Value = self.get(&format!("/applications/{application}/emojis")).await?;
+        Ok(value["items"].as_array().into_iter().flatten().filter_map(emoji_mention).collect())
+    }
+
+    pub async fn create_application_emoji(&self, application: Id, name: &str, data_uri: &str) -> Result<String> {
+        let created = self
+            .call(Method::POST, &format!("/applications/{application}/emojis"), Body::Json(&json!({ "image": data_uri, "name": name })))
+            .await?;
+        emoji_mention(&created).ok_or_else(|| Error("Discord returned no emoji".to_owned()))
     }
 
     pub async fn typing(&self, channel: Id) -> Result<()> {
@@ -222,6 +259,20 @@ fn multipart(payload: &Value, files: &[File]) -> (String, Vec<u8>) {
     (boundary, body)
 }
 
+/// A reaction as Discord's path wants it: a unicode emoji as is, a custom one as
+/// name:id, whether it was written <:name:id>, <a:name:id>, :name:id: or name:id.
+fn reaction(emoji: &str) -> String {
+    let trimmed = emoji.trim().trim_matches(['<', '>']);
+    let trimmed = trimmed.strip_prefix("a:").filter(|rest| rest.contains(':')).unwrap_or(trimmed);
+    trimmed.trim_matches(':').to_owned()
+}
+
+fn emoji_mention(emoji: &Value) -> Option<String> {
+    let (name, id) = (emoji["name"].as_str()?, emoji["id"].as_str()?);
+    let animated = if emoji["animated"].as_bool() == Some(true) { "a" } else { "" };
+    Some(format!("<{animated}:{name}:{id}>"))
+}
+
 fn encode(text: &str) -> String {
     text.bytes()
         .map(|byte| match byte {
@@ -234,6 +285,15 @@ fn encode(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reactions_take_any_emoji_spelling() {
+        assert_eq!(reaction("<:party:123>"), "party:123");
+        assert_eq!(reaction("<a:dance:456>"), "dance:456");
+        assert_eq!(reaction(":party:123:"), "party:123");
+        assert_eq!(reaction("party:123"), "party:123");
+        assert_eq!(reaction("👍"), "👍");
+    }
 
     #[test]
     fn emoji_paths_are_percent_encoded() {

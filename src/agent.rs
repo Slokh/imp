@@ -404,6 +404,20 @@ impl Agents {
     /// A session's first prompt carries the channel's recent messages (yours from other
     /// conversations included) and the reply chain above the message. Later prompts
     /// carry only the chain messages the session has not seen.
+    /// The custom emojis imp can use: its own, then the server's, most used in the
+    /// last 90 days first, so the ones the server actually uses come first.
+    async fn emojis(&self, channel: u64) -> String {
+        let mut server = self.app.cache().guild_of(channel).map(|guild| guild.emojis.clone()).unwrap_or_default();
+        if let Ok(counts) = self.app.db().emoji_counts(now() - 90 * 24 * 3_600_000).await {
+            let used = |emoji: &String| emoji.trim_end_matches('>').rsplit(':').next().and_then(|id| counts.get(id)).copied().unwrap_or(0);
+            server.sort_by_key(|emoji| std::cmp::Reverse(used(emoji)));
+        }
+        let mut all = self.app.bot_emojis.lock().expect("bot emojis lock").clone();
+        all.extend(server);
+        all.truncate(EMOJIS);
+        all.join(" ")
+    }
+
     async fn prompt(
         &self,
         message: &DiscordMessage,
@@ -438,9 +452,9 @@ impl Agents {
             )
         };
         let mut lines = vec![format!("<now>{}</now>", text::timestamp(now())), place];
-        let emojis = self.app.cache().guild_of(channel).map(|guild| guild.emojis.iter().take(EMOJIS).cloned().collect::<Vec<_>>().join(" ")).unwrap_or_default();
+        let emojis = self.emojis(channel).await;
         if !emojis.is_empty() && db.emojis_seen(key).await.ok().as_deref() != Some(emojis.as_str()) {
-            lines.push(format!("<server_emojis>Custom emojis on this server, to use in replies (as written) and reactions (as name:id): {emojis}</server_emojis>"));
+            lines.push(format!("<server_emojis>Custom emojis you can use, yours first, then the server's most used first. Write one as shown in a reply, or give it to discord_react: {emojis}</server_emojis>"));
             let _ = db.save_emojis_seen(key, &emojis).await;
         }
         lines.extend(chat.iter().map(|entry| text::render(entry, "chat")));

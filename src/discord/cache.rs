@@ -26,6 +26,7 @@ const READABLE: Permissions = Permissions::VIEW_CHANNEL.union(Permissions::READ_
 #[derive(Default)]
 pub struct Cache {
     pub me: Option<Id>,
+    pub application: Option<Id>,
     pub my_name: String,
     guilds: HashMap<Id, Guild>,
     channel_guild: HashMap<Id, Id>,
@@ -56,6 +57,7 @@ impl Cache {
         match event {
             DispatchEvent::Ready(ready) => {
                 self.me = Some(ready.user.id.get());
+                self.application = Some(ready.application.id.get());
                 self.my_name = ready.user.name.clone();
             }
             DispatchEvent::GuildCreate(created) => {
@@ -550,6 +552,7 @@ mod tests {
         };
         Cache {
             me: Some(5),
+            application: None,
             my_name: "imp".into(),
             guilds: HashMap::from([(GUILD, guild)]),
             channel_guild: HashMap::from([(GENERAL, GUILD), (MODS, GUILD)]),

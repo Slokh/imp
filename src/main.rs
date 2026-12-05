@@ -72,11 +72,12 @@ async fn run(backfill: bool) -> Result<(), String> {
     let rest = Rest::new(&config.discord_token, &config.discord_api).map_err(|error| error.to_string())?;
     let token = config.discord_token.clone();
     let gateway_url = config.discord_gateway.clone();
-    let app = Arc::new(App::new(config, db, rest, store, web, images));
+    let (commands, outbox) = unbounded::channel();
+    let app = Arc::new(App::new(config, db, rest, store, web, images, commands));
     let agents = agent::Agents::new(Arc::clone(&app), agent::runtime(&app).await?);
 
     let (events, mut inbox) = unbounded::channel();
-    let gateway = nanocode_executor::spawn(discord::gateway::run(token, gateway_url, events));
+    let gateway = nanocode_executor::spawn(discord::gateway::run(token, gateway_url, events, outbox));
     let mut expected: Option<usize> = None;
     // Guilds caught up since the last READY: a fresh gateway session (not a resume)
     // may have missed messages, so every READY catches each guild up again.
@@ -92,6 +93,20 @@ async fn run(backfill: bool) -> Result<(), String> {
                 expected = Some(ready.guilds.len());
                 caught_up.clear();
                 log(json!({ "event": "ready", "user": ready.user.name, "guilds": ready.guilds.len() }));
+                // A fresh session starts with Discord's default presence: set the saved one again.
+                if let Ok(Some(presence)) = app.db().setting("presence").await
+                    && let Ok(presence) = serde_json::from_str::<Value>(&presence)
+                {
+                    let _ = app.gateway.send(json!({ "op": 3, "d": presence }));
+                }
+                let emojis_app = Arc::clone(&app);
+                let application = ready.application.id.get();
+                nanocode_executor::spawn(async move {
+                    match emojis_app.rest.application_emojis(application).await {
+                        Ok(found) => *emojis_app.bot_emojis.lock().expect("bot emojis lock") = found,
+                        Err(error) => log(json!({ "event": "bot_emojis.unloaded", "error": error.to_string() })),
+                    }
+                });
             }
             DispatchEvent::MessageCreate(message) if message.guild_id.is_some() => {
                 let (stored, addressed) = {
