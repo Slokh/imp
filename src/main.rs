@@ -96,13 +96,7 @@ async fn run(backfill: bool) -> Result<(), String> {
             DispatchEvent::MessageCreate(message) if message.guild_id.is_some() => {
                 let (stored, addressed) = {
                     let cache = app.cache();
-                    let me = cache.me;
-                    let addressed = !message.author.bot
-                        && me.is_some_and(|me| {
-                            message.mentions.iter().any(|user| user.id.get() == me)
-                                || message.referenced_message.as_ref().is_some_and(|parent| parent.author.id.get() == me)
-                        });
-                    (cache.convert(message), addressed)
+                    (cache.convert(message), cache.addresses_me(message))
                 };
                 let _ = app.db().save_message(&stored).await;
                 if addressed && !backfill {
