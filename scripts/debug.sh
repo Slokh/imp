@@ -121,7 +121,7 @@ FROM chain c JOIN imp.messages m USING (id) ORDER BY c.depth;
 \echo '--- replies to it'
 SELECT id, author_name, bot, left(regexp_replace(content, '\s+', ' ', 'g'), 300) AS content FROM imp.messages WHERE reply_to = '$id' ORDER BY created_at;
 \echo '--- imp turn (no row: imp never took it)'
-SELECT request_id, channel_id, thread_id, status, to_timestamp(created_at / 1000)::timestamp(0) AS at_utc FROM imp.turns WHERE request_id = '$req';
+SELECT request_id, channel_id, thread_id, status, error, to_timestamp(created_at / 1000)::timestamp(0) AS at_utc FROM imp.turns WHERE request_id = '$req';
 $(session_sql "$req" 40 "$req")" | run
     echo "--- log lines"
     printf "k logs deploy/imp --since=168h | grep -E '%s|%s' | tail -50 || true\n" "$id" "$req" | run

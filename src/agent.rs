@@ -291,6 +291,7 @@ impl Agents {
                 Ok(done) => done,
                 Err(error) => {
                     crate::log(json!({ "event": "turn.failed", "session": session, "channel": channel, "request": request, "error": error }));
+                    let _ = self.app.db().fail_turn(&turn.request_id, &error).await;
                     if let Some(open) = live.take() {
                         let _ = open.agent.shutdown().await;
                     }
