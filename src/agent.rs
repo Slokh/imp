@@ -131,10 +131,19 @@ fn session_tools(app: &Arc<App>, session: &str) -> Result<Tools, ToolsBuildError
 /// One session per reply chain: a top-level message starts one, and every reply
 /// under it, however deep, continues it. The instructions are part of the id, and so
 /// is an OpenRouter model, so switching backends starts fresh sessions (a saved
-/// session only resumes on the backend that wrote it).
+/// session only resumes on the backend that wrote it). The Codex backend that runs
+/// OpenRouter models only takes UUIDv7 ids, so there the same name is hashed into one.
 pub fn session_id(channel: Id, thread: &str, model: &str) -> String {
-    let salt = if model.contains('/') { format!("{INSTRUCTIONS}\n{model}") } else { INSTRUCTIONS.to_owned() };
-    format!("imp-{channel}-{thread}-{:08x}", fingerprint(&salt))
+    if !model.contains('/') {
+        return format!("imp-{channel}-{thread}-{:08x}", fingerprint(INSTRUCTIONS));
+    }
+    let name = format!("imp-{channel}-{thread}-{:08x}", fingerprint(&format!("{INSTRUCTIONS}\n{model}")));
+    let hash = name.bytes().fold(0x6c62_272e_07bb_0142_62b8_2175_6295_c58d_u128, |hash, byte| {
+        (hash ^ u128::from(byte)).wrapping_mul(0x0000_0000_0100_0000_0000_0000_0000_013b)
+    });
+    let bits = (hash & !(0xf_u128 << 76) & !(0x3_u128 << 62)) | (0x7_u128 << 76) | (0x2_u128 << 62);
+    let hex = format!("{bits:032x}");
+    format!("{}-{}-{}-{}-{}", &hex[..8], &hex[8..12], &hex[12..16], &hex[16..20], &hex[20..])
 }
 
 pub fn channel_of(session: &str) -> Option<Id> {
@@ -193,6 +202,7 @@ impl Agents {
         };
         let thread = thread_root(&stored.id, stored.reply_to.as_deref(), &ancestors);
         let session = session_id(channel, &thread, self.app.config.model.id());
+        self.app.place(&session, channel, &thread);
         let (prompt, images) = self.prompt(&message, &stored, &session, &ancestors).await;
 
         let turn = PendingTurn { channel_id: channel.to_string(), images, prompt, request_id: request.to_string(), thread_id: thread };
@@ -235,6 +245,7 @@ impl Agents {
 
     fn submit(self: &Arc<Self>, channel: Id, turn: PendingTurn) {
         let session = session_id(channel, &turn.thread_id, self.app.config.model.id());
+        self.app.place(&session, channel, &turn.thread_id);
         let mut sessions = self.sessions.lock().expect("sessions lock");
         let handle = sessions.entry(session.clone()).or_insert_with(|| self.start(&session, channel)).clone();
         if handle.jobs.send(turn).is_err() {
@@ -590,6 +601,19 @@ mod tests {
         assert_eq!(thread_of(&session), Some("99"));
         assert_ne!(session, session_id(1234, "100", "claude-opus-5-5"));
         assert_ne!(session, session_id(1234, "99", "google/gemini-4-neon"));
+    }
+
+    #[test]
+    fn openrouter_session_ids_are_stable_uuidv7s() {
+        let session = session_id(1234, "99", "google/gemini-4-neon");
+        let parts: Vec<&str> = session.split('-').collect();
+        assert_eq!(parts.iter().map(|part| part.len()).collect::<Vec<_>>(), [8, 4, 4, 4, 12]);
+        assert!(session.chars().all(|c| c == '-' || c.is_ascii_hexdigit()));
+        assert!(parts[2].starts_with('7'));
+        assert!(matches!(parts[3].chars().next(), Some('8' | '9' | 'a' | 'b')));
+        assert_eq!(session, session_id(1234, "99", "google/gemini-4-neon"));
+        assert_ne!(session, session_id(1234, "100", "google/gemini-4-neon"));
+        assert_ne!(session, session_id(1234, "99", "openai/gpt-6"));
     }
 
     #[test]

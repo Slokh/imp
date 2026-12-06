@@ -27,6 +27,8 @@ pub struct App {
     pub gateway: nanocode_sync::unbounded::Sender<serde_json::Value>,
     turns: Mutex<HashMap<String, Arc<Turn>>>,
     workspaces: Mutex<HashMap<String, (PathBuf, Workspace)>>,
+    /// The channel and reply chain of each session, for ids that don't spell them out.
+    places: Mutex<HashMap<String, (Id, String)>>,
 }
 
 pub struct Turn {
@@ -60,6 +62,7 @@ impl App {
             store,
             turns: Mutex::new(HashMap::new()),
             workspaces: Mutex::new(HashMap::new()),
+            places: Mutex::new(HashMap::new()),
         }
     }
 
@@ -80,12 +83,18 @@ impl App {
         if let Some(found) = workspaces.get(session) {
             return Ok(found.clone());
         }
-        let channel = crate::agent::channel_of(session).unwrap_or_default();
-        let thread = crate::agent::thread_of(session).unwrap_or_default();
-        let root = crate::workspace::root(channel, thread);
+        let place = self.places.lock().expect("places lock").get(session).cloned();
+        let (channel, thread) = place.unwrap_or_else(|| {
+            (crate::agent::channel_of(session).unwrap_or_default(), crate::agent::thread_of(session).unwrap_or_default().to_owned())
+        });
+        let root = crate::workspace::root(channel, &thread);
         let workspace = crate::workspace::start(Arc::clone(&self.store), &root)?;
         workspaces.insert(session.to_owned(), (root.clone(), workspace.clone()));
         Ok((root, workspace))
+    }
+
+    pub fn place(&self, session: &str, channel: Id, thread: &str) {
+        self.places.lock().expect("places lock").entry(session.to_owned()).or_insert_with(|| (channel, thread.to_owned()));
     }
 
     pub fn forget_workspace(&self, session: &str) {
