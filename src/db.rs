@@ -76,7 +76,7 @@ pub struct PendingTurn {
 
 pub type Result<T> = std::result::Result<T, String>;
 
-const SCHEMA: [&str; 17] = [
+const SCHEMA: [&str; 18] = [
     "CREATE TABLE IF NOT EXISTS messages (
        id TEXT PRIMARY KEY,
        guild_id TEXT,
@@ -120,6 +120,7 @@ const SCHEMA: [&str; 17] = [
     "GRANT SELECT ON discord.messages, discord.channels TO imp_reader",
     "ALTER TABLE turns ADD COLUMN IF NOT EXISTS thread_id TEXT",
     "CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)",
+    "ALTER TABLE turns ADD COLUMN IF NOT EXISTS error TEXT",
 ];
 
 pub const READ_ROWS: usize = 200;
@@ -403,6 +404,14 @@ impl Db {
         )
         .await
         .map(drop)
+    }
+
+    /// Keeps why a turn failed beside it, so it outlives the pod's logs.
+    pub async fn fail_turn(&self, request_id: &str, error: &str) -> Result<()> {
+        let error: String = error.chars().take(ROW_CHARS).collect();
+        self.query(SqlAccess::Write, "imp.fail_turn", "UPDATE turns SET error = $2 WHERE request_id = $1", &[request_id, &error])
+            .await
+            .map(drop)
     }
 
     pub async fn turn_status(&self, request_id: &str) -> Result<Option<TurnStatus>> {

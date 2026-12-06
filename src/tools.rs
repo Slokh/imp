@@ -132,7 +132,7 @@ fn definitions() -> Vec<(&'static str, &'static str, Value)> {
         ),
         (
             "generate_image",
-            "Generate an image from a text prompt, or edit or combine images you give it, and attach the result to your reply. \
+            "Generate an image from a text prompt, or edit or combine images you give it, and attach the result to your reply (no attach_file needed). \
              Write a full, specific prompt: subject, style, composition and any text in the image.",
             json!({
                 "type": "object",
@@ -223,7 +223,7 @@ fn definitions() -> Vec<(&'static str, &'static str, Value)> {
         ),
         (
             "attach_file",
-            "Attach a workspace file (an image, chart, CSV or document you made) to your reply.",
+            "Attach a workspace file (an image, chart, CSV or document you made) to your reply. Images from generate_image are attached already.",
             json!({
                 "type": "object",
                 "properties": {
@@ -640,7 +640,12 @@ async fn attach(turn: &Turn, input: &Value) -> Result<Value, String> {
     let bytes = turn.workspace.read(full.as_bytes()).await?.ok_or(format!("No file at {path}"))?;
     let name = string(input, "name").map(str::to_owned).unwrap_or_else(|| path.rsplit('/').next().unwrap_or("file").to_owned());
     let size = bytes.len();
-    turn.files.lock().expect("files lock").push(File { bytes, name: name.clone() });
+    let mut files = turn.files.lock().expect("files lock");
+    // generate_image attaches its result already; the same bytes go out once.
+    if let Some(same) = files.iter().find(|file| file.bytes == bytes) {
+        return Ok(json!({ "attached": same.name, "bytes": size, "note": "Already attached to this reply" }));
+    }
+    files.push(File { bytes, name: name.clone() });
     Ok(json!({ "attached": name, "bytes": size }))
 }
 
