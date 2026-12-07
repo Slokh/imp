@@ -42,6 +42,4 @@ memchr = { git = "https://github.com/nanocodexyz/nanocode.git", rev = "9b82cb2ed
 unicode-normalization = { git = "https://github.com/nanocodexyz/nanocode.git", rev = "9b82cb2edca894c3d785162a6328c88cc120edf8" }
 
 [profile.release]
-codegen-units = 1
-lto = "thin"
 strip = true
