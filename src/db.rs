@@ -112,11 +112,11 @@ const SCHEMA: [&str; 20] = [
        SELECT id AS message_id, channel_id, author_id, author_name, bot, content, attachments, reply_to,
               to_timestamp(created_at / 1000.0) AS sent_at, search
        FROM messages
-       WHERE channel_id = ANY(string_to_array(current_setting('imp.channels', true), ','))",
+       WHERE channel_id IN (SELECT unnest(string_to_array(current_setting('imp.channels', true), ',')))",
     "CREATE OR REPLACE VIEW discord.channels WITH (security_barrier) AS
        SELECT id AS channel_id, name, kind, parent_id
        FROM channels
-       WHERE id = ANY(string_to_array(current_setting('imp.channels', true), ','))",
+       WHERE id IN (SELECT unnest(string_to_array(current_setting('imp.channels', true), ',')))",
     "GRANT SELECT ON discord.messages, discord.channels TO imp_reader",
     "ALTER TABLE turns ADD COLUMN IF NOT EXISTS thread_id TEXT",
     "CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)",
