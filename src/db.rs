@@ -76,7 +76,7 @@ pub struct PendingTurn {
 
 pub type Result<T> = std::result::Result<T, String>;
 
-const SCHEMA: [&str; 23] = [
+const SCHEMA: [&str; 26] = [
     "CREATE TABLE IF NOT EXISTS messages (
        id TEXT PRIMARY KEY,
        guild_id TEXT,
@@ -128,6 +128,20 @@ const SCHEMA: [&str; 23] = [
     "CREATE TABLE IF NOT EXISTS events (id BIGSERIAL PRIMARY KEY, at BIGINT NOT NULL, event TEXT NOT NULL, line JSONB NOT NULL)",
     "CREATE INDEX IF NOT EXISTS events_at ON events (at)",
     "DELETE FROM events WHERE at < (extract(epoch FROM now() - interval '30 days') * 1000)::bigint",
+    // Regex search for discord_sql. The discord views are security barriers, so a regex on their rows can't use an index;
+    // matching() applies the regex and the channel filter to the table itself, where the trigram index serves it.
+    "CREATE EXTENSION IF NOT EXISTS pg_trgm WITH SCHEMA public",
+    "CREATE INDEX IF NOT EXISTS messages_trgm ON messages USING GIN (content public.gin_trgm_ops)",
+    "CREATE OR REPLACE FUNCTION discord.matching(pattern TEXT) RETURNS SETOF discord.messages
+       LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path FROM CURRENT AS $$
+       BEGIN
+         RETURN QUERY EXECUTE
+           'SELECT id, channel_id, author_id, author_name, bot, content, attachments, reply_to, to_timestamp(created_at / 1000.0), search
+            FROM messages
+            WHERE content ~* $1
+              AND channel_id IN (SELECT unnest(string_to_array(current_setting(''imp.channels'', true), '','')))'
+           USING pattern;
+       END $$",
 ];
 
 pub const READ_ROWS: usize = 200;
@@ -626,6 +640,9 @@ mod tests {
             assert!(db.read_only(&allowed, "SELECT 1; RESET ROLE").await.is_err());
             let long = db.read_only(&allowed, "SELECT repeat('x', 100000) AS text").await.unwrap();
             assert_eq!(long.rows[0].as_str().map(str::len), Some(ROW_CHARS));
+            db.save_message(&message("12", "1002", "visible elsewhere", 12)).await.unwrap();
+            let matched = db.read_only(&allowed, "SELECT message_id FROM matching('VISIB')").await.unwrap();
+            assert_eq!(matched.rows, [serde_json::json!({ "message_id": "10" })]);
             let empty = db.read_only(&allowed, "SELECT * FROM messages WHERE false").await.unwrap();
             assert!(empty.rows.is_empty());
 
