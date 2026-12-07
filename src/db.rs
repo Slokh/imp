@@ -76,7 +76,7 @@ pub struct PendingTurn {
 
 pub type Result<T> = std::result::Result<T, String>;
 
-const SCHEMA: [&str; 20] = [
+const SCHEMA: [&str; 23] = [
     "CREATE TABLE IF NOT EXISTS messages (
        id TEXT PRIMARY KEY,
        guild_id TEXT,
@@ -124,6 +124,10 @@ const SCHEMA: [&str; 20] = [
     // discord.messages exposes sent_at as this expression, so discord_sql's time filters need indexes on it.
     "CREATE INDEX IF NOT EXISTS messages_author_sent ON messages (author_id, (to_timestamp(created_at / 1000.0)))",
     "CREATE INDEX IF NOT EXISTS messages_sent ON messages ((to_timestamp(created_at / 1000.0)))",
+    // imp's log lines that outlive the pod (all but the routine ones); each start drops those over 30 days old.
+    "CREATE TABLE IF NOT EXISTS events (id BIGSERIAL PRIMARY KEY, at BIGINT NOT NULL, event TEXT NOT NULL, line JSONB NOT NULL)",
+    "CREATE INDEX IF NOT EXISTS events_at ON events (at)",
+    "DELETE FROM events WHERE at < (extract(epoch FROM now() - interval '30 days') * 1000)::bigint",
 ];
 
 pub const READ_ROWS: usize = 200;
@@ -417,6 +421,23 @@ impl Db {
             .map(drop)
     }
 
+    /// Keeps one log line; a line over ROW_CHARS is kept as its start, in a JSON string.
+    pub async fn save_event(&self, at: i64, event: &str, line: &str) -> Result<()> {
+        let line = if line.chars().count() > ROW_CHARS {
+            Value::String(line.chars().take(ROW_CHARS).collect()).to_string()
+        } else {
+            line.to_owned()
+        };
+        self.query(
+            SqlAccess::Write,
+            "imp.save_event",
+            "INSERT INTO events (at, event, line) VALUES ($1::bigint, $2, $3::jsonb)",
+            &[&at.to_string(), event, &line],
+        )
+        .await
+        .map(drop)
+    }
+
     pub async fn turn_status(&self, request_id: &str) -> Result<Option<TurnStatus>> {
         let rows = self.query(SqlAccess::Read, "imp.turn_status", "SELECT status FROM turns WHERE request_id = $1", &[request_id]).await?;
         Ok(rows.first().and_then(|row| row.first().cloned().flatten()).as_deref().and_then(TurnStatus::parse))
@@ -607,6 +628,16 @@ mod tests {
             assert_eq!(long.rows[0].as_str().map(str::len), Some(ROW_CHARS));
             let empty = db.read_only(&allowed, "SELECT * FROM messages WHERE false").await.unwrap();
             assert!(empty.rows.is_empty());
+
+            db.save_event(5, "turn.failed", r#"{"event":"turn.failed","error":"402"}"#).await.unwrap();
+            db.save_event(6, "turn.failed", &"x".repeat(ROW_CHARS + 10)).await.unwrap();
+            let events = db
+                .query(SqlAccess::Read, "imp.test_events", "SELECT line->>'error', length(line #>> '{}') FROM events ORDER BY at", &[])
+                .await
+                .unwrap();
+            assert_eq!(events[0][0].as_deref(), Some("402"));
+            assert_eq!(events[1][1].as_deref(), Some(ROW_CHARS.to_string().as_str()));
+            assert!(db.read_only(&allowed, "SELECT count(*) FROM imp.events").await.is_err());
         });
     }
 }

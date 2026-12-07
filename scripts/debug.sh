@@ -4,13 +4,13 @@
 #
 #   scripts/debug.sh status                 image, pod, restarts, recent events, failure count
 #   scripts/debug.sh logs [since] [regex]   imp's log lines (default 1h), optionally filtered
-#   scripts/debug.sh errors [since]         everything but routine lines (default 24h)
+#   scripts/debug.sh errors [since]         non-routine lines kept in imp.events, across deploys (default 24h)
 #   scripts/debug.sh turns [n]              the latest n turns (default 20): status, session, message
 #   scripts/debug.sh message <link|id>      one message: its reply chain, turn, session, prompt and reply
 #   scripts/debug.sh session <id> [n]       a session's turns and last n log events (default 40); <id> may be a message ID
 #   scripts/debug.sh sql '<query>'          any read-only SQL (schemas imp and nanocode)
 #
-# The pod keeps logs only since it started; turns, sessions and messages stay in Postgres.
+# The pod keeps logs only since it started; non-routine lines (imp.events), turns, sessions and messages stay in Postgres.
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 run() { "$here/prod.sh" -; }
@@ -102,10 +102,15 @@ case "${1:-}" in
 k get deploy imp -o jsonpath='{.spec.template.spec.containers[0].image}{"\n"}'
 k get pods -o wide
 k get events --sort-by=.lastTimestamp | tail -15
-k logs deploy/imp --since=168h | grep -E '"event":"(ready|fatal|turn.resumed)' | tail -5
-echo "--- failure lines in the last 24h"
-k logs deploy/imp --since=24h | grep -cE '"event":"(turn.failed|deliver.failed|fatal|resume.failed|turn.unsaved|steer.unread)' || true
 EOF
+    sql "\echo '--- starts and resumes (last 5)'
+SELECT to_timestamp(at / 1000)::timestamp(0) AS at_utc, line FROM imp.events
+WHERE event IN ('ready', 'turn.resumed') ORDER BY at DESC LIMIT 5;
+\echo '--- failure lines in the last 24h'
+SELECT event, count(*) FROM imp.events
+WHERE at > (extract(epoch FROM now() - interval '24 hours') * 1000)::bigint
+  AND event IN ('turn.failed', 'deliver.failed', 'resume.failed', 'turn.unsaved', 'steer.unread', 'event.unsaved')
+GROUP BY 1 ORDER BY 2 DESC;" | run
     ;;
   logs)
     since=${2:-1h}; since_ok "$since"
@@ -115,11 +120,13 @@ k logs deploy/imp --since=$since | grep -E "\$(echo $pattern | base64 -d)" | tai
 EOF
     ;;
   errors)
+    # imp keeps every non-routine line in imp.events, across deploys and restarts.
     since=${2:-24h}; since_ok "$since"
-    run <<EOF
-k logs deploy/imp --since=$since | grep -vE '"event":"(crawl|catchup|turn.completed|ready)' | tail -300
-k logs deploy/imp --previous 2>/dev/null | tail -50 | sed 's/^/previous container: /'
-EOF
+    sql "SELECT to_timestamp(at / 1000)::timestamp(0) AS at_utc, event, left(line::text, 600) AS line FROM (
+  SELECT * FROM imp.events WHERE at > (extract(epoch FROM now() - interval '$since') * 1000)::bigint ORDER BY at DESC LIMIT 300) recent
+ORDER BY at;" | run
+    # A crash's last lines never reach the database.
+    echo "k logs deploy/imp --previous 2>/dev/null | tail -50 | sed 's/^/previous container: /'" | run
     ;;
   turns)
     n=${2:-20}; [[ "$n" =~ ^[0-9]+$ ]] || exit 64
