@@ -35,6 +35,11 @@ SELECT coalesce((
   (SELECT s.id FROM imp.turns t JOIN nanocode.states s
      ON s.id ~ ('^imp-' || t.channel_id || '-' || coalesce(t.thread_id || '-', '') || '[0-9a-f]{8}\$')
    WHERE t.request_id = '$1' ORDER BY s.ord DESC LIMIT 1)
+  UNION ALL
+  -- OpenRouter sessions have hashed UUID ids: find the one whose prompt holds the message.
+  (SELECT r.holder FROM nanocode.records r
+   WHERE '$1' ~ '^[0-9]+\$' AND r.value LIKE '={"type":"message"%' AND strpos(r.value, 'message_id=\\"$1\\"') > 0
+   ORDER BY r.id LIMIT 1)
   LIMIT 1), '') AS scope \gset
 \echo '--- session' :scope
 SELECT payload::jsonb #>> '{nanocode_session,model}' AS model,
@@ -45,8 +50,28 @@ FROM nanocode.states WHERE id = :'scope';
 WITH entries AS (
   SELECT r.id, substr(r.value, 2)::jsonb AS body
   FROM nanocode.records r
-  WHERE r.holder = :'scope' AND (r.value LIKE '={"role"%' OR r.value LIKE '={"calls"%')
+  WHERE r.holder = :'scope' AND (r.value LIKE '={"role"%' OR r.value LIKE '={"calls"%' OR r.value LIKE '={"type"%')
+), codex AS (
+  -- The Codex backend (OpenRouter models) stores Responses items: messages, reasoning, tool calls and outputs.
+  SELECT id, CASE body->>'type' WHEN 'message' THEN body->>'role'
+                                WHEN 'reasoning' THEN 'assistant' WHEN 'custom_tool_call' THEN 'assistant'
+                                WHEN 'function_call' THEN 'assistant' ELSE 'tool' END AS role,
+    CASE body->>'type'
+      WHEN 'message' THEN (SELECT string_agg(c->>'text', E'\n') FROM jsonb_array_elements(body->'content') c)
+      WHEN 'reasoning' THEN '[thinking] ' || coalesce((
+        SELECT string_agg(c->>'text', E'\n') FROM jsonb_array_elements(coalesce(body->'content', '[]')) c), '')
+        || CASE WHEN body ? 'encrypted_content' THEN ' (encrypted part not shown)' ELSE '' END
+      WHEN 'custom_tool_call' THEN '[' || (body->>'name') || '] ' || (body->>'input')
+      WHEN 'function_call' THEN '[' || (body->>'name') || '] ' || (body->>'arguments')
+      ELSE '[result] ' || CASE jsonb_typeof(body->'output') WHEN 'array' THEN (
+        SELECT string_agg(coalesce(x->>'text', x::text), ' ') FROM jsonb_array_elements(body->'output') x)
+        ELSE body->>'output' END
+    END AS content
+  FROM entries WHERE body ? 'type'
 ), shown AS (
+  SELECT id, role, content FROM codex
+  WHERE role <> 'developer' AND content NOT LIKE '<environment_context>%'
+  UNION ALL
   SELECT id, coalesce(body->>'role', 'calls') AS role,
     CASE WHEN body ? 'calls' THEN (
       SELECT string_agg(format('%s %s %s', c->>'name', c->>'status', c->'input'), E'\n') FROM jsonb_array_elements(body->'calls') c)
@@ -61,7 +86,7 @@ WITH entries AS (
       FROM jsonb_array_elements(CASE jsonb_typeof(body->'content') WHEN 'array' THEN body->'content'
                                 ELSE jsonb_build_array(jsonb_build_object('type', 'text', 'text', body->>'content')) END) c)
     END AS content
-  FROM entries
+  FROM entries WHERE NOT body ? 'type'
 )
 SELECT id AS record, role, left(content, 3000) AS content FROM (
   SELECT * FROM shown
