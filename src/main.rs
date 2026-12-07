@@ -12,20 +12,45 @@ mod tools;
 mod web;
 mod workspace;
 
-use std::{collections::HashSet, sync::Arc};
+use std::{
+    collections::HashSet,
+    sync::{Arc, OnceLock},
+};
 
-use nanocode_sync::{StreamExt, unbounded};
+use nanocode_sync::{StreamExt, mpsc, unbounded};
 use serde_json::{Value, json};
 use twilight_model::gateway::event::DispatchEvent;
 
 use crate::{app::App, config::Config, db::Db, discord::Rest};
 
+/// Log lines worth keeping past the pod go here, to be saved in `imp.events`.
+static EVENTS: OnceLock<mpsc::Sender<(i64, String, String)>> = OnceLock::new();
+/// Lines too frequent and too ordinary to keep.
+const ROUTINE: [&str; 6] = ["crawl.channel", "catchup.done", "turn.completed", "web.call", "image.call", "backfill.guild"];
+
 pub fn log(value: Value) {
-    let mut line = json!({ "at": text::timestamp(agent::now()) });
+    let now = agent::now();
+    let mut line = json!({ "at": text::timestamp(now) });
     if let (Some(line), Value::Object(fields)) = (line.as_object_mut(), value) {
         line.extend(fields);
     }
     println!("{line}");
+    let event = line["event"].as_str().unwrap_or_default();
+    if let Some(events) = EVENTS.get()
+        && !ROUTINE.contains(&event)
+    {
+        // Dropped when the saver falls 1024 lines behind, so a stuck database can't fill memory.
+        let _ = events.try_send((now, event.to_owned(), line.to_string()));
+    }
+}
+
+/// Saves kept log lines one at a time. A line that fails to save goes only to stdout, so it can't loop.
+async fn keep_events(app: Arc<App>, mut kept: mpsc::Receiver<(i64, String, String)>) {
+    while let Some((at, event, line)) = kept.recv().await {
+        if let Err(error) = app.db().save_event(at, &event, &line).await {
+            println!("{}", json!({ "at": text::timestamp(agent::now()), "event": "event.unsaved", "error": error }));
+        }
+    }
 }
 
 fn main() -> std::process::ExitCode {
@@ -74,6 +99,10 @@ async fn run(backfill: bool) -> Result<(), String> {
     let gateway_url = config.discord_gateway.clone();
     let (commands, outbox) = unbounded::channel();
     let app = Arc::new(App::new(config, db, rest, store, web, images, commands));
+    let (keep, kept) = mpsc::channel(1024);
+    if EVENTS.set(keep).is_ok() {
+        nanocode_executor::spawn(keep_events(Arc::clone(&app), kept));
+    }
     let agents = agent::Agents::new(Arc::clone(&app), agent::runtime(&app).await?);
 
     let (events, mut inbox) = unbounded::channel();

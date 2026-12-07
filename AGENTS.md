@@ -16,7 +16,7 @@ A Discord agent: one Rust binary on nanocode with one Postgres database, as in P
 | `src/sql_guard.rs` | The read-only SQL lexer for `discord_sql`, ported from Pyramid's `log_query` guard |
 | `src/image.rs` | `generate_image` on Gemini |
 | `src/discord/` | Gateway, REST, and the guild cache with permission checks |
-| `src/db.rs` | Schema `imp`: archived messages with Postgres full-text search, channel read marks, turns |
+| `src/db.rs` | Schema `imp`: archived messages with Postgres full-text search, channel read marks, turns, kept log lines (`events`) |
 | `src/archive.rs` | History crawl (catch-up on start, full with `--backfill`) |
 | `src/text.rs` | Prompt markup, reply splitting, time parsing |
 | `src/instructions.md` | The system prompt. Changing it starts new sessions |
