@@ -76,7 +76,7 @@ impl Config {
             openrouter_key: env("OPENROUTER_API_KEY").filter(|key| !key.is_empty()),
             idle: std::time::Duration::from_secs(number("IMP_IDLE_MINUTES", 10)? * 60),
             model: Model::parse(&env("IMP_MODEL").unwrap_or_else(|| "claude-haiku-5-5".to_owned())).map_err(|error| format!("IMP_MODEL: {error}"))?,
-            search_model: env("IMP_SEARCH_MODEL").unwrap_or_else(|| "claude-sonnet-4-6".to_owned()),
+            search_model: env("IMP_SEARCH_MODEL").unwrap_or_else(|| "claude-sonnet-5-5".to_owned()),
             thinking: env("IMP_THINKING")
                 .unwrap_or_else(|| "low".to_owned())
                 .parse()
