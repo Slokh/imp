@@ -76,7 +76,7 @@ pub struct PendingTurn {
 
 pub type Result<T> = std::result::Result<T, String>;
 
-const SCHEMA: [&str; 18] = [
+const SCHEMA: [&str; 20] = [
     "CREATE TABLE IF NOT EXISTS messages (
        id TEXT PRIMARY KEY,
        guild_id TEXT,
@@ -121,6 +121,9 @@ const SCHEMA: [&str; 18] = [
     "ALTER TABLE turns ADD COLUMN IF NOT EXISTS thread_id TEXT",
     "CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)",
     "ALTER TABLE turns ADD COLUMN IF NOT EXISTS error TEXT",
+    // discord.messages exposes sent_at as this expression, so discord_sql's time filters need indexes on it.
+    "CREATE INDEX IF NOT EXISTS messages_author_sent ON messages (author_id, (to_timestamp(created_at / 1000.0)))",
+    "CREATE INDEX IF NOT EXISTS messages_sent ON messages ((to_timestamp(created_at / 1000.0)))",
 ];
 
 pub const READ_ROWS: usize = 200;
