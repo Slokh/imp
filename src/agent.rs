@@ -59,7 +59,6 @@ struct Live {
     events: AgentEvents,
 }
 
-const KEEP_TOOL_RESULTS: usize = 12;
 const IN_FLIGHT: usize = 128;
 const CELL_GUARD: CellGuard = CellGuard {
     calls_per_tool: 2_000,
@@ -67,7 +66,6 @@ const CELL_GUARD: CellGuard = CellGuard {
     failing_streak: 10,
     failing_stall: Duration::from_secs(600),
 };
-const CLEAR_TOOL_RESULTS_AT_TOKENS: u64 = 100_000;
 pub async fn runtime(app: &Arc<App>) -> Result<(Nanocode, SessionStore), String> {
     let store = crate::postgres::sessions(&app.config.database_url).await?;
     let factory_app = Arc::clone(app);
@@ -76,7 +74,6 @@ pub async fn runtime(app: &Arc<App>) -> Result<(Nanocode, SessionStore), String>
         Ok(builder
             .cache_five_minutes()
             .refusal_fallback_scope(RefusalFallbackScope::Off)
-            .tool_result_clearing(KEEP_TOOL_RESULTS, CLEAR_TOOL_RESULTS_AT_TOKENS)
             .steer_preempts_model(true))
     });
     let builder = Nanocode::builder()
