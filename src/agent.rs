@@ -60,6 +60,9 @@ struct Live {
 }
 
 const IN_FLIGHT: usize = 128;
+/// How long a cell runs before it yields. A web search takes up to a minute, so a
+/// shorter yield makes the model spend whole calls on `wait` with nothing to read.
+const CELL_YIELD: Duration = Duration::from_secs(90);
 const CELL_GUARD: CellGuard = CellGuard {
     calls_per_tool: 2_000,
     refused_before_stop: 50,
@@ -115,6 +118,7 @@ fn session_tools(app: &Arc<App>, session: &str) -> Result<Tools, ToolsBuildError
     let mut builder = nanocode::claude::host_tools(root, Arc::new(workspace.clone()), Arc::new(workspace))?
         .into_builder()
         .nested_call_limit(IN_FLIGHT)
+        .cell_yield(CELL_YIELD)
         .cell_guard(CELL_GUARD);
     for tool in app.web.tools() {
         builder = builder.tool(tool);

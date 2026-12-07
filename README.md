@@ -27,7 +27,7 @@ Discord gateway event
   - `discord_attachment`: saves an earlier message's files into the workspace, fetching fresh links from Discord.
   - `discord_react` (by message ID or link), `discord_poll` and `attach_file`.
   - `generate_image`: Gemini image generation and editing, through Gemini's API when `GEMINI_API_KEY` is set or through OpenRouter when `OPENROUTER_API_KEY` is.
-  - Pyramid's `web_search` and `read_page`: each asks a separate search model (`IMP_SEARCH_MODEL`, default `claude-sonnet-4-6`) that uses Anthropic's web search or fetch and returns a short answer with sources, so pages never enter the conversation.
+  - Pyramid's `web_search` and `read_page`: each asks a separate search model (`IMP_SEARCH_MODEL`, default `claude-sonnet-5-5`) that uses Anthropic's web search or fetch and returns a short answer with sources, so pages never enter the conversation.
 
 ## Cost
 
@@ -35,7 +35,7 @@ Discord gateway event
 | --- | --- |
 | VM (1 vCPU, 1–2 GB, with Postgres) | about $4–6 a month |
 | Model (`claude-haiku-5-5`, low thinking) | about $0.0005–0.002 a turn in tests |
-| Web search (`claude-sonnet-4-6` plus Anthropic's search fee) | per search, only when the model searches |
+| Web search (`claude-sonnet-5-5` plus Anthropic's search fee) | per search, only when the model searches |
 
 Every turn logs its `cost` in dollars and the tools it called as JSON on stdout; each search logs its own token usage (`web.call`). Change the models with `IMP_MODEL`, `IMP_THINKING` and `IMP_SEARCH_MODEL`.
 
