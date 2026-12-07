@@ -26,7 +26,7 @@ A Discord agent: one Rust binary on nanocode with one Postgres database, as in P
 
 - nanocode owns the agent: model calls, Code Mode, web search, the workspace, compaction and durability. Add a tool only for something the model cannot do from the workspace or the web.
 - Everything runs on nanocode's executor. Do not add tokio or a second TLS stack.
-- Search, read, SQL and attachments return only channels every reader of the current channel can read (`Cache::searchable`). Keep that check in every tool that returns server content. `discord_sql` enforces it in Postgres too: the `imp_reader` role reads only the filtered `discord` views.
+- Search, read, SQL and attachments return only channels every reader of the current channel can read (`Cache::searchable`). Keep that check in every tool that returns server content. `discord_sql` enforces it in Postgres too: the `imp_reader` role reads only the filtered `discord` views. Those views are security barriers, so a regex on their rows can't use an index; `discord.matching(pattern)` is the one way in that does (security definer, same channel filter, trigram index).
 - The workspace stays virtual: no host file system, programs or network.
 - A reply never pings anyone but the person it answers (`allowed_mentions`).
 - Keep server names, member names and server content out of tracked files.

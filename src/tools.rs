@@ -110,6 +110,7 @@ fn definitions() -> Vec<(&'static str, &'static str, Value)> {
             "Run one read-only PostgreSQL SELECT over the server's archived messages, for counts, rankings, activity over time and anything search can't answer. \
              It sees only channels everyone in the current channel can read. Tables: messages(message_id, channel_id, author_id, author_name, bot, content, attachments jsonb, reply_to, sent_at timestamptz, search tsvector) \
              and channels(channel_id, name, kind, parent_id); join them on channel_id for names. Full-text: search @@ websearch_to_tsquery('english', '...'). \
+             For a substring or regex (case-insensitive), select from matching('pattern'), which returns messages rows; a regex on messages.content itself scans every row. \
              Returns at most 200 rows as JSON objects (a row longer than 8,000 characters comes back cut short, as text); aggregate or LIMIT rather than reading raw rows. A query runs for at most 5 seconds.",
             json!({
                 "type": "object",
