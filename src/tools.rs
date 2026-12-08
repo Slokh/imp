@@ -303,13 +303,27 @@ fn definitions() -> Vec<(&'static str, &'static str, Value)> {
         (
             "schedule",
             "Schedule a turn of your own for later in this channel: a reminder, a recurring post (a daily question, a weekly recap) or something to check at a set time. \
-             When it is due you get a turn with the prompt, and your reply is posted in this channel as a new message. List or cancel the schedules in channels this one can read.",
+             When it is due you get a turn with the prompt, and your reply is posted in this channel as a new message. List or cancel the schedules in channels this one can read. \
+             With watch, it instead checks a public URL every every_minutes without you and gives you a turn only once the condition holds (then it ends), \
+             or when it expires: for \"tell me when the price passes X\", \"when the game ends\" or \"when this page changes\".",
             json!({
                 "type": "object",
                 "properties": {
                     "action": { "type": "string", "enum": ["create", "list", "cancel"] },
-                    "at": { "type": "string", "description": "When it first runs, for create: an ISO time with its UTC offset, such as 2026-12-09T09:00:00-05:00." },
-                    "every_minutes": { "type": "integer", "minimum": MIN_EVERY_MINUTES, "maximum": 527_040, "description": "Repeat this often (1440 is daily, 10080 weekly); once when left out." },
+                    "at": { "type": "string", "description": "When it first runs, for create: an ISO time with its UTC offset, such as 2026-12-09T09:00:00-05:00. Now when left out for a watch." },
+                    "every_minutes": { "type": "integer", "minimum": crate::watch::MIN_EVERY_MINUTES, "maximum": 527_040, "description": "Repeat this often (1440 is daily, 10080 weekly), at least 60, or 5 for a watch; once when left out. Required for a watch." },
+                    "watch": {
+                        "type": "object",
+                        "description": "For create: check a public URL each run and wake only when this holds. Find a JSON API for the data first (fetch_url or web_fetch) and test the path on its reply.",
+                        "properties": {
+                            "url": { "type": "string", "description": "A public http(s) URL, ideally a JSON API." },
+                            "path": { "type": "string", "description": "Dotted path to the value in a JSON reply, such as bitcoin.usd or events.0.status.type.completed; the whole page when left out." },
+                            "op": { "type": "string", "enum": ["above", "below", "equals", "contains", "changes"] },
+                            "value": { "type": "string", "description": "What to compare with: a number for above and below, text for equals and contains (case-insensitive); none for changes." },
+                        },
+                        "required": ["url", "op"],
+                    },
+                    "expires_in_days": { "type": "integer", "minimum": 1, "maximum": crate::watch::MAX_DAYS, "description": "For a watch: give up after this many days (7 when left out); you get a turn when it does." },
                     "prompt": { "type": "string", "maxLength": 1000, "description": "What to do when it runs, written to yourself: who asked, what to post, and whom to ping." },
                     "id": { "type": "string", "description": "The schedule's id, for cancel." },
                 },
@@ -905,15 +919,30 @@ async fn schedule(app: &App, turn: &Turn, input: &Value) -> Result<Value, String
             // A scheduled turn can't schedule more, so one schedule can't multiply itself.
             let asker = requester(app, turn).await.ok_or("Only a message from someone can create a schedule")?;
             let now = crate::agent::now();
-            let due = time(input, "at")?.ok_or("at is required to create")?;
+            let watch: Option<crate::watch::Watch> = match input.get("watch").filter(|watch| !watch.is_null()) {
+                Some(watch) => Some(serde_json::from_value(watch.clone()).map_err(|error| format!("watch: {error}"))?),
+                None => None,
+            };
+            if let Some(watch) = &watch {
+                watch.validate()?;
+            }
+            let due = match (time(input, "at")?, &watch) {
+                (Some(due), _) => due,
+                (None, Some(_)) => now,
+                (None, None) => return Err("at is required to create".into()),
+            };
             if due < now - 60_000 || due > now + YEAR_MS {
                 return Err(format!("at must be between now ({}) and a year from now", text::timestamp(now)));
             }
+            let least = if watch.is_some() { crate::watch::MIN_EVERY_MINUTES } else { MIN_EVERY_MINUTES };
             let every = match input["every_minutes"].as_i64() {
-                Some(minutes) if minutes < MIN_EVERY_MINUTES => return Err(format!("every_minutes must be at least {MIN_EVERY_MINUTES}")),
+                Some(minutes) if minutes < least => return Err(format!("every_minutes must be at least {least}")),
                 Some(minutes) => Some(minutes * 60_000),
+                None if watch.is_some() => return Err("every_minutes is required for a watch".into()),
                 None => None,
             };
+            let days = input["expires_in_days"].as_i64().unwrap_or(crate::watch::DEFAULT_DAYS).clamp(1, crate::watch::MAX_DAYS);
+            let expires = watch.as_ref().map(|_| due.max(now) + days * 24 * 3_600_000);
             let prompt = string(input, "prompt").ok_or("prompt is required to create")?;
             let guild = app.cache().guild_of(turn.channel).map(|guild| guild.id).ok_or("This channel is in no server")?;
             let (guild, channel) = (guild.to_string(), turn.channel.to_string());
@@ -925,14 +954,16 @@ async fn schedule(app: &App, turn: &Turn, input: &Value) -> Result<Value, String
                 due_at: due.max(now),
                 every_ms: every,
                 prompt: &prompt.chars().take(1000).collect::<String>(),
+                watch: watch.as_ref(),
+                expires_at: expires,
             };
             let id = app
                 .db()
                 .add_schedule(&new, now)
                 .await?
                 .ok_or(format!("This server already has {} schedules; cancel some first", crate::db::SCHEDULES))?;
-            crate::log(json!({ "event": "schedule.created", "schedule": id, "every_ms": every, "request": turn.request }));
-            Ok(json!({ "id": id, "due": text::timestamp(new.due_at) }))
+            crate::log(json!({ "event": "schedule.created", "schedule": id, "every_ms": every, "watch": watch.is_some(), "request": turn.request }));
+            Ok(json!({ "id": id, "due": text::timestamp(new.due_at), "expires": expires.map(text::timestamp) }))
         }
         Some("list") => {
             let found = app.db().schedules(&channels).await?;
@@ -948,6 +979,9 @@ async fn schedule(app: &App, turn: &Turn, input: &Value) -> Result<Value, String
                         "due": text::timestamp(schedule.due_at),
                         "every_minutes": schedule.every_ms.map(|every| every / 60_000),
                         "prompt": schedule.prompt,
+                        "watch": schedule.watch,
+                        "last_seen": schedule.watch.as_ref().filter(|watch| watch.path.is_some() || watch.op != crate::watch::Op::Changes).and(schedule.last_value.as_deref()),
+                        "expires": schedule.expires_at.map(text::timestamp),
                     })
                 })
                 .collect();

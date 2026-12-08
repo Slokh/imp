@@ -5,6 +5,8 @@ use nanocode_store_sql::{PgConnection, PgOptions};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::watch::Watch;
+
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 pub struct Attachment {
     pub name: String,
@@ -76,7 +78,7 @@ pub struct PendingTurn {
 
 pub type Result<T> = std::result::Result<T, String>;
 
-const SCHEMA: [&str; 31] = [
+const SCHEMA: [&str; 34] = [
     "CREATE TABLE IF NOT EXISTS messages (
        id TEXT PRIMARY KEY,
        guild_id TEXT,
@@ -165,6 +167,10 @@ const SCHEMA: [&str; 31] = [
        created_at BIGINT NOT NULL
      )",
     "CREATE INDEX IF NOT EXISTS schedules_due ON schedules (due_at)",
+    // A watch checks a URL each run without the model and runs a turn only when its condition holds (watch.rs).
+    "ALTER TABLE schedules ADD COLUMN IF NOT EXISTS watch TEXT",
+    "ALTER TABLE schedules ADD COLUMN IF NOT EXISTS last_value TEXT",
+    "ALTER TABLE schedules ADD COLUMN IF NOT EXISTS expires_at BIGINT",
     // What people report as broken or want changed in imp, for its maintainer (scripts/debug.sh feedback).
     "CREATE TABLE IF NOT EXISTS feedback (
        id BIGSERIAL PRIMARY KEY,
@@ -188,6 +194,9 @@ pub struct Schedule {
     pub due_at: i64,
     pub every_ms: Option<i64>,
     pub prompt: String,
+    pub watch: Option<Watch>,
+    pub last_value: Option<String>,
+    pub expires_at: Option<i64>,
 }
 
 pub struct NewSchedule<'a> {
@@ -198,6 +207,8 @@ pub struct NewSchedule<'a> {
     pub due_at: i64,
     pub every_ms: Option<i64>,
     pub prompt: &'a str,
+    pub watch: Option<&'a Watch>,
+    pub expires_at: Option<i64>,
 }
 
 /// Notes one server may keep, and the longest one.
@@ -538,15 +549,17 @@ impl Db {
     /// Saves a schedule unless the server already has SCHEDULES; its id, or None when full.
     pub async fn add_schedule(&self, new: &NewSchedule<'_>, now: i64) -> Result<Option<String>> {
         let every = new.every_ms.map(|every| every.to_string()).unwrap_or_default();
+        let watch = new.watch.and_then(|watch| serde_json::to_string(watch).ok()).unwrap_or_default();
+        let expires = new.expires_at.map(|at| at.to_string()).unwrap_or_default();
         let rows = self
             .query(
                 SqlAccess::Write,
                 "imp.add_schedule",
-                "INSERT INTO schedules (guild_id, channel_id, author_id, author_name, due_at, every_ms, prompt, created_at)
-                 SELECT $1, $2, $3, $4, $5::bigint, NULLIF($6, '')::bigint, $7, $8::bigint
+                "INSERT INTO schedules (guild_id, channel_id, author_id, author_name, due_at, every_ms, prompt, created_at, watch, expires_at)
+                 SELECT $1, $2, $3, $4, $5::bigint, NULLIF($6, '')::bigint, $7, $8::bigint, NULLIF($10, ''), NULLIF($11, '')::bigint
                  WHERE (SELECT count(*) FROM schedules WHERE guild_id = $1) < $9::bigint
                  RETURNING id::text",
-                &[new.guild, new.channel, new.author_id, new.author_name, &new.due_at.to_string(), &every, new.prompt, &now.to_string(), &SCHEDULES.to_string()],
+                &[new.guild, new.channel, new.author_id, new.author_name, &new.due_at.to_string(), &every, new.prompt, &now.to_string(), &SCHEDULES.to_string(), &watch, &expires],
             )
             .await?;
         Ok(rows.first().map(|row| text(row, 0)))
@@ -554,7 +567,7 @@ impl Db {
 
     /// The schedules in these channels, soonest first.
     pub async fn schedules(&self, channels: &[String]) -> Result<Vec<Schedule>> {
-        const SQL: &str = "SELECT id::text, channel_id, author_id, author_name, due_at::text, every_ms::text, prompt FROM schedules
+        const SQL: &str = "SELECT id::text, channel_id, author_id, author_name, due_at::text, every_ms::text, prompt, watch, last_value, expires_at::text FROM schedules
                            WHERE channel_id = ANY($1::text[]) ORDER BY due_at";
         let rows = self.query(SqlAccess::Read, "imp.schedules", SQL, &[&array(channels)]).await?;
         Ok(rows.iter().map(to_schedule).collect())
@@ -573,7 +586,7 @@ impl Db {
     }
 
     pub async fn due_schedules(&self, now: i64) -> Result<Vec<Schedule>> {
-        const SQL: &str = "SELECT id::text, channel_id, author_id, author_name, due_at::text, every_ms::text, prompt FROM schedules
+        const SQL: &str = "SELECT id::text, channel_id, author_id, author_name, due_at::text, every_ms::text, prompt, watch, last_value, expires_at::text FROM schedules
                            WHERE due_at <= $1::bigint ORDER BY due_at LIMIT 20";
         let rows = self.query(SqlAccess::Read, "imp.due_schedules", SQL, &[&now.to_string()]).await?;
         Ok(rows.iter().map(to_schedule).collect())
@@ -604,6 +617,17 @@ impl Db {
             }
         };
         Ok(!rows.is_empty())
+    }
+
+    /// Keeps what a watch saw for its next check.
+    pub async fn watched(&self, id: &str, value: &str) -> Result<()> {
+        self.query(SqlAccess::Write, "imp.watched", "UPDATE schedules SET last_value = $2 WHERE id::text = $1", &[id, value]).await?;
+        Ok(())
+    }
+
+    /// Drops a schedule that ended (a watch that fired or expired); false when it was already gone.
+    pub async fn end_schedule(&self, id: &str) -> Result<bool> {
+        Ok(!self.query(SqlAccess::Write, "imp.drop_schedule", "DELETE FROM schedules WHERE id::text = $1 RETURNING id::text", &[id]).await?.is_empty())
     }
 
     pub async fn start_turn(&self, turn: &PendingTurn, now: i64) -> Result<()> {
@@ -825,6 +849,9 @@ fn to_schedule(row: &SqlRow) -> Schedule {
         due_at: number(row, 4).unwrap_or_default(),
         every_ms: number(row, 5),
         prompt: text(row, 6),
+        watch: row.get(7).cloned().flatten().and_then(|watch| serde_json::from_str(&watch).ok()),
+        last_value: row.get(8).cloned().flatten(),
+        expires_at: number(row, 9),
     }
 }
 
@@ -977,7 +1004,7 @@ mod tests {
             db.save_notes_seen("s", "a").await.unwrap();
             assert_eq!(db.notes_seen("s").await.unwrap(), "a");
 
-            let new = NewSchedule { guild: "g1", channel: "1001", author_id: "u1", author_name: "sam", due_at: 100, every_ms: Some(50), prompt: "standup" };
+            let new = NewSchedule { guild: "g1", channel: "1001", author_id: "u1", author_name: "sam", due_at: 100, every_ms: Some(50), prompt: "standup", watch: None, expires_at: None };
             let id = db.add_schedule(&new, 1).await.unwrap().unwrap();
             db.add_schedule(&NewSchedule { channel: "1002", due_at: 300, every_ms: None, ..new }, 1).await.unwrap().unwrap();
             assert_eq!(db.schedules(&allowed).await.unwrap().len(), 1);
@@ -992,6 +1019,13 @@ mod tests {
             assert!(!db.cancel_schedule(&id, &["1002".to_owned()]).await.unwrap());
             assert!(db.cancel_schedule(&id, &allowed).await.unwrap());
             assert!(db.due_schedules(i64::MAX).await.unwrap().is_empty());
+            let watch = crate::watch::Watch { url: "https://example.com/p".into(), path: Some("a.b".into()), op: crate::watch::Op::Above, value: Some("5".into()) };
+            let id = db.add_schedule(&NewSchedule { watch: Some(&watch), expires_at: Some(900), ..new }, 1).await.unwrap().unwrap();
+            db.watched(&id, "4").await.unwrap();
+            let saved = db.due_schedules(150).await.unwrap().remove(0);
+            assert_eq!((saved.watch.as_ref(), saved.last_value.as_deref(), saved.expires_at), (Some(&watch), Some("4"), Some(900)));
+            assert!(db.end_schedule(&id).await.unwrap());
+            assert!(!db.end_schedule(&id).await.unwrap());
 
             assert!(!db.save_feedback("1001", "u1", "r", "search misses threads", 1).await.unwrap().is_empty());
             assert!(db.read_only(&allowed, "SELECT count(*) FROM imp.feedback").await.is_err());

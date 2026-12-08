@@ -484,32 +484,73 @@ impl Agents {
                     continue;
                 }
             }
-            let thread = format!("s{}t{}", schedule.id, schedule.due_at);
-            let session = session_id(channel, &thread, self.app.config.model.id());
-            let prompt = self.scheduled_prompt(channel, &session, &schedule, next).await;
-            let turn = PendingTurn {
-                channel_id: schedule.channel_id.clone(),
-                images: Vec::new(),
-                prompt,
-                request_id: format!("s{}.{}.{}", schedule.id, schedule.due_at, schedule.author_id),
-                thread_id: thread,
-            };
-            crate::log(json!({ "event": "schedule.run", "schedule": schedule.id, "request": turn.request_id, "late_ms": now - schedule.due_at }));
-            if let Err(error) = self.app.db().start_turn(&turn, now).await {
-                crate::log(json!({ "event": "turn.unsaved", "request": turn.request_id, "error": error }));
+            match schedule.watch.clone() {
+                // A watch's check fetches a URL, so it runs beside the tick rather than holding it up.
+                Some(watch) => {
+                    let agents = Arc::clone(self);
+                    nanocode_executor::spawn(async move { agents.check_watch(channel, schedule, &watch, now).await });
+                }
+                None => self.run_schedule(channel, &schedule, next, None, now).await,
             }
-            self.submit(channel, turn);
         }
     }
 
-    async fn scheduled_prompt(&self, channel: Id, session: &str, schedule: &crate::db::Schedule, next: Option<i64>) -> String {
+    /// Checks a watch without the model: runs a turn and drops the watch when its condition holds
+    /// or it expired, and otherwise keeps what it saw for the next check.
+    async fn check_watch(self: &Arc<Self>, channel: Id, schedule: crate::db::Schedule, watch: &crate::watch::Watch, now: i64) {
+        let result = if schedule.expires_at.is_some_and(|at| at <= now) {
+            Some("watch=\"expired\"".to_owned())
+        } else {
+            match watch.check(schedule.last_value.as_deref()).await {
+                Ok(checked) if checked.fired => Some(format!("watch=\"met\" seen=\"{}\"", text::escape(&checked.seen))),
+                Ok(checked) => {
+                    crate::log(json!({ "event": "watch.quiet", "schedule": schedule.id, "seen": checked.seen }));
+                    if let Err(error) = self.app.db().watched(&schedule.id, &checked.keep).await {
+                        crate::log(json!({ "event": "watch.unsaved", "schedule": schedule.id, "error": error }));
+                    }
+                    None
+                }
+                Err(error) => {
+                    crate::log(json!({ "event": "watch.failed", "schedule": schedule.id, "error": error }));
+                    None
+                }
+            }
+        };
+        let Some(result) = result else { return };
+        match self.app.db().end_schedule(&schedule.id).await {
+            Ok(true) => self.run_schedule(channel, &schedule, None, Some(result), now).await,
+            Ok(false) => {}
+            Err(error) => crate::log(json!({ "event": "watch.unended", "schedule": schedule.id, "error": error })),
+        }
+    }
+
+    async fn run_schedule(self: &Arc<Self>, channel: Id, schedule: &crate::db::Schedule, next: Option<i64>, watched: Option<String>, now: i64) {
+        let thread = format!("s{}t{}", schedule.id, schedule.due_at);
+        let session = session_id(channel, &thread, self.app.config.model.id());
+        let prompt = self.scheduled_prompt(channel, &session, schedule, next, watched.as_deref()).await;
+        let turn = PendingTurn {
+            channel_id: schedule.channel_id.clone(),
+            images: Vec::new(),
+            prompt,
+            request_id: format!("s{}.{}.{}", schedule.id, schedule.due_at, schedule.author_id),
+            thread_id: thread,
+        };
+        crate::log(json!({ "event": "schedule.run", "schedule": schedule.id, "request": turn.request_id, "late_ms": now - schedule.due_at }));
+        if let Err(error) = self.app.db().start_turn(&turn, now).await {
+            crate::log(json!({ "event": "turn.unsaved", "request": turn.request_id, "error": error }));
+        }
+        self.submit(channel, turn);
+    }
+
+    async fn scheduled_prompt(&self, channel: Id, session: &str, schedule: &crate::db::Schedule, next: Option<i64>, watched: Option<&str>) -> String {
         let mut lines = self.header(channel, session).await;
         let repeats = match (schedule.every_ms, next) {
             (Some(every), Some(next)) => format!(" every_minutes=\"{}\" next=\"{}\"", every / 60_000, text::timestamp(next)),
             _ => String::new(),
         };
+        let watched = watched.map(|watched| format!(" {watched}")).unwrap_or_default();
         lines.push(format!(
-            "<scheduled id=\"{}\" by=\"{}\" user_id=\"{}\" due=\"{}\"{repeats}>{}</scheduled>",
+            "<scheduled id=\"{}\" by=\"{}\" user_id=\"{}\" due=\"{}\"{repeats}{watched}>{}</scheduled>",
             schedule.id,
             text::escape(&schedule.author_name),
             schedule.author_id,
