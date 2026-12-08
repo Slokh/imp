@@ -326,7 +326,7 @@ fn domain(value: &str) -> Option<String> {
     .then_some(host)
 }
 
-fn page_url(value: &str) -> Option<(String, String)> {
+pub fn page_url(value: &str) -> Option<(String, String)> {
     let value = value.trim();
     if value.len() > MAX_URL || value.chars().any(|c| c.is_whitespace() || c.is_control()) {
         return None;

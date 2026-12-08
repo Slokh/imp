@@ -68,6 +68,7 @@ fn output_schema(name: &str) -> Value {
         "discord_profile" => json!({ "type": "object", "properties": { "changed": { "type": "array", "items": { "type": "string" } }, "errors": { "type": "array", "items": { "type": "string" } } } }),
         "discord_message" => json!({ "type": "object", "properties": { "done": { "type": "boolean" } } }),
         "discord_emoji" => json!({ "type": "object", "properties": { "emoji": { "type": "string", "description": "Write this in replies, or give it to discord_react." } } }),
+        "fetch_url" => json!({ "type": "object", "properties": { "path": { "type": "string" }, "bytes": { "type": "integer" }, "type": { "type": ["string", "null"] } } }),
         "schedule" => json!({ "type": "object", "properties": {
             "id": { "type": "string" },
             "due": { "type": "string" },
@@ -230,6 +231,20 @@ fn definitions() -> Vec<(&'static str, &'static str, Value)> {
             }),
         ),
         (
+            "fetch_url",
+            "Download a public file by its link (an image, a JSON or CSV file, up to 20 MB) into your workspace under downloads/. \
+             Use it to get a real picture of someone or something before generate_image (give the saved path in images), to look at an image (Read it), \
+             or to load data to analyze. read_page is for reading web pages.",
+            json!({
+                "type": "object",
+                "properties": {
+                    "url": { "type": "string", "description": "The file's full http or https link." },
+                    "name": { "type": "string", "description": "File name to save as; taken from the link when left out." },
+                },
+                "required": ["url"],
+            }),
+        ),
+        (
             "schedule",
             "Schedule a turn of your own for later in this channel: a reminder, a recurring post (a daily question, a weekly recap) or something to check at a set time. \
              When it is due you get a turn with the prompt, and your reply is posted in this channel as a new message. List or cancel the schedules in channels this one can read.",
@@ -326,6 +341,7 @@ pub async fn call(app: &App, turn: &Turn, name: &str, input: &Value) -> Result<V
         "discord_emoji" => emoji(app, turn, input).await,
         "server_memory" => memory(app, turn, input).await,
         "schedule" => schedule(app, turn, input).await,
+        "fetch_url" => fetch_url(turn, input).await,
         "attach_file" => attach(turn, input).await,
         _ => Err(format!("unknown tool {name}")),
     }
@@ -697,6 +713,33 @@ async fn memory(app: &App, turn: &Turn, input: &Value) -> Result<Value, String> 
         }
         _ => Err("action must be remember or forget".into()),
     }
+}
+
+async fn fetch_url(turn: &Turn, input: &Value) -> Result<Value, String> {
+    let url = string(input, "url").ok_or("url is required")?;
+    let fetched = crate::fetch::fetch(url).await?;
+    let from_link = fetched.url.split(['?', '#']).next().unwrap_or_default().rsplit('/').next().unwrap_or_default().to_owned();
+    let mut name: String = string(input, "name")
+        .map(str::to_owned)
+        .unwrap_or(from_link)
+        .chars()
+        .map(|character| if character.is_ascii_alphanumeric() || matches!(character, '.' | '-' | '_') { character } else { '_' })
+        .take(80)
+        .collect();
+    name = name.trim_start_matches('.').to_owned();
+    if name.is_empty() {
+        name = format!("download-{}", crate::agent::now());
+    }
+    // An image saved without its extension still opens as what it is.
+    if !name.contains('.')
+        && let Some(extension) = image_type(&fetched.bytes).and_then(|kind| kind.strip_prefix("image/"))
+    {
+        name = format!("{name}.{}", if extension == "jpeg" { "jpg" } else { extension });
+    }
+    let path = format!("{}/downloads/{name}", turn.root.display());
+    turn.workspace.write(path.as_bytes(), &fetched.bytes).await?;
+    crate::log(json!({ "event": "fetch.saved", "bytes": fetched.bytes.len(), "request": turn.request }));
+    Ok(json!({ "path": path, "bytes": fetched.bytes.len(), "type": fetched.kind }))
 }
 
 const MIN_EVERY_MINUTES: i64 = 60;
