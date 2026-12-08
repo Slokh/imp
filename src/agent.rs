@@ -446,14 +446,13 @@ impl Agents {
     }
 
     /// Posts a turn's first message: a reply to the message it answers, or for a scheduled
-    /// turn a new message that may ping only the person who scheduled it.
+    /// turn a new message that may ping only the person who scheduled it and the people it names.
     async fn post(&self, channel: Id, request_id: &str, content: &str, files: &[crate::discord::rest::File], nonce: &str) -> Result<Value, String> {
         match request_id.parse::<Id>() {
             Ok(request) if request != 0 => self.app.rest.reply(channel, request, content, files, nonce).await.map_err(|error| error.to_string()),
             _ => {
-                let author = scheduled_author(request_id);
                 let payload = json!({
-                    "allowed_mentions": { "parse": [], "users": author.into_iter().collect::<Vec<_>>() },
+                    "allowed_mentions": { "parse": [], "users": scheduled_mentions(request_id) },
                     "content": content,
                     "enforce_nonce": true,
                     "nonce": nonce,
@@ -572,7 +571,7 @@ impl Agents {
             channel_id: schedule.channel_id.clone(),
             images: Vec::new(),
             prompt,
-            request_id: format!("s{}.{}.{}", schedule.id, schedule.due_at, schedule.author_id),
+            request_id: format!("s{}.{}.{}{}", schedule.id, schedule.due_at, schedule.author_id, schedule.pings.iter().map(|ping| format!("_{ping}")).collect::<String>()),
             thread_id: thread,
         };
         crate::log(json!({ "event": "schedule.run", "schedule": schedule.id, "request": turn.request_id, "late_ms": now - schedule.due_at }));
@@ -589,8 +588,12 @@ impl Agents {
             _ => String::new(),
         };
         let watched = watched.map(|watched| format!(" {watched}")).unwrap_or_default();
+        let pings = match schedule.pings.is_empty() {
+            true => String::new(),
+            false => format!(" may_ping=\"{}\"", schedule.pings.iter().map(|ping| format!("<@{ping}>")).collect::<Vec<_>>().join(" ")),
+        };
         lines.push(format!(
-            "<scheduled id=\"{}\" by=\"{}\" user_id=\"{}\" due=\"{}\"{repeats}{watched}>{}</scheduled>",
+            "<scheduled id=\"{}\" by=\"{}\" user_id=\"{}\" due=\"{}\"{repeats}{watched}{pings}>{}</scheduled>",
             schedule.id,
             text::escape(&schedule.author_name),
             schedule.author_id,
@@ -798,10 +801,11 @@ fn nonce(request: &str) -> String {
     }
 }
 
-/// Who a scheduled turn (request id s<schedule>.<due>.<author>) may ping.
-fn scheduled_author(request: &str) -> Option<&str> {
-    let author = request.strip_prefix('s')?.rsplit('.').next()?;
-    (!author.is_empty() && author.bytes().all(|byte| byte.is_ascii_digit())).then_some(author)
+/// Who a scheduled turn (request id s<schedule>.<due>.<author>[_<ping>...]) may ping.
+fn scheduled_mentions(request: &str) -> Vec<&str> {
+    let Some(rest) = request.strip_prefix('s') else { return Vec::new() };
+    let people = rest.rsplit('.').next().unwrap_or_default();
+    people.split('_').filter(|id| !id.is_empty() && id.bytes().all(|byte| byte.is_ascii_digit())).collect()
 }
 
 pub fn now() -> i64 {
@@ -838,8 +842,10 @@ mod tests {
         assert_eq!(next_run(100, 50, 120), 150);
         assert_eq!(next_run(100, 50, 150), 200);
         assert_eq!(next_run(100, 50, 1_000), 1_050);
-        assert_eq!(scheduled_author("s7.100.4242"), Some("4242"));
-        assert_eq!(scheduled_author("1234"), None);
+        assert_eq!(scheduled_mentions("s7.100.4242"), ["4242"]);
+        assert_eq!(scheduled_mentions("s7.100.4242_55_66"), ["4242", "55", "66"]);
+        assert!(scheduled_mentions("1234").is_empty());
+        assert!(nonce("s7.1765000000000.123456789012345678_223456789012345678_323456789012345678").len() <= 25);
         assert_eq!(nonce("1234"), "r1234");
         assert!(nonce("s7.1765000000000.123456789012345678").len() <= 25);
     }

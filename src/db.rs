@@ -78,7 +78,7 @@ pub struct PendingTurn {
 
 pub type Result<T> = std::result::Result<T, String>;
 
-const SCHEMA: [&str; 38] = [
+const SCHEMA: [&str; 39] = [
     "CREATE TABLE IF NOT EXISTS messages (
        id TEXT PRIMARY KEY,
        guild_id TEXT,
@@ -177,6 +177,8 @@ const SCHEMA: [&str; 38] = [
     "ALTER TABLE schedules ADD COLUMN IF NOT EXISTS watch TEXT",
     "ALTER TABLE schedules ADD COLUMN IF NOT EXISTS last_value TEXT",
     "ALTER TABLE schedules ADD COLUMN IF NOT EXISTS expires_at BIGINT",
+    // Who else a schedule's post may ping, as space-separated user ids.
+    "ALTER TABLE schedules ADD COLUMN IF NOT EXISTS pings TEXT NOT NULL DEFAULT ''",
     // What people report as broken or want changed in imp, for its maintainer (scripts/debug.sh feedback).
     "CREATE TABLE IF NOT EXISTS feedback (
        id BIGSERIAL PRIMARY KEY,
@@ -203,6 +205,7 @@ pub struct Schedule {
     pub watch: Option<Watch>,
     pub last_value: Option<String>,
     pub expires_at: Option<i64>,
+    pub pings: Vec<String>,
 }
 
 pub struct NewSchedule<'a> {
@@ -215,6 +218,7 @@ pub struct NewSchedule<'a> {
     pub prompt: &'a str,
     pub watch: Option<&'a Watch>,
     pub expires_at: Option<i64>,
+    pub pings: &'a str,
 }
 
 /// Notes one server may keep, and the longest one.
@@ -607,11 +611,11 @@ impl Db {
             .query(
                 SqlAccess::Write,
                 "imp.add_schedule",
-                "INSERT INTO schedules (guild_id, channel_id, author_id, author_name, due_at, every_ms, prompt, created_at, watch, expires_at)
-                 SELECT $1, $2, $3, $4, $5::bigint, NULLIF($6, '')::bigint, $7, $8::bigint, NULLIF($10, ''), NULLIF($11, '')::bigint
+                "INSERT INTO schedules (guild_id, channel_id, author_id, author_name, due_at, every_ms, prompt, created_at, watch, expires_at, pings)
+                 SELECT $1, $2, $3, $4, $5::bigint, NULLIF($6, '')::bigint, $7, $8::bigint, NULLIF($10, ''), NULLIF($11, '')::bigint, $12
                  WHERE (SELECT count(*) FROM schedules WHERE guild_id = $1) < $9::bigint
                  RETURNING id::text",
-                &[new.guild, new.channel, new.author_id, new.author_name, &new.due_at.to_string(), &every, new.prompt, &now.to_string(), &SCHEDULES.to_string(), &watch, &expires],
+                &[new.guild, new.channel, new.author_id, new.author_name, &new.due_at.to_string(), &every, new.prompt, &now.to_string(), &SCHEDULES.to_string(), &watch, &expires, new.pings],
             )
             .await?;
         Ok(rows.first().map(|row| text(row, 0)))
@@ -619,7 +623,7 @@ impl Db {
 
     /// The schedules in these channels, soonest first.
     pub async fn schedules(&self, channels: &[String]) -> Result<Vec<Schedule>> {
-        const SQL: &str = "SELECT id::text, channel_id, author_id, author_name, due_at::text, every_ms::text, prompt, watch, last_value, expires_at::text FROM schedules
+        const SQL: &str = "SELECT id::text, channel_id, author_id, author_name, due_at::text, every_ms::text, prompt, watch, last_value, expires_at::text, pings FROM schedules
                            WHERE channel_id = ANY($1::text[]) ORDER BY due_at";
         let rows = self.query(SqlAccess::Read, "imp.schedules", SQL, &[&array(channels)]).await?;
         Ok(rows.iter().map(to_schedule).collect())
@@ -638,7 +642,7 @@ impl Db {
     }
 
     pub async fn due_schedules(&self, now: i64) -> Result<Vec<Schedule>> {
-        const SQL: &str = "SELECT id::text, channel_id, author_id, author_name, due_at::text, every_ms::text, prompt, watch, last_value, expires_at::text FROM schedules
+        const SQL: &str = "SELECT id::text, channel_id, author_id, author_name, due_at::text, every_ms::text, prompt, watch, last_value, expires_at::text, pings FROM schedules
                            WHERE due_at <= $1::bigint ORDER BY due_at LIMIT 20";
         let rows = self.query(SqlAccess::Read, "imp.due_schedules", SQL, &[&now.to_string()]).await?;
         Ok(rows.iter().map(to_schedule).collect())
@@ -917,6 +921,7 @@ fn to_schedule(row: &SqlRow) -> Schedule {
         watch: row.get(7).cloned().flatten().and_then(|watch| serde_json::from_str(&watch).ok()),
         last_value: row.get(8).cloned().flatten(),
         expires_at: number(row, 9),
+        pings: text(row, 10).split_whitespace().map(str::to_owned).collect(),
     }
 }
 
@@ -1086,12 +1091,13 @@ mod tests {
             db.save_notes_seen("s", "a").await.unwrap();
             assert_eq!(db.notes_seen("s").await.unwrap(), "a");
 
-            let new = NewSchedule { guild: "g1", channel: "1001", author_id: "u1", author_name: "sam", due_at: 100, every_ms: Some(50), prompt: "standup", watch: None, expires_at: None };
+            let new = NewSchedule { guild: "g1", channel: "1001", author_id: "u1", author_name: "sam", due_at: 100, every_ms: Some(50), prompt: "standup", watch: None, expires_at: None, pings: "7 8" };
             let id = db.add_schedule(&new, 1).await.unwrap().unwrap();
             db.add_schedule(&NewSchedule { channel: "1002", due_at: 300, every_ms: None, ..new }, 1).await.unwrap().unwrap();
             assert_eq!(db.schedules(&allowed).await.unwrap().len(), 1);
             let due = db.due_schedules(150).await.unwrap();
             assert_eq!((due.len(), due[0].every_ms, due[0].prompt.as_str()), (1, Some(50), "standup"));
+            assert_eq!(due[0].pings, ["7", "8"]);
             assert!(db.claim_schedule(&due[0], Some(200)).await.unwrap());
             assert!(!db.claim_schedule(&due[0], Some(200)).await.unwrap());
             assert!(db.due_schedules(150).await.unwrap().is_empty());

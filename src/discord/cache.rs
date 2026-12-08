@@ -280,6 +280,19 @@ impl Cache {
     }
 
     pub fn can_read(&self, guild: &Guild, channel_id: Id, user_id: Id) -> bool {
+        self.allows(guild, channel_id, user_id, READABLE)
+    }
+
+    /// Whether this person can post in the channel; a thread takes its own send permission.
+    pub fn can_post(&self, guild: &Guild, channel_id: Id, user_id: Id) -> bool {
+        let send = match guild.channels.get(&channel_id) {
+            Some(channel) if is_thread(channel.kind) => Permissions::SEND_MESSAGES_IN_THREADS,
+            _ => Permissions::SEND_MESSAGES,
+        };
+        self.allows(guild, channel_id, user_id, Permissions::VIEW_CHANNEL | send)
+    }
+
+    fn allows(&self, guild: &Guild, channel_id: Id, user_id: Id, wanted: Permissions) -> bool {
         let Some(channel) = guild.channels.get(&channel_id) else { return false };
         let Some(person) = guild.members.get(&user_id) else { return false };
         let base = channel
@@ -304,7 +317,7 @@ impl Cache {
         )
         .owner_id(TwilightId::new(guild.owner))
         .in_channel(base.kind, overwrites)
-        .contains(READABLE)
+        .contains(wanted)
     }
 
     /// The channels everyone who can read `from` can also read, or None while the

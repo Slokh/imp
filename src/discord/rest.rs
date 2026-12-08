@@ -199,6 +199,26 @@ impl Rest {
         self.get(&format!("/channels/{channel}/messages/{message}")).await
     }
 
+    /// A message as Discord sends it, with the fields the typed message leaves out (a poll's results).
+    pub async fn message_json(&self, channel: Id, message: Id) -> Result<Value> {
+        self.get(&format!("/channels/{channel}/messages/{message}")).await
+    }
+
+    /// The users who voted for one answer of a poll, up to 1000.
+    pub async fn poll_voters(&self, channel: Id, message: Id, answer: u64) -> Result<Vec<Value>> {
+        let mut voters: Vec<Value> = Vec::new();
+        loop {
+            let after = voters.last().and_then(|user| user["id"].as_str()).map(|id| format!("&after={id}")).unwrap_or_default();
+            let page: Value = self.get(&format!("/channels/{channel}/polls/{message}/answers/{answer}?limit=100{after}")).await?;
+            let users = page["users"].as_array().cloned().unwrap_or_default();
+            let full = users.len() == 100;
+            voters.extend(users);
+            if !full || voters.len() >= 1000 {
+                return Ok(voters);
+            }
+        }
+    }
+
     /// Public archived threads under a channel, newest archived first: every page, or
     /// only the first 100 when `all` is false.
     pub async fn archived_threads(&self, channel: Id, all: bool) -> Result<Vec<Channel>> {
