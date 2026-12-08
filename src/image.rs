@@ -27,9 +27,15 @@ pub struct Images {
 pub struct Image {
     pub bytes: Vec<u8>,
     pub extension: &'static str,
+    /// What the provider says the call cost in dollars; 0 when it doesn't say.
+    pub cost: f64,
 }
 
 impl Images {
+    pub fn model(&self) -> &str {
+        &self.model
+    }
+
     pub fn new(backend: Backend, key: String, model: String) -> Result<Self, String> {
         let client = Client::builder().build().map_err(|error| error.to_string())?;
         Ok(Self { backend, client, key, model })
@@ -80,7 +86,7 @@ impl Images {
             }
             Backend::OpenRouter => {
                 crate::log(json!({ "event": "image.call", "model": self.model, "usage": reply["usage"] }));
-                first_routed_image(&reply)
+                first_routed_image(&reply).map(|image| Image { cost: crate::web::cost(&reply), ..image })
             }
         }
     }
@@ -101,7 +107,7 @@ fn first_routed_image(reply: &Value) -> Result<Image, String> {
         let Some((mime, data)) = url.strip_prefix("data:").and_then(|url| url.split_once(";base64,")) else {
             continue;
         };
-        return Ok(Image { bytes: text::unbase64(data).ok_or("the image data was not base64")?, extension: extension(mime) });
+        return Ok(Image { bytes: text::unbase64(data).ok_or("the image data was not base64")?, extension: extension(mime), cost: 0.0 });
     }
     let said = message["content"].as_str().unwrap_or_default();
     let choice = &reply["choices"][0];
@@ -115,7 +121,7 @@ fn first_image(reply: &Value) -> Result<Image, String> {
         let inline = if part["inlineData"].is_object() { &part["inlineData"] } else { &part["inline_data"] };
         if let Some(data) = inline["data"].as_str() {
             let mime = inline["mimeType"].as_str().or_else(|| inline["mime_type"].as_str()).unwrap_or("image/png");
-            return Ok(Image { bytes: text::unbase64(data).ok_or("the image data was not base64")?, extension: extension(mime) });
+            return Ok(Image { bytes: text::unbase64(data).ok_or("the image data was not base64")?, extension: extension(mime), cost: 0.0 });
         }
     }
     let said: String = parts.iter().filter_map(|part| part["text"].as_str()).collect::<Vec<_>>().join(" ");
