@@ -262,7 +262,8 @@ fn definitions() -> Vec<(&'static str, &'static str, Value)> {
         ),
         (
             "attach_file",
-            "Attach a workspace file (an image, chart, CSV or document you made) to your reply. Images from generate_image are attached already.",
+            "Attach a workspace file (an image, chart, CSV or document you made) to your reply. Images from generate_image are attached already. \
+             An .svg file is drawn and attached as a PNG, so write charts, stat cards and recaps as SVG; it may link workspace images by path.",
             json!({
                 "type": "object",
                 "properties": {
@@ -770,7 +771,7 @@ async fn schedule(app: &App, turn: &Turn, input: &Value) -> Result<Value, String
 }
 
 /// The image type from the file's first bytes, so a mislabeled file still uploads correctly.
-fn image_type(bytes: &[u8]) -> Option<&'static str> {
+pub fn image_type(bytes: &[u8]) -> Option<&'static str> {
     match bytes {
         [0x89, b'P', b'N', b'G', ..] => Some("image/png"),
         [0xFF, 0xD8, 0xFF, ..] => Some("image/jpeg"),
@@ -786,8 +787,13 @@ async fn attach(turn: &Turn, input: &Value) -> Result<Value, String> {
         true => path.to_owned(),
         false => format!("{}/{path}", turn.root.display()),
     };
-    let bytes = turn.workspace.read(full.as_bytes()).await?.ok_or(format!("No file at {path}"))?;
-    let name = string(input, "name").map(str::to_owned).unwrap_or_else(|| path.rsplit('/').next().unwrap_or("file").to_owned());
+    let mut bytes = turn.workspace.read(full.as_bytes()).await?.ok_or(format!("No file at {path}"))?;
+    let mut name = string(input, "name").map(str::to_owned).unwrap_or_else(|| path.rsplit('/').next().unwrap_or("file").to_owned());
+    // Discord shows an SVG as a download, so it goes out as the PNG it draws.
+    if path.to_ascii_lowercase().ends_with(".svg") {
+        bytes = svg_png(turn, &full, bytes).await?;
+        name = format!("{}.png", name.strip_suffix(".svg").or_else(|| name.strip_suffix(".SVG")).unwrap_or(&name));
+    }
     let size = bytes.len();
     let mut files = turn.files.lock().expect("files lock");
     // generate_image attaches its result already; the same bytes go out once.
@@ -796,6 +802,21 @@ async fn attach(turn: &Turn, input: &Value) -> Result<Value, String> {
     }
     files.push(File { bytes, name: name.clone() });
     Ok(json!({ "attached": name, "bytes": size }))
+}
+
+/// Draws a workspace SVG as a PNG, with the workspace images it links (relative to the SVG).
+async fn svg_png(turn: &Turn, full: &str, svg: Vec<u8>) -> Result<Vec<u8>, String> {
+    let directory = full.rsplit_once('/').map_or("", |(directory, _)| directory);
+    let mut linked = std::collections::HashMap::new();
+    for href in crate::render::linked(&String::from_utf8_lossy(&svg)) {
+        let at = if href.starts_with('/') { href.clone() } else { format!("{directory}/{href}") };
+        if let Ok(Some(found)) = turn.workspace.read(at.as_bytes()).await
+            && found.len() <= IMAGE_BYTES
+        {
+            linked.insert(href, found);
+        }
+    }
+    nanocode_executor::spawn_blocking(move || crate::render::png(&svg, linked)).await.map_err(|error| error.to_string())?
 }
 
 fn channel(app: &App, turn: &Turn, allowed: &[String], reference: &str) -> Result<Id, String> {
