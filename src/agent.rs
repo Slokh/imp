@@ -25,6 +25,27 @@ use crate::{
 };
 
 const INSTRUCTIONS: &str = include_str!("instructions.md");
+/// The instructions with what this deployment runs on, set once when the runtime starts.
+static FULL_INSTRUCTIONS: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+
+fn instructions() -> &'static str {
+    FULL_INSTRUCTIONS.get().map_or(INSTRUCTIONS, String::as_str)
+}
+
+/// What you run on, so questions about your models and costs get real answers.
+pub fn about(config: &crate::config::Config, image_model: Option<&str>) -> String {
+    let images = match image_model {
+        Some(model) => format!("`generate_image` uses `{model}`, and its result gives what the image cost when the provider says"),
+        None => "image generation is off".to_owned(),
+    };
+    format!(
+        "# What you run on\n\nYour replies come from `{}`. `web_search` and `read_page` ask `{}`, `discord_ask` readers are `{}`, and {images}. \
+         When someone asks which models you use or what you cost, say these names; for prices, look up each model's current price with `web_search` rather than recalling it.",
+        config.model.id(),
+        config.search_model,
+        config.reader_model,
+    )
+}
 const IMAGE_TYPES: [&str; 4] = ["image/gif", "image/jpeg", "image/png", "image/webp"];
 const IMAGE_BYTES: u64 = 5 << 20;
 const ATTACHMENT_BYTES: u64 = 25 << 20;
@@ -93,7 +114,11 @@ pub async fn runtime(app: &Arc<App>) -> Result<(Nanocode, SessionStore), String>
         .without_cua()
         .without_runners()
         .durability(store.clone())
-        .instructions(INSTRUCTIONS)
+        .instructions({
+            let image_model = app.images.as_ref().map(|images| images.model().to_owned());
+            let full = format!("{INSTRUCTIONS}\n{}\n", about(&app.config, image_model.as_deref()));
+            FULL_INSTRUCTIONS.get_or_init(|| full).as_str()
+        })
         .tools_factory(move |handle| session_tools(&factory_app, handle.session_id()));
     let thinking = app.config.thinking;
     let runtime = match &app.config.model {
@@ -144,9 +169,9 @@ fn session_tools(app: &Arc<App>, session: &str) -> Result<Tools, ToolsBuildError
 /// OpenRouter models only takes UUIDv7 ids, so there the same name is hashed into one.
 pub fn session_id(channel: Id, thread: &str, model: &str) -> String {
     if !model.contains('/') {
-        return format!("imp-{channel}-{thread}-{:08x}", fingerprint(INSTRUCTIONS));
+        return format!("imp-{channel}-{thread}-{:08x}", fingerprint(instructions()));
     }
-    let name = format!("imp-{channel}-{thread}-{:08x}", fingerprint(&format!("{INSTRUCTIONS}\n{model}")));
+    let name = format!("imp-{channel}-{thread}-{:08x}", fingerprint(&format!("{}\n{model}", instructions())));
     let hash = name.bytes().fold(0x6c62_272e_07bb_0142_62b8_2175_6295_c58d_u128, |hash, byte| {
         (hash ^ u128::from(byte)).wrapping_mul(0x0000_0000_0100_0000_0000_0000_0000_013b)
     });

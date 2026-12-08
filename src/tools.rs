@@ -77,7 +77,7 @@ fn output_schema(name: &str) -> Value {
         } }),
         "discord_sql" => json!({ "type": "object", "properties": { "rows": { "type": "array", "items": { "type": "object" } }, "truncated": { "type": "boolean" } } }),
         "discord_attachment" => json!({ "type": "object", "properties": { "saved": { "type": "array", "items": { "type": "string" } }, "error": { "type": "string" } } }),
-        "generate_image" => json!({ "type": "object", "properties": { "path": { "type": "string" }, "attached": { "type": "string" } } }),
+        "generate_image" => json!({ "type": "object", "properties": { "path": { "type": "string" }, "attached": { "type": "string" }, "cost_usd": { "type": "number", "description": "What the image cost, when the provider says." } } }),
         "discord_react" => json!({ "type": "object", "properties": { "reacted": { "type": "boolean" } } }),
         "discord_poll" => json!({ "type": "object", "properties": { "message_id": { "type": "string" } } }),
         "discord_profile" => json!({ "type": "object", "properties": { "changed": { "type": "array", "items": { "type": "string" } }, "errors": { "type": "array", "items": { "type": "string" } } } }),
@@ -646,12 +646,17 @@ async fn image(app: &App, turn: &Turn, input: &Value) -> Result<Value, String> {
         references.push((mime.to_owned(), bytes));
     }
     let made = images.generate(prompt, &references).await?;
+    app.web.charge(&turn.session, made.cost);
     let stem = string(input, "name").map_or_else(|| format!("image-{}", crate::agent::now()), |name| name.replace(['/', '.'], "_"));
     let name = format!("{stem}.{}", made.extension);
     let path = format!("{}/images/{name}", turn.root.display());
     turn.workspace.write(path.as_bytes(), &made.bytes).await?;
     turn.files.lock().expect("files lock").push(File { bytes: made.bytes, name: name.clone() });
-    Ok(json!({ "attached": name, "path": path }))
+    let mut result = json!({ "attached": name, "path": path });
+    if made.cost > 0.0 {
+        result["cost_usd"] = json!((made.cost * 10_000.0).round() / 10_000.0);
+    }
+    Ok(result)
 }
 
 async fn poll(app: &App, turn: &Turn, input: &Value) -> Result<Value, String> {
