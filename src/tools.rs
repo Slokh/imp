@@ -60,6 +60,17 @@ fn output_schema(name: &str) -> Value {
     match name {
         "discord_search" => json!({ "type": "object", "properties": { "error": { "type": "string" }, "results": { "type": "array", "items": message } } }),
         "discord_read" => json!({ "type": "object", "properties": { "channel": { "type": ["string", "null"] }, "error": { "type": "string" }, "messages": { "type": "array", "items": message } } }),
+        "discord_ask" => json!({ "type": "object", "properties": {
+            "messages_read": { "type": "integer" },
+            "from": { "type": ["string", "null"] },
+            "to": { "type": ["string", "null"] },
+            "older_not_read": { "type": "integer", "description": "Older messages that matched but didn't fit; narrow with after/before to read them." },
+            "findings": { "type": "array", "items": { "type": "object", "properties": {
+                "from": { "type": "string" }, "to": { "type": "string" }, "notes": { "type": "string" },
+                "cited": { "type": "array", "items": { "type": "object", "properties": { "message_id": { "type": "string" }, "url": { "type": "string" } } } },
+            } } },
+            "errors": { "type": "array", "items": { "type": "string" } },
+        } }),
         "discord_sql" => json!({ "type": "object", "properties": { "rows": { "type": "array", "items": { "type": "object" } }, "truncated": { "type": "boolean" } } }),
         "discord_attachment" => json!({ "type": "object", "properties": { "saved": { "type": "array", "items": { "type": "string" } }, "error": { "type": "string" } } }),
         "generate_image" => json!({ "type": "object", "properties": { "path": { "type": "string" }, "attached": { "type": "string" } } }),
@@ -97,6 +108,24 @@ fn definitions() -> Vec<(&'static str, &'static str, Value)> {
                     "before": { "type": "string", "description": "ISO date or time; only messages before it." },
                     "limit": { "type": "integer", "minimum": 1, "maximum": RESULT_LIMIT },
                 },
+            }),
+        ),
+        (
+            "discord_ask",
+            "Ask one question over a long stretch of the archive, far more than search returns: readers go through every message that matches the filters \
+             (up to ${MAX} newest, in parallel chunks) and report what bears on the question, with message_ids. Use it for questions about people, \
+             history, patterns or \"everything about X\", when search misses things or someone says to look further back. It is slower and costs more than \
+             discord_search, so narrow with channel, author, after and before when you can, and ask one clear question per call.",
+            json!({
+                "type": "object",
+                "properties": {
+                    "question": { "type": "string", "maxLength": 2000, "description": "What to find out, with any context the readers need." },
+                    "channel": { "type": "string", "description": "Channel name or id; all readable channels when left out." },
+                    "author": { "type": "string", "description": "Only messages by this member (display name, username or user id)." },
+                    "after": { "type": "string", "description": "ISO date or time; only messages after it." },
+                    "before": { "type": "string", "description": "ISO date or time; only messages before it." },
+                },
+                "required": ["question"],
             }),
         ),
         (
@@ -343,6 +372,7 @@ pub async fn call(app: &App, turn: &Turn, name: &str, input: &Value) -> Result<V
         "discord_search" => search(app, turn, input).await,
         "discord_read" => read(app, turn, input).await,
         "discord_sql" => sql(app, turn, input).await,
+        "discord_ask" => ask(app, turn, input).await,
         "discord_attachment" => attachment(app, turn, input).await,
         "generate_image" => image(app, turn, input).await,
         "discord_react" => react(app, turn, input).await,
@@ -389,6 +419,70 @@ async fn search(app: &App, turn: &Turn, input: &Value) -> Result<Value, String> 
         .await?;
 
     Ok(json!({ "results": results.iter().map(|(message, snippet)| view(app, message, snippet)).collect::<Vec<_>>() }))
+}
+
+async fn ask(app: &App, turn: &Turn, input: &Value) -> Result<Value, String> {
+    let question = string(input, "question").ok_or("question is required")?;
+    let allowed = turn.searchable(app);
+    let channels = match string(input, "channel") {
+        Some(reference) => vec![channel(app, turn, &allowed, reference)?.to_string()],
+        None => allowed,
+    };
+    let authors = match string(input, "author") {
+        Some(reference) => {
+            let found = app.cache().guild_of(turn.channel).map(|guild| guild.find_members(reference)).unwrap_or_default();
+            if found.is_empty() {
+                return Err(format!("No member matches {reference}"));
+            }
+            Some(found)
+        }
+        None => None,
+    };
+    let filter = SearchFilter {
+        after: time(input, "after")?,
+        author_ids: authors.as_deref(),
+        before: time(input, "before")?,
+        channel_ids: &channels,
+        limit: crate::reader::MAX_MESSAGES,
+        query: None,
+    };
+    let mut messages: Vec<Message> = app.db().search(&filter).await?.into_iter().map(|(message, _)| message).collect();
+    messages.reverse();
+    let names: Vec<(String, String)> = {
+        let cache = app.cache();
+        let guild = cache.guild_of(turn.channel);
+        channels.iter().map(|id| (id.clone(), id.parse().ok().and_then(|id| guild.and_then(|guild| guild.channel_name(id))).unwrap_or(id).to_owned())).collect()
+    };
+    let (findings, older) = app.web.reader.read(question, &names, &messages).await;
+    crate::log(json!({ "event": "ask.read", "request": turn.request, "messages": messages.len(), "findings": findings.len(), "older": older }));
+    let by_id: std::collections::HashMap<&str, &Message> = messages.iter().map(|message| (message.id.as_str(), message)).collect();
+    let mut errors = Vec::new();
+    let mut found = Vec::new();
+    for finding in findings {
+        match finding.notes {
+            Ok(notes) => {
+                let mut cited: Vec<Value> = Vec::new();
+                for id in notes.split(|c: char| !c.is_ascii_digit()).filter(|id| id.len() >= 17) {
+                    if let Some(message) = by_id.get(id)
+                        && !cited.iter().any(|seen| seen["message_id"] == id)
+                    {
+                        cited.push(json!({ "message_id": id, "url": view(app, message, "")["url"] }));
+                    }
+                }
+                found.push(json!({ "from": text::timestamp(finding.from), "to": text::timestamp(finding.to), "notes": notes, "cited": cited }));
+            }
+            Err(error) => errors.push(format!("{} to {}: {error}", text::timestamp(finding.from), text::timestamp(finding.to))),
+        }
+    }
+    let read = messages.len();
+    Ok(json!({
+        "messages_read": read,
+        "from": messages.first().map(|message| text::timestamp(message.created_at)),
+        "to": messages.last().map(|message| text::timestamp(message.created_at)),
+        "older_not_read": older,
+        "findings": found,
+        "errors": errors,
+    }))
 }
 
 async fn read(app: &App, turn: &Turn, input: &Value) -> Result<Value, String> {
