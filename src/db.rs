@@ -78,7 +78,7 @@ pub struct PendingTurn {
 
 pub type Result<T> = std::result::Result<T, String>;
 
-const SCHEMA: [&str; 37] = [
+const SCHEMA: [&str; 38] = [
     "CREATE TABLE IF NOT EXISTS messages (
        id TEXT PRIMARY KEY,
        guild_id TEXT,
@@ -154,6 +154,8 @@ const SCHEMA: [&str; 37] = [
        created_at BIGINT NOT NULL
      )",
     "ALTER TABLE sessions ADD COLUMN IF NOT EXISTS notes TEXT NOT NULL DEFAULT ''",
+    // Each person's IANA time zone: set when they say it (source set), or guessed from when they post (source guess).
+    "CREATE TABLE IF NOT EXISTS zones (user_id TEXT PRIMARY KEY, zone TEXT NOT NULL, source TEXT NOT NULL, updated_at BIGINT NOT NULL)",
     // Turns imp runs later on its own: reminders and recurring posts. A one-off row goes when it runs; a recurring one moves to its next time.
     "CREATE TABLE IF NOT EXISTS schedules (
        id BIGSERIAL PRIMARY KEY,
@@ -519,6 +521,52 @@ impl Db {
             )
             .await?;
         Ok(rows.iter().map(|row| (text(row, 0), text(row, 1))).collect())
+    }
+
+    /// A person's zone and where it came from (set or guess), when known.
+    pub async fn zone(&self, user: &str) -> Result<Option<(String, String)>> {
+        let rows = self.query(SqlAccess::Read, "imp.zone", "SELECT zone, source FROM zones WHERE user_id = $1", &[user]).await?;
+        Ok(rows.first().map(|row| (text(row, 0), text(row, 1))))
+    }
+
+    /// Keeps a person's zone; an unknown zone name is an error.
+    pub async fn set_zone(&self, user: &str, zone: &str, source: &str, now: i64) -> Result<()> {
+        let unknown = || format!("{zone} is not an IANA zone name such as America/Chicago or Europe/London");
+        // Postgres reads UTC+5-style names backwards (POSIX), so only area/city names and UTC pass.
+        if zone != "UTC" && !zone.contains('/') {
+            return Err(unknown());
+        }
+        self.local(now, zone).await.map_err(|_| unknown())?;
+        self.query(
+            SqlAccess::Write,
+            "imp.set_zone",
+            "INSERT INTO zones (user_id, zone, source, updated_at) VALUES ($1, $2, $3, $4::bigint)
+             ON CONFLICT (user_id) DO UPDATE SET zone = excluded.zone, source = excluded.source, updated_at = excluded.updated_at",
+            &[user, zone, source, &now.to_string()],
+        )
+        .await
+        .map(drop)
+    }
+
+    pub async fn clear_zone(&self, user: &str) -> Result<()> {
+        self.query(SqlAccess::Write, "imp.clear_zone", "DELETE FROM zones WHERE user_id = $1", &[user]).await.map(drop)
+    }
+
+    /// A time in a zone, as "Tue 2026-12-08 12:57 UTC-05:00".
+    pub async fn local(&self, millis: i64, zone: &str) -> Result<String> {
+        let rows = self
+            .query(
+                SqlAccess::Read,
+                "imp.local",
+                "SELECT to_char(to_timestamp($1::bigint / 1000.0) AT TIME ZONE $2, 'Dy YYYY-MM-DD HH24:MI'),
+                        (extract(epoch FROM (to_timestamp($1::bigint / 1000.0) AT TIME ZONE $2) - (to_timestamp($1::bigint / 1000.0) AT TIME ZONE 'UTC')) / 60)::bigint::text",
+                &[&millis.to_string(), zone],
+            )
+            .await?;
+        let row = rows.first().ok_or("no time")?;
+        let minutes: i64 = text(row, 1).parse().map_err(|_| "bad offset".to_owned())?;
+        let sign = if minutes < 0 { '-' } else { '+' };
+        Ok(format!("{} UTC{sign}{:02}:{:02}", text(row, 0), minutes.abs() / 60, minutes.abs() % 60))
     }
 
     pub async fn notes_seen(&self, session: &str) -> Result<String> {
@@ -965,6 +1013,17 @@ mod tests {
 
             let turn = PendingTurn { channel_id: "c".into(), images: vec!["data:x".into()], prompt: "hi".into(), request_id: "r".into(), thread_id: "t".into() };
             db.start_turn(&turn, 1).await.unwrap();
+
+            let winter = 1_765_216_620_000; // 2025-12-08T17:57:00Z
+            assert_eq!(db.local(winter, "America/New_York").await.unwrap(), "Mon 2025-12-08 12:57 UTC-05:00");
+            assert_eq!(db.local(winter, "Asia/Kolkata").await.unwrap(), "Mon 2025-12-08 23:27 UTC+05:30");
+            assert!(db.set_zone("u1", "Mars/Olympus", "set", 1).await.is_err());
+            assert!(db.set_zone("u1", "EST", "set", 1).await.is_err());
+            db.set_zone("u1", "Europe/London", "guess", 1).await.unwrap();
+            db.set_zone("u1", "America/Chicago", "set", 2).await.unwrap();
+            assert_eq!(db.zone("u1").await.unwrap(), Some(("America/Chicago".into(), "set".into())));
+            db.clear_zone("u1").await.unwrap();
+            assert_eq!(db.zone("u1").await.unwrap(), None);
             assert_eq!(db.pending_turns().await.unwrap(), [turn]);
             db.finish_turn("r", "c", TurnStatus::Delivered, 2).await.unwrap();
             assert!(db.pending_turns().await.unwrap().is_empty());

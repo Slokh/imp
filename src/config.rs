@@ -42,6 +42,8 @@ pub struct Config {
     pub reader_model: String,
     pub search_model: String,
     pub thinking: Thinking,
+    /// The zone for people who have none set or guessed, such as America/New_York.
+    pub time_zone: String,
 }
 
 impl Config {
@@ -78,6 +80,7 @@ impl Config {
             idle: std::time::Duration::from_secs(number("IMP_IDLE_MINUTES", 10)? * 60),
             model: Model::parse(&env("IMP_MODEL").unwrap_or_else(|| "claude-haiku-5-5".to_owned())).map_err(|error| format!("IMP_MODEL: {error}"))?,
             reader_model: env("IMP_READER_MODEL").unwrap_or_else(|| "claude-haiku-5-5".to_owned()),
+            time_zone: env("IMP_TIME_ZONE").filter(|zone| !zone.is_empty()).unwrap_or_else(|| "America/New_York".to_owned()),
             search_model: env("IMP_SEARCH_MODEL").unwrap_or_else(|| "claude-sonnet-5-5".to_owned()),
             thinking: env("IMP_THINKING")
                 .unwrap_or_else(|| "low".to_owned())

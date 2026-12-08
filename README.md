@@ -37,7 +37,7 @@ Discord gateway event
 | Model (`claude-haiku-5-5`, low thinking) | about $0.0005–0.002 a turn in tests |
 | Web search (`claude-sonnet-5-5` plus Anthropic's search fee) | per search, only when the model searches |
 
-Every turn logs its `cost` in dollars and the tools it called as JSON on stdout; each search logs its own token usage (`web.call`). Change the models with `IMP_MODEL`, `IMP_THINKING` and `IMP_SEARCH_MODEL`.
+Every turn logs its `cost` in dollars and the tools it called as JSON on stdout; each search logs its own token usage (`web.call`). Change the models with `IMP_MODEL`, `IMP_THINKING` and `IMP_SEARCH_MODEL`. People without a zone of their own (set with the `time_zone` tool, or guessed from when they post) get `IMP_TIME_ZONE`, America/New_York by default.
 
 ## Setup
 
