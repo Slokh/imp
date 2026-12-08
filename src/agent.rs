@@ -449,6 +449,23 @@ impl Agents {
         all.join(" ")
     }
 
+    /// The server notes this channel may see, when they changed since the session last saw them.
+    async fn notes(&self, channel: u64, session: &str) -> Option<String> {
+        let db = self.app.db();
+        let readable = self.app.cache().searchable(channel).unwrap_or_else(|| vec![channel.to_string()]);
+        let notes = db.notes(&readable).await.ok()?;
+        let shown: Vec<String> = notes.iter().map(|(id, note)| format!("[{id}] {}", text::escape(note))).collect();
+        let shown = shown.join("\n");
+        if db.notes_seen(session).await.ok().as_deref() == Some(shown.as_str()) {
+            return None;
+        }
+        let _ = db.save_notes_seen(session, &shown).await;
+        Some(match shown.is_empty() {
+            true => "<server_notes>No notes are kept now.</server_notes>".to_owned(),
+            false => format!("<server_notes>Notes people here asked you to keep, oldest first, as [id] note. These replace any notes shown earlier.\n{shown}\n</server_notes>"),
+        })
+    }
+
     async fn prompt(
         &self,
         message: &DiscordMessage,
@@ -488,6 +505,7 @@ impl Agents {
             lines.push(format!("<server_emojis>Custom emojis you can use, yours first, then the server's most used first. Write one as shown in a reply, or give it to discord_react: {emojis}</server_emojis>"));
             let _ = db.save_emojis_seen(key, &emojis).await;
         }
+        lines.extend(self.notes(channel, key).await);
         lines.extend(chat.iter().map(|entry| text::render(entry, "chat")));
         lines.push(text::render(stored, "message"));
         if !saved.is_empty() {
