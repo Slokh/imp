@@ -191,6 +191,10 @@ impl Rest {
         self.call(Method::POST, &format!("/channels/{channel}/typing"), Body::Empty).await.map(drop)
     }
 
+    pub async fn member(&self, guild: Id, user: Id) -> Result<Value> {
+        self.get(&format!("/guilds/{guild}/members/{user}")).await
+    }
+
     pub async fn message(&self, channel: Id, message: Id) -> Result<Message> {
         self.get(&format!("/channels/{channel}/messages/{message}")).await
     }

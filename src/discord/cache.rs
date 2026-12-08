@@ -3,6 +3,7 @@ use std::collections::{HashMap, HashSet};
 use twilight_model::{
     channel::{
         Channel, ChannelType, Message,
+        message::sticker::StickerFormatType,
         permission_overwrite::{PermissionOverwrite, PermissionOverwriteType},
     },
     gateway::{
@@ -417,6 +418,69 @@ fn emojis(list: &[twilight_model::guild::Emoji]) -> Vec<String> {
         .collect()
 }
 
+/// A file a message carries: an attachment (its own or one in a message it forwards),
+/// or a custom emoji or sticker in it, which Discord serves as an image.
+pub struct Carried {
+    pub name: String,
+    pub url: String,
+}
+
+/// Custom emojis beyond this many in one message are left out.
+const CARRIED_EMOJIS: usize = 8;
+
+pub fn carried(message: &Message) -> Vec<Carried> {
+    let forwarded: Vec<Carried> = message
+        .message_snapshots
+        .iter()
+        .filter_map(|snapshot| serde_json::to_value(snapshot).ok())
+        .flat_map(|snapshot| snapshot["message"]["attachments"].as_array().cloned().unwrap_or_default())
+        .filter_map(|file| Some(Carried { name: file["filename"].as_str()?.to_owned(), url: file["url"].as_str()?.to_owned() }))
+        .collect();
+    let mut files: Vec<Carried> = message.attachments.iter().map(|file| Carried { name: file.filename.clone(), url: file.url.clone() }).collect();
+    files.extend(forwarded);
+    for (name, id) in custom_emojis(&message.content).into_iter().take(CARRIED_EMOJIS) {
+        files.push(Carried { name: format!("emoji-{name}.png"), url: format!("https://cdn.discordapp.com/emojis/{id}.png") });
+    }
+    for sticker in &message.sticker_items {
+        let extension = match sticker.format_type {
+            StickerFormatType::Png | StickerFormatType::Apng => "png",
+            StickerFormatType::Gif => "gif",
+            _ => continue,
+        };
+        let name: String = sticker.name.chars().map(|character| if character.is_ascii_alphanumeric() { character } else { '_' }).take(40).collect();
+        files.push(Carried { name: format!("sticker-{name}.{extension}"), url: format!("https://media.discordapp.net/stickers/{}.{extension}", sticker.id) });
+    }
+    files
+}
+
+/// The custom emojis written in a message, as (name, id), each once. Animated ones
+/// come as their first frame.
+fn custom_emojis(content: &str) -> Vec<(String, u64)> {
+    let mut found: Vec<(String, u64)> = Vec::new();
+    for piece in content.split('<').skip(1) {
+        let Some((token, _)) = piece.split_once('>') else { continue };
+        let Some(rest) = token.strip_prefix("a:").or_else(|| token.strip_prefix(':')) else { continue };
+        let Some((name, id)) = rest.split_once(':') else { continue };
+        let Ok(id) = id.parse::<u64>() else { continue };
+        let valid = !name.is_empty() && name.chars().all(|character| character.is_ascii_alphanumeric() || character == '_');
+        if valid && !found.iter().any(|(_, seen)| *seen == id) {
+            found.push((name.to_owned(), id));
+        }
+    }
+    found
+}
+
+/// A member's picture: their server avatar, else their own, else Discord's default.
+pub fn avatar_url(guild: Id, member: &serde_json::Value) -> Option<String> {
+    let user = &member["user"];
+    let id = user["id"].as_str()?;
+    Some(match (member["avatar"].as_str(), user["avatar"].as_str()) {
+        (Some(hash), _) => format!("https://cdn.discordapp.com/guilds/{guild}/users/{id}/avatars/{hash}.png?size=1024"),
+        (None, Some(hash)) => format!("https://cdn.discordapp.com/avatars/{id}/{hash}.png?size=1024"),
+        (None, None) => format!("https://cdn.discordapp.com/embed/avatars/{}.png", (id.parse::<u64>().ok()? >> 22) % 6),
+    })
+}
+
 fn with_previews(mut content: String, message: &Message) -> String {
     for embed in &message.embeds {
         let parts: Vec<&str> = [embed.title.as_deref(), embed.description.as_deref()].into_iter().flatten().filter(|part| !part.trim().is_empty()).collect();
@@ -510,7 +574,7 @@ fn user_name(user: &User) -> String {
 
 #[cfg(test)]
 mod tests {
-    use serde_json::json;
+    use serde_json::{Value, json};
 
     use super::*;
 
@@ -576,6 +640,24 @@ mod tests {
             "attachments": [], "embeds": [], "pinned": false, "type": 0,
         }))
         .unwrap()
+    }
+
+    #[test]
+    fn a_message_carries_its_custom_emojis_once_but_not_mentions() {
+        let found = custom_emojis("look <:pepe_hi:123> <a:dance:456> <@789> <#5> <:pepe_hi:123> <:bad name:7> <:x:notid>");
+        assert_eq!(found, vec![("pepe_hi".to_owned(), 123), ("dance".to_owned(), 456)]);
+        let files = carried(&message("draw <a:dance:456> as a knight", &[]));
+        assert_eq!(files.len(), 1);
+        assert_eq!(files[0].name, "emoji-dance.png");
+        assert_eq!(files[0].url, "https://cdn.discordapp.com/emojis/456.png");
+    }
+
+    #[test]
+    fn avatars_prefer_the_server_one_then_the_users_then_the_default() {
+        let member = |server: Value, own: Value| json!({ "avatar": server, "user": { "id": "1000000000000000000", "avatar": own } });
+        assert_eq!(avatar_url(9, &member(json!("s"), json!("u"))).unwrap(), "https://cdn.discordapp.com/guilds/9/users/1000000000000000000/avatars/s.png?size=1024");
+        assert_eq!(avatar_url(9, &member(Value::Null, json!("u"))).unwrap(), "https://cdn.discordapp.com/avatars/1000000000000000000/u.png?size=1024");
+        assert_eq!(avatar_url(9, &member(Value::Null, Value::Null)).unwrap(), format!("https://cdn.discordapp.com/embed/avatars/{}.png", (1000000000000000000u64 >> 22) % 6));
     }
 
     #[test]
