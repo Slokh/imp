@@ -31,6 +31,10 @@ pub struct Image {
     pub cost: f64,
 }
 
+const SIZE: &str = "2K";
+/// The aspect ratios both providers take.
+pub const ASPECTS: [&str; 10] = ["1:1", "2:3", "3:2", "3:4", "4:3", "4:5", "5:4", "9:16", "16:9", "21:9"];
+
 impl Images {
     pub fn model(&self) -> &str {
         &self.model
@@ -41,14 +45,16 @@ impl Images {
         Ok(Self { backend, client, key, model })
     }
 
-    pub async fn generate(&self, prompt: &str, references: &[(String, Vec<u8>)]) -> Result<Image, String> {
+    /// Makes one image at 2K (1K is the provider default, and looks soft in chat), in aspect, such as 16:9, or 1:1.
+    pub async fn generate(&self, prompt: &str, references: &[(String, Vec<u8>)], aspect: Option<&str>) -> Result<Image, String> {
+        let aspect = aspect.unwrap_or("1:1");
         let request = match self.backend {
             Backend::Gemini => {
                 let mut parts = vec![json!({ "text": prompt })];
                 parts.extend(references.iter().map(|(mime, bytes)| json!({ "inline_data": { "data": text::base64(bytes), "mime_type": mime } })));
                 let body = json!({
                     "contents": [{ "parts": parts, "role": "user" }],
-                    "generationConfig": { "responseModalities": ["IMAGE", "TEXT"] },
+                    "generationConfig": { "responseModalities": ["IMAGE", "TEXT"], "imageConfig": { "aspectRatio": aspect, "imageSize": SIZE } },
                 });
                 self.client
                     .post(format!("{GEMINI}/{}:generateContent", self.model))
@@ -64,6 +70,7 @@ impl Images {
                 let body = json!({
                     "model": self.model,
                     "modalities": ["image", "text"],
+                    "image_config": { "aspect_ratio": aspect, "image_size": SIZE },
                     "messages": [{ "role": "user", "content": content }],
                 });
                 self.client.post(OPENROUTER).header("authorization", format!("Bearer {}", self.key)).json(&body).send()
