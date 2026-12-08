@@ -68,6 +68,7 @@ fn output_schema(name: &str) -> Value {
         "discord_profile" => json!({ "type": "object", "properties": { "changed": { "type": "array", "items": { "type": "string" } }, "errors": { "type": "array", "items": { "type": "string" } } } }),
         "discord_message" => json!({ "type": "object", "properties": { "done": { "type": "boolean" } } }),
         "discord_emoji" => json!({ "type": "object", "properties": { "emoji": { "type": "string", "description": "Write this in replies, or give it to discord_react." } } }),
+        "report_issue" => json!({ "type": "object", "properties": { "id": { "type": "string" } } }),
         "fetch_url" => json!({ "type": "object", "properties": { "path": { "type": "string" }, "bytes": { "type": "integer" }, "type": { "type": ["string", "null"] } } }),
         "schedule" => json!({ "type": "object", "properties": {
             "id": { "type": "string" },
@@ -231,6 +232,16 @@ fn definitions() -> Vec<(&'static str, &'static str, Value)> {
             }),
         ),
         (
+            "report_issue",
+            "Pass a problem or wish about you to your maintainer: something you got wrong or could not do, a bug, or a change someone wants in how you work \
+             (\"fix yourself\", \"you should be able to...\"). They read these and change your code. Write what happened, what was expected, and the message or request it came from.",
+            json!({
+                "type": "object",
+                "properties": { "text": { "type": "string", "maxLength": 4000 } },
+                "required": ["text"],
+            }),
+        ),
+        (
             "fetch_url",
             "Download a public file by its link (an image, a JSON or CSV file, up to 20 MB) into your workspace under downloads/. \
              Use it to get a real picture of someone or something before generate_image (give the saved path in images), to look at an image (Read it), \
@@ -342,6 +353,7 @@ pub async fn call(app: &App, turn: &Turn, name: &str, input: &Value) -> Result<V
         "server_memory" => memory(app, turn, input).await,
         "schedule" => schedule(app, turn, input).await,
         "fetch_url" => fetch_url(turn, input).await,
+        "report_issue" => report_issue(app, turn, input).await,
         "attach_file" => attach(turn, input).await,
         _ => Err(format!("unknown tool {name}")),
     }
@@ -713,6 +725,14 @@ async fn memory(app: &App, turn: &Turn, input: &Value) -> Result<Value, String> 
         }
         _ => Err("action must be remember or forget".into()),
     }
+}
+
+async fn report_issue(app: &App, turn: &Turn, input: &Value) -> Result<Value, String> {
+    let report = string(input, "text").ok_or("text is required")?;
+    let author = requester(app, turn).await.map(|message| message.author_id).unwrap_or_default();
+    let id = app.db().save_feedback(&turn.channel.to_string(), &author, &turn.request.to_string(), report, crate::agent::now()).await?;
+    crate::log(json!({ "event": "feedback.saved", "id": id, "request": turn.request }));
+    Ok(json!({ "id": id }))
 }
 
 async fn fetch_url(turn: &Turn, input: &Value) -> Result<Value, String> {

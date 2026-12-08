@@ -76,7 +76,7 @@ pub struct PendingTurn {
 
 pub type Result<T> = std::result::Result<T, String>;
 
-const SCHEMA: [&str; 30] = [
+const SCHEMA: [&str; 31] = [
     "CREATE TABLE IF NOT EXISTS messages (
        id TEXT PRIMARY KEY,
        guild_id TEXT,
@@ -165,6 +165,15 @@ const SCHEMA: [&str; 30] = [
        created_at BIGINT NOT NULL
      )",
     "CREATE INDEX IF NOT EXISTS schedules_due ON schedules (due_at)",
+    // What people report as broken or want changed in imp, for its maintainer (scripts/debug.sh feedback).
+    "CREATE TABLE IF NOT EXISTS feedback (
+       id BIGSERIAL PRIMARY KEY,
+       channel_id TEXT NOT NULL,
+       author_id TEXT NOT NULL,
+       request_id TEXT NOT NULL,
+       text TEXT NOT NULL,
+       created_at BIGINT NOT NULL
+     )",
 ];
 
 /// Schedules one server may keep at once.
@@ -511,6 +520,19 @@ impl Db {
         )
         .await
         .map(drop)
+    }
+
+    pub async fn save_feedback(&self, channel: &str, author: &str, request: &str, report: &str, now: i64) -> Result<String> {
+        let report: String = report.chars().take(ROW_CHARS).collect();
+        let rows = self
+            .query(
+                SqlAccess::Write,
+                "imp.save_feedback",
+                "INSERT INTO feedback (channel_id, author_id, request_id, text, created_at) VALUES ($1, $2, $3, $4, $5::bigint) RETURNING id::text",
+                &[channel, author, request, &report, &now.to_string()],
+            )
+            .await?;
+        Ok(rows.first().map(|row| text(row, 0)).unwrap_or_default())
     }
 
     /// Saves a schedule unless the server already has SCHEDULES; its id, or None when full.
@@ -875,6 +897,9 @@ mod tests {
             assert!(!db.cancel_schedule(&id, &["1002".to_owned()]).await.unwrap());
             assert!(db.cancel_schedule(&id, &allowed).await.unwrap());
             assert!(db.due_schedules(i64::MAX).await.unwrap().is_empty());
+
+            assert!(!db.save_feedback("1001", "u1", "r", "search misses threads", 1).await.unwrap().is_empty());
+            assert!(db.read_only(&allowed, "SELECT count(*) FROM imp.feedback").await.is_err());
         });
     }
 }
