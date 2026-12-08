@@ -4,6 +4,7 @@ mod archive;
 mod config;
 mod db;
 mod discord;
+mod fetch;
 mod image;
 mod postgres;
 mod render;
