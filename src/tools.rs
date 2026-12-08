@@ -1058,8 +1058,13 @@ fn channel(app: &App, turn: &Turn, allowed: &[String], reference: &str) -> Resul
 }
 
 fn view(app: &App, message: &Message, text: &str) -> Value {
-    let guild = message.guild_id.clone().unwrap_or_default();
     let channel_id: Id = message.channel_id.parse().unwrap_or_default();
+    let guild = message
+        .guild_id
+        .clone()
+        .filter(|guild| !guild.is_empty())
+        .or_else(|| app.cache().guild_of(channel_id).map(|guild| guild.id.to_string()))
+        .unwrap_or_default();
     let channel = app
         .cache()
         .guild_of(channel_id)

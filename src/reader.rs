@@ -83,6 +83,8 @@ impl Reader {
             "messages": [{ "content": format!("<messages>\n{messages}</messages>\n\nQuestion: {question}"), "role": "user" }],
             "model": self.model,
             "system": INSTRUCTIONS,
+            // Claude models think by default, and on a long chunk the thinking used all of max_tokens and left no notes.
+            "thinking": { "type": "disabled" },
         });
         let request = self
             .client
@@ -103,6 +105,9 @@ impl Reader {
         let reply: Value = serde_json::from_str(&reply).map_err(|error| error.to_string())?;
         crate::log(json!({ "event": "reader.call", "model": self.model, "usage": reply["usage"] }));
         let notes: String = reply["content"].as_array().into_iter().flatten().filter_map(|block| block["text"].as_str()).collect();
+        if notes.trim().is_empty() {
+            return Err(format!("the reader returned no notes (stop_reason {})", reply["stop_reason"]));
+        }
         Ok((notes, crate::web::cost(&reply)))
     }
 }
