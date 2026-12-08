@@ -182,13 +182,17 @@ fn definitions() -> Vec<(&'static str, &'static str, Value)> {
         (
             "generate_image",
             "Generate an image from a text prompt, or edit or combine images you give it, and attach the result to your reply (no attach_file needed). \
-             Write a full, specific prompt: subject, style, composition and any text in the image.",
+             Write the prompt as a described scene in full sentences, not a list of keywords: subject and action, place, composition, then style. \
+             For photos, name the camera details (lens such as 35mm or 85mm, aperture, angle), the light (source, direction, color temperature) and a film stock or medium; \
+             say what you want rather than what you don't (an empty street, not no cars); put any text that should appear in quotes with its font or style. \
+             To fix part of an image, give it back in images and ask for only that change, saying what stays the same.",
             json!({
                 "type": "object",
                 "properties": {
                     "prompt": { "type": "string", "maxLength": 4000 },
                     "images": { "type": "array", "items": { "type": "string" }, "maxItems": 4, "description": "Workspace paths of images to edit or use as references." },
                     "name": { "type": "string", "description": "File name for the result, without an extension." },
+                    "aspect_ratio": { "type": "string", "enum": crate::image::ASPECTS, "description": "Shape of the image (default 1:1): 16:9 or 21:9 for scenes and landscapes, 4:5 or 9:16 for portraits and phone wallpapers." },
                 },
                 "required": ["prompt"],
             }),
@@ -645,7 +649,8 @@ async fn image(app: &App, turn: &Turn, input: &Value) -> Result<Value, String> {
         };
         references.push((mime.to_owned(), bytes));
     }
-    let made = images.generate(prompt, &references).await?;
+    let aspect = string(input, "aspect_ratio").filter(|aspect| crate::image::ASPECTS.contains(aspect));
+    let made = images.generate(prompt, &references, aspect).await?;
     app.web.charge(&turn.session, made.cost);
     let stem = string(input, "name").map_or_else(|| format!("image-{}", crate::agent::now()), |name| name.replace(['/', '.'], "_"));
     let name = format!("{stem}.{}", made.extension);
