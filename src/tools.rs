@@ -68,6 +68,7 @@ fn output_schema(name: &str) -> Value {
         "discord_profile" => json!({ "type": "object", "properties": { "changed": { "type": "array", "items": { "type": "string" } }, "errors": { "type": "array", "items": { "type": "string" } } } }),
         "discord_message" => json!({ "type": "object", "properties": { "done": { "type": "boolean" } } }),
         "discord_emoji" => json!({ "type": "object", "properties": { "emoji": { "type": "string", "description": "Write this in replies, or give it to discord_react." } } }),
+        "server_memory" => json!({ "type": "object", "properties": { "id": { "type": "string" }, "remembered": { "type": "boolean" }, "forgot": { "type": "boolean" } } }),
         _ => json!({ "type": "object", "properties": { "attached": { "type": "string" }, "bytes": { "type": "integer" } } }),
     }
 }
@@ -223,6 +224,21 @@ fn definitions() -> Vec<(&'static str, &'static str, Value)> {
             }),
         ),
         (
+            "server_memory",
+            "Keep a short note for later conversations in this server, or forget one. Remember only what someone asks you to remember, or a lasting fact, \
+             preference, running joke or decision they clearly want kept. Notes appear in <server_notes> in every conversation in channels that can read \
+             the one the note was made in, so never keep secrets or anything private. Forget a note by its id when someone asks or it is no longer true.",
+            json!({
+                "type": "object",
+                "properties": {
+                    "action": { "type": "string", "enum": ["remember", "forget"] },
+                    "text": { "type": "string", "maxLength": crate::db::NOTE_CHARS, "description": "The note to keep, for remember: one fact, in plain words, naming who it is about." },
+                    "id": { "type": "string", "description": "The note's id from <server_notes>, for forget." },
+                },
+                "required": ["action"],
+            }),
+        ),
+        (
             "attach_file",
             "Attach a workspace file (an image, chart, CSV or document you made) to your reply. Images from generate_image are attached already.",
             json!({
@@ -285,6 +301,7 @@ pub async fn call(app: &App, turn: &Turn, name: &str, input: &Value) -> Result<V
         "discord_profile" => profile(app, turn, input).await,
         "discord_message" => own_message(app, turn, input).await,
         "discord_emoji" => emoji(app, turn, input).await,
+        "server_memory" => memory(app, turn, input).await,
         "attach_file" => attach(turn, input).await,
         _ => Err(format!("unknown tool {name}")),
     }
@@ -620,6 +637,42 @@ async fn emoji(app: &App, turn: &Turn, input: &Value) -> Result<Value, String> {
     Ok(json!({ "emoji": created }))
 }
 
+/// The message this turn answers, from the archive; None for a turn nobody's message started.
+async fn requester(app: &App, turn: &Turn) -> Option<Message> {
+    if turn.request == 0 {
+        return None;
+    }
+    app.db().message(&turn.request.to_string()).await.ok().flatten()
+}
+
+async fn memory(app: &App, turn: &Turn, input: &Value) -> Result<Value, String> {
+    match string(input, "action") {
+        Some("remember") => {
+            let note = string(input, "text").ok_or("text is required to remember")?;
+            let guild = app.cache().guild_of(turn.channel).map(|guild| guild.id).ok_or("This channel is in no server")?;
+            let author = requester(app, turn).await.map(|message| message.author_id).unwrap_or_default();
+            let id = app
+                .db()
+                .remember(&guild.to_string(), &turn.channel.to_string(), &author, note, crate::agent::now())
+                .await?
+                .ok_or(format!("This server already keeps {} notes; forget some first", crate::db::NOTES))?;
+            crate::log(json!({ "event": "note.kept", "id": id, "request": turn.request }));
+            Ok(json!({ "id": id, "remembered": true }))
+        }
+        Some("forget") => {
+            let id = string(input, "id").ok_or("id is required to forget")?;
+            let mut channels = turn.searchable(app);
+            channels.push(turn.channel.to_string());
+            let forgot = app.db().forget(id.trim_matches(['[', ']']), &channels).await?;
+            if !forgot {
+                return Err(format!("No note {id} is kept here"));
+            }
+            crate::log(json!({ "event": "note.forgotten", "id": id, "request": turn.request }));
+            Ok(json!({ "id": id, "forgot": true }))
+        }
+        _ => Err("action must be remember or forget".into()),
+    }
+}
 
 /// The image type from the file's first bytes, so a mislabeled file still uploads correctly.
 fn image_type(bytes: &[u8]) -> Option<&'static str> {

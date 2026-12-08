@@ -76,7 +76,7 @@ pub struct PendingTurn {
 
 pub type Result<T> = std::result::Result<T, String>;
 
-const SCHEMA: [&str; 26] = [
+const SCHEMA: [&str; 28] = [
     "CREATE TABLE IF NOT EXISTS messages (
        id TEXT PRIMARY KEY,
        guild_id TEXT,
@@ -142,7 +142,23 @@ const SCHEMA: [&str; 26] = [
               AND channel_id IN (SELECT unnest(string_to_array(current_setting(''imp.channels'', true), '','')))'
            USING pattern;
        END $$",
+    // Server memory: notes people ask imp to keep. A note shows in every channel that can read the one it was made in.
+    "CREATE TABLE IF NOT EXISTS notes (
+       id BIGSERIAL PRIMARY KEY,
+       guild_id TEXT NOT NULL,
+       channel_id TEXT NOT NULL,
+       author_id TEXT NOT NULL,
+       text TEXT NOT NULL,
+       created_at BIGINT NOT NULL
+     )",
+    "ALTER TABLE sessions ADD COLUMN IF NOT EXISTS notes TEXT NOT NULL DEFAULT ''",
 ];
+
+/// Notes one server may keep, and the longest one.
+pub const NOTES: usize = 200;
+pub const NOTE_CHARS: usize = 300;
+/// The latest notes a prompt shows.
+const NOTES_SHOWN: usize = 60;
 
 pub const READ_ROWS: usize = 200;
 /// Longest row text read back, so one huge value can't fill imp's memory.
@@ -402,6 +418,64 @@ impl Db {
         .map(drop)
     }
 
+    /// Keeps a note unless the server already has NOTES of them; its id, or None when full.
+    pub async fn remember(&self, guild: &str, channel: &str, author: &str, note: &str, now: i64) -> Result<Option<String>> {
+        let note: String = note.chars().take(NOTE_CHARS).collect();
+        let rows = self
+            .query(
+                SqlAccess::Write,
+                "imp.remember",
+                "INSERT INTO notes (guild_id, channel_id, author_id, text, created_at)
+                 SELECT $1, $2, $3, $4, $5::bigint WHERE (SELECT count(*) FROM notes WHERE guild_id = $1) < $6::bigint
+                 RETURNING id::text",
+                &[guild, channel, author, &note, &now.to_string(), &NOTES.to_string()],
+            )
+            .await?;
+        Ok(rows.first().map(|row| text(row, 0)))
+    }
+
+    /// Drops a note made in one of these channels; false when there is none.
+    pub async fn forget(&self, id: &str, channels: &[String]) -> Result<bool> {
+        let rows = self
+            .query(
+                SqlAccess::Write,
+                "imp.forget",
+                "DELETE FROM notes WHERE id::text = $1 AND channel_id = ANY($2::text[]) RETURNING id::text",
+                &[id, &array(channels)],
+            )
+            .await?;
+        Ok(!rows.is_empty())
+    }
+
+    /// The latest notes made in these channels, oldest first, as (id, text).
+    pub async fn notes(&self, channels: &[String]) -> Result<Vec<(String, String)>> {
+        let rows = self
+            .query(
+                SqlAccess::Read,
+                "imp.notes",
+                "SELECT id::text, text FROM (SELECT id, text FROM notes WHERE channel_id = ANY($1::text[]) ORDER BY id DESC LIMIT $2::bigint) latest ORDER BY id",
+                &[&array(channels), &NOTES_SHOWN.to_string()],
+            )
+            .await?;
+        Ok(rows.iter().map(|row| (text(row, 0), text(row, 1))).collect())
+    }
+
+    pub async fn notes_seen(&self, session: &str) -> Result<String> {
+        let rows = self.query(SqlAccess::Read, "imp.notes_seen", "SELECT notes FROM sessions WHERE channel_id = $1", &[session]).await?;
+        Ok(rows.first().map(|row| text(row, 0)).unwrap_or_default())
+    }
+
+    pub async fn save_notes_seen(&self, session: &str, notes: &str) -> Result<()> {
+        self.query(
+            SqlAccess::Write,
+            "imp.save_notes_seen",
+            "INSERT INTO sessions (channel_id, seen_at, notes) VALUES ($1, 0, $2) ON CONFLICT (channel_id) DO UPDATE SET notes = excluded.notes",
+            &[session, notes],
+        )
+        .await
+        .map(drop)
+    }
+
     pub async fn start_turn(&self, turn: &PendingTurn, now: i64) -> Result<()> {
         let images = serde_json::to_string(&turn.images).unwrap_or_else(|_| "[]".to_owned());
         self.query(
@@ -655,6 +729,16 @@ mod tests {
             assert_eq!(events[0][0].as_deref(), Some("402"));
             assert_eq!(events[1][1].as_deref(), Some(ROW_CHARS.to_string().as_str()));
             assert!(db.read_only(&allowed, "SELECT count(*) FROM imp.events").await.is_err());
+
+            let kept = db.remember("g1", "1001", "u1", "pizza friday", 1).await.unwrap().unwrap();
+            db.remember("g1", "1002", "u1", "mods only", 2).await.unwrap().unwrap();
+            assert_eq!(db.notes(&allowed).await.unwrap(), [(kept.clone(), "pizza friday".to_owned())]);
+            assert!(db.read_only(&allowed, "SELECT count(*) FROM imp.notes").await.is_err());
+            assert!(!db.forget(&kept, &["1002".to_owned()]).await.unwrap());
+            assert!(db.forget(&kept, &allowed).await.unwrap());
+            assert!(db.notes(&allowed).await.unwrap().is_empty());
+            db.save_notes_seen("s", "a").await.unwrap();
+            assert_eq!(db.notes_seen("s").await.unwrap(), "a");
         });
     }
 }
