@@ -76,7 +76,7 @@ pub struct PendingTurn {
 
 pub type Result<T> = std::result::Result<T, String>;
 
-const SCHEMA: [&str; 28] = [
+const SCHEMA: [&str; 30] = [
     "CREATE TABLE IF NOT EXISTS messages (
        id TEXT PRIMARY KEY,
        guild_id TEXT,
@@ -152,7 +152,44 @@ const SCHEMA: [&str; 28] = [
        created_at BIGINT NOT NULL
      )",
     "ALTER TABLE sessions ADD COLUMN IF NOT EXISTS notes TEXT NOT NULL DEFAULT ''",
+    // Turns imp runs later on its own: reminders and recurring posts. A one-off row goes when it runs; a recurring one moves to its next time.
+    "CREATE TABLE IF NOT EXISTS schedules (
+       id BIGSERIAL PRIMARY KEY,
+       guild_id TEXT NOT NULL,
+       channel_id TEXT NOT NULL,
+       author_id TEXT NOT NULL,
+       author_name TEXT NOT NULL,
+       due_at BIGINT NOT NULL,
+       every_ms BIGINT,
+       prompt TEXT NOT NULL,
+       created_at BIGINT NOT NULL
+     )",
+    "CREATE INDEX IF NOT EXISTS schedules_due ON schedules (due_at)",
 ];
+
+/// Schedules one server may keep at once.
+pub const SCHEDULES: usize = 25;
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Schedule {
+    pub id: String,
+    pub channel_id: String,
+    pub author_id: String,
+    pub author_name: String,
+    pub due_at: i64,
+    pub every_ms: Option<i64>,
+    pub prompt: String,
+}
+
+pub struct NewSchedule<'a> {
+    pub guild: &'a str,
+    pub channel: &'a str,
+    pub author_id: &'a str,
+    pub author_name: &'a str,
+    pub due_at: i64,
+    pub every_ms: Option<i64>,
+    pub prompt: &'a str,
+}
 
 /// Notes one server may keep, and the longest one.
 pub const NOTES: usize = 200;
@@ -476,6 +513,77 @@ impl Db {
         .map(drop)
     }
 
+    /// Saves a schedule unless the server already has SCHEDULES; its id, or None when full.
+    pub async fn add_schedule(&self, new: &NewSchedule<'_>, now: i64) -> Result<Option<String>> {
+        let every = new.every_ms.map(|every| every.to_string()).unwrap_or_default();
+        let rows = self
+            .query(
+                SqlAccess::Write,
+                "imp.add_schedule",
+                "INSERT INTO schedules (guild_id, channel_id, author_id, author_name, due_at, every_ms, prompt, created_at)
+                 SELECT $1, $2, $3, $4, $5::bigint, NULLIF($6, '')::bigint, $7, $8::bigint
+                 WHERE (SELECT count(*) FROM schedules WHERE guild_id = $1) < $9::bigint
+                 RETURNING id::text",
+                &[new.guild, new.channel, new.author_id, new.author_name, &new.due_at.to_string(), &every, new.prompt, &now.to_string(), &SCHEDULES.to_string()],
+            )
+            .await?;
+        Ok(rows.first().map(|row| text(row, 0)))
+    }
+
+    /// The schedules in these channels, soonest first.
+    pub async fn schedules(&self, channels: &[String]) -> Result<Vec<Schedule>> {
+        const SQL: &str = "SELECT id::text, channel_id, author_id, author_name, due_at::text, every_ms::text, prompt FROM schedules
+                           WHERE channel_id = ANY($1::text[]) ORDER BY due_at";
+        let rows = self.query(SqlAccess::Read, "imp.schedules", SQL, &[&array(channels)]).await?;
+        Ok(rows.iter().map(to_schedule).collect())
+    }
+
+    pub async fn cancel_schedule(&self, id: &str, channels: &[String]) -> Result<bool> {
+        let rows = self
+            .query(
+                SqlAccess::Write,
+                "imp.cancel_schedule",
+                "DELETE FROM schedules WHERE id::text = $1 AND channel_id = ANY($2::text[]) RETURNING id::text",
+                &[id, &array(channels)],
+            )
+            .await?;
+        Ok(!rows.is_empty())
+    }
+
+    pub async fn due_schedules(&self, now: i64) -> Result<Vec<Schedule>> {
+        const SQL: &str = "SELECT id::text, channel_id, author_id, author_name, due_at::text, every_ms::text, prompt FROM schedules
+                           WHERE due_at <= $1::bigint ORDER BY due_at LIMIT 20";
+        let rows = self.query(SqlAccess::Read, "imp.due_schedules", SQL, &[&now.to_string()]).await?;
+        Ok(rows.iter().map(to_schedule).collect())
+    }
+
+    /// Takes a due schedule's run: moves it to next, or drops it when there is none. False when
+    /// it was cancelled or already taken.
+    pub async fn claim_schedule(&self, schedule: &Schedule, next: Option<i64>) -> Result<bool> {
+        let due = schedule.due_at.to_string();
+        let rows = match next {
+            Some(next) => {
+                self.query(
+                    SqlAccess::Write,
+                    "imp.advance_schedule",
+                    "UPDATE schedules SET due_at = $3::bigint WHERE id::text = $1 AND due_at = $2::bigint RETURNING id::text",
+                    &[&schedule.id, &due, &next.to_string()],
+                )
+                .await?
+            }
+            None => {
+                self.query(
+                    SqlAccess::Write,
+                    "imp.end_schedule",
+                    "DELETE FROM schedules WHERE id::text = $1 AND due_at = $2::bigint RETURNING id::text",
+                    &[&schedule.id, &due],
+                )
+                .await?
+            }
+        };
+        Ok(!rows.is_empty())
+    }
+
     pub async fn start_turn(&self, turn: &PendingTurn, now: i64) -> Result<()> {
         let images = serde_json::to_string(&turn.images).unwrap_or_else(|_| "[]".to_owned());
         self.query(
@@ -589,6 +697,18 @@ fn array(values: &[String]) -> String {
 
 fn text(row: &SqlRow, index: usize) -> String {
     row.get(index).cloned().flatten().unwrap_or_default()
+}
+
+fn to_schedule(row: &SqlRow) -> Schedule {
+    Schedule {
+        id: text(row, 0),
+        channel_id: text(row, 1),
+        author_id: text(row, 2),
+        author_name: text(row, 3),
+        due_at: number(row, 4).unwrap_or_default(),
+        every_ms: number(row, 5),
+        prompt: text(row, 6),
+    }
 }
 
 fn number(row: &SqlRow, index: usize) -> Option<i64> {
@@ -739,6 +859,22 @@ mod tests {
             assert!(db.notes(&allowed).await.unwrap().is_empty());
             db.save_notes_seen("s", "a").await.unwrap();
             assert_eq!(db.notes_seen("s").await.unwrap(), "a");
+
+            let new = NewSchedule { guild: "g1", channel: "1001", author_id: "u1", author_name: "sam", due_at: 100, every_ms: Some(50), prompt: "standup" };
+            let id = db.add_schedule(&new, 1).await.unwrap().unwrap();
+            db.add_schedule(&NewSchedule { channel: "1002", due_at: 300, every_ms: None, ..new }, 1).await.unwrap().unwrap();
+            assert_eq!(db.schedules(&allowed).await.unwrap().len(), 1);
+            let due = db.due_schedules(150).await.unwrap();
+            assert_eq!((due.len(), due[0].every_ms, due[0].prompt.as_str()), (1, Some(50), "standup"));
+            assert!(db.claim_schedule(&due[0], Some(200)).await.unwrap());
+            assert!(!db.claim_schedule(&due[0], Some(200)).await.unwrap());
+            assert!(db.due_schedules(150).await.unwrap().is_empty());
+            let later = db.due_schedules(400).await.unwrap();
+            assert_eq!(later.len(), 2);
+            assert!(db.claim_schedule(&later[1], None).await.unwrap());
+            assert!(!db.cancel_schedule(&id, &["1002".to_owned()]).await.unwrap());
+            assert!(db.cancel_schedule(&id, &allowed).await.unwrap());
+            assert!(db.due_schedules(i64::MAX).await.unwrap().is_empty());
         });
     }
 }
