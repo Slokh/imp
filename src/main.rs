@@ -104,6 +104,9 @@ async fn run(backfill: bool) -> Result<(), String> {
         nanocode_executor::spawn(keep_events(Arc::clone(&app), kept));
     }
     let agents = agent::Agents::new(Arc::clone(&app), agent::runtime(&app).await?);
+    if !backfill {
+        agents.run_schedules();
+    }
 
     let (events, mut inbox) = unbounded::channel();
     let gateway = nanocode_executor::spawn(discord::gateway::run(token, gateway_url, events, outbox));

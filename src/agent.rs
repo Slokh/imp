@@ -30,6 +30,8 @@ const IMAGE_BYTES: u64 = 5 << 20;
 const ATTACHMENT_BYTES: u64 = 25 << 20;
 const TYPING: Duration = Duration::from_secs(8);
 const EMOJIS: usize = 60;
+/// How often due schedules are looked for.
+const TICK: Duration = Duration::from_secs(30);
 const FAILED: &str = "Something went wrong on my side, so I could not finish that. Try again in a moment.";
 
 pub struct Agents {
@@ -302,7 +304,7 @@ impl Agents {
             let (text, files) = match outcome {
                 Ok(done) => done,
                 Err(error) => {
-                    crate::log(json!({ "event": "turn.failed", "session": session, "channel": channel, "request": request, "error": error }));
+                    crate::log(json!({ "event": "turn.failed", "session": session, "channel": channel, "request": turn.request_id, "error": error }));
                     let _ = self.app.db().fail_turn(&turn.request_id, &error).await;
                     if let Some(open) = live.take() {
                         let _ = open.agent.shutdown().await;
@@ -310,7 +312,7 @@ impl Agents {
                     (FAILED.to_owned(), Vec::new())
                 }
             };
-            self.deliver(channel, request, &text, files).await;
+            self.deliver(channel, &turn.request_id, &text, files).await;
         }
 
         if let Some(open) = live {
@@ -403,33 +405,118 @@ impl Agents {
         .abort_handle()
     }
 
-    async fn deliver(&self, channel: Id, request: Id, text: &str, files: Vec<crate::discord::rest::File>) {
+    /// Posts a turn's first message: a reply to the message it answers, or for a scheduled
+    /// turn a new message that may ping only the person who scheduled it.
+    async fn post(&self, channel: Id, request_id: &str, content: &str, files: &[crate::discord::rest::File], nonce: &str) -> Result<Value, String> {
+        match request_id.parse::<Id>() {
+            Ok(request) if request != 0 => self.app.rest.reply(channel, request, content, files, nonce).await.map_err(|error| error.to_string()),
+            _ => {
+                let author = scheduled_author(request_id);
+                let payload = json!({
+                    "allowed_mentions": { "parse": [], "users": author.into_iter().collect::<Vec<_>>() },
+                    "content": content,
+                    "enforce_nonce": true,
+                    "nonce": nonce,
+                });
+                self.app.rest.send(channel, &payload, files).await.map_err(|error| error.to_string())
+            }
+        }
+    }
+
+    async fn deliver(&self, channel: Id, request: &str, text: &str, files: Vec<crate::discord::rest::File>) {
         let parts = text::split(text, text::REPLY_LIMIT);
+        let nonce = nonce(request);
         if !parts.is_empty() || !files.is_empty() {
             let first = parts.first().map_or("", String::as_str);
-            let nonce = format!("r{request}");
-            if let Err(error) = self.app.rest.reply(channel, request, first, &files, &nonce).await {
+            if let Err(error) = self.post(channel, request, first, &files, &nonce).await {
                 crate::log(json!({ "event": "deliver.failed", "request": request, "files": files.len(), "error": error.to_string() }));
                 if !files.is_empty() {
                     // Discord refuses an upload that is too large; the words still go out.
                     let names = files.iter().map(|file| file.name.as_str()).collect::<Vec<_>>().join(", ");
                     let note = format!("(Discord would not take {names}, most likely because it is too large to upload.)");
                     let (first, note) = if first.is_empty() { (note.as_str(), None) } else { (first, Some(note.as_str())) };
-                    if let Err(error) = self.app.rest.reply(channel, request, first, &[], &nonce).await {
-                        crate::log(json!({ "event": "deliver.failed", "request": request, "error": error.to_string() }));
+                    if let Err(error) = self.post(channel, request, first, &[], &nonce).await {
+                        crate::log(json!({ "event": "deliver.failed", "request": request, "error": error }));
                     }
                     if let Some(note) = note {
-                        let payload = json!({ "allowed_mentions": { "parse": [] }, "content": note, "enforce_nonce": true, "nonce": format!("r{request}-f") });
+                        let payload = json!({ "allowed_mentions": { "parse": [] }, "content": note, "enforce_nonce": true, "nonce": format!("{nonce}-f") });
                         let _ = self.app.rest.send(channel, &payload, &[]).await;
                     }
                 }
             }
             for (index, part) in parts.iter().enumerate().skip(1) {
-                let payload = json!({ "allowed_mentions": { "parse": [] }, "content": part, "enforce_nonce": true, "nonce": format!("r{request}-{index}") });
+                let payload = json!({ "allowed_mentions": { "parse": [] }, "content": part, "enforce_nonce": true, "nonce": format!("{nonce}-{index}") });
                 let _ = self.app.rest.send(channel, &payload, &[]).await;
             }
         }
-        let _ = self.app.db().finish_turn(&request.to_string(), &channel.to_string(), TurnStatus::Delivered, now()).await;
+        let _ = self.app.db().finish_turn(request, &channel.to_string(), TurnStatus::Delivered, now()).await;
+    }
+
+    /// Runs due schedules every TICK for as long as imp runs.
+    pub fn run_schedules(self: &Arc<Self>) {
+        let agents = Arc::clone(self);
+        nanocode_executor::spawn(async move {
+            loop {
+                nanocode_executor::sleep(TICK).await;
+                agents.tick().await;
+            }
+        });
+    }
+
+    async fn tick(self: &Arc<Self>) {
+        let now = now();
+        let due = match self.app.db().due_schedules(now).await {
+            Ok(due) => due,
+            Err(error) => return crate::log(json!({ "event": "schedule.unread", "error": error })),
+        };
+        for schedule in due {
+            let Ok(channel) = schedule.channel_id.parse::<Id>() else { continue };
+            // A channel imp can't see yet (still connecting) waits for a later tick.
+            if self.app.cache().guild_of(channel).is_none() {
+                continue;
+            }
+            let next = schedule.every_ms.map(|every| next_run(schedule.due_at, every, now));
+            match self.app.db().claim_schedule(&schedule, next).await {
+                Ok(true) => {}
+                Ok(false) => continue,
+                Err(error) => {
+                    crate::log(json!({ "event": "schedule.unclaimed", "schedule": schedule.id, "error": error }));
+                    continue;
+                }
+            }
+            let thread = format!("s{}t{}", schedule.id, schedule.due_at);
+            let session = session_id(channel, &thread, self.app.config.model.id());
+            let prompt = self.scheduled_prompt(channel, &session, &schedule, next).await;
+            let turn = PendingTurn {
+                channel_id: schedule.channel_id.clone(),
+                images: Vec::new(),
+                prompt,
+                request_id: format!("s{}.{}.{}", schedule.id, schedule.due_at, schedule.author_id),
+                thread_id: thread,
+            };
+            crate::log(json!({ "event": "schedule.run", "schedule": schedule.id, "request": turn.request_id, "late_ms": now - schedule.due_at }));
+            if let Err(error) = self.app.db().start_turn(&turn, now).await {
+                crate::log(json!({ "event": "turn.unsaved", "request": turn.request_id, "error": error }));
+            }
+            self.submit(channel, turn);
+        }
+    }
+
+    async fn scheduled_prompt(&self, channel: Id, session: &str, schedule: &crate::db::Schedule, next: Option<i64>) -> String {
+        let mut lines = self.header(channel, session).await;
+        let repeats = match (schedule.every_ms, next) {
+            (Some(every), Some(next)) => format!(" every_minutes=\"{}\" next=\"{}\"", every / 60_000, text::timestamp(next)),
+            _ => String::new(),
+        };
+        lines.push(format!(
+            "<scheduled id=\"{}\" by=\"{}\" user_id=\"{}\" due=\"{}\"{repeats}>{}</scheduled>",
+            schedule.id,
+            text::escape(&schedule.author_name),
+            schedule.author_id,
+            text::timestamp(schedule.due_at),
+            text::escape(&schedule.prompt),
+        ));
+        lines.join("\n")
     }
 
     /// A session's first prompt carries the channel's recent messages (yours from other
@@ -447,6 +534,29 @@ impl Agents {
         all.extend(server);
         all.truncate(EMOJIS);
         all.join(" ")
+    }
+
+    /// What every prompt starts with: the time, the place, and the emojis and notes when they changed.
+    async fn header(&self, channel: Id, session: &str) -> Vec<String> {
+        let place = {
+            let cache = self.app.cache();
+            let guild = cache.guild_of(channel);
+            format!(
+                "<place server=\"{}\" channel=\"#{}\" you=\"{}\"/>",
+                text::escape(guild.map_or("", |guild| guild.name.as_str())),
+                text::escape(guild.and_then(|guild| guild.channel_name(channel)).unwrap_or_default()),
+                text::escape(&cache.my_name),
+            )
+        };
+        let mut lines = vec![format!("<now>{}</now>", text::timestamp(now())), place];
+        let db = self.app.db();
+        let emojis = self.emojis(channel).await;
+        if !emojis.is_empty() && db.emojis_seen(session).await.ok().as_deref() != Some(emojis.as_str()) {
+            lines.push(format!("<server_emojis>Custom emojis you can use, yours first, then the server's most used first. Write one as shown in a reply, or give it to discord_react: {emojis}</server_emojis>"));
+            let _ = db.save_emojis_seen(session, &emojis).await;
+        }
+        lines.extend(self.notes(channel, session).await);
+        lines
     }
 
     /// The server notes this channel may see, when they changed since the session last saw them.
@@ -489,23 +599,7 @@ impl Agents {
         let chat = context(recent, ancestors, seen, &me, limit);
 
         let saved = self.save_attachments(message, session).await;
-        let place = {
-            let cache = self.app.cache();
-            let guild = cache.guild_of(channel);
-            format!(
-                "<place server=\"{}\" channel=\"#{}\" you=\"{}\"/>",
-                text::escape(guild.map_or("", |guild| guild.name.as_str())),
-                text::escape(guild.and_then(|guild| guild.channel_name(channel)).unwrap_or_default()),
-                text::escape(&cache.my_name),
-            )
-        };
-        let mut lines = vec![format!("<now>{}</now>", text::timestamp(now())), place];
-        let emojis = self.emojis(channel).await;
-        if !emojis.is_empty() && db.emojis_seen(key).await.ok().as_deref() != Some(emojis.as_str()) {
-            lines.push(format!("<server_emojis>Custom emojis you can use, yours first, then the server's most used first. Write one as shown in a reply, or give it to discord_react: {emojis}</server_emojis>"));
-            let _ = db.save_emojis_seen(key, &emojis).await;
-        }
-        lines.extend(self.notes(channel, key).await);
+        let mut lines = self.header(channel, key).await;
         lines.extend(chat.iter().map(|entry| text::render(entry, "chat")));
         lines.push(text::render(stored, "message"));
         if !saved.is_empty() {
@@ -590,6 +684,27 @@ impl Seen {
     }
 }
 
+/// A recurring schedule's next run after now, skipping runs missed while imp was down.
+fn next_run(due: i64, every: i64, now: i64) -> i64 {
+    let every = every.max(1);
+    let next = due + every;
+    if next > now { next } else { next + every * ((now - next) / every + 1) }
+}
+
+/// The Discord nonce for a turn's messages (at most 25 characters).
+fn nonce(request: &str) -> String {
+    match request.parse::<Id>() {
+        Ok(request) if request != 0 => format!("r{request}"),
+        _ => format!("s{:08x}", fingerprint(request)),
+    }
+}
+
+/// Who a scheduled turn (request id s<schedule>.<due>.<author>) may ping.
+fn scheduled_author(request: &str) -> Option<&str> {
+    let author = request.strip_prefix('s')?.rsplit('.').next()?;
+    (!author.is_empty() && author.bytes().all(|byte| byte.is_ascii_digit())).then_some(author)
+}
+
 pub fn now() -> i64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |time| time.as_millis() as i64)
 }
@@ -611,6 +726,17 @@ mod tests {
             id: id.into(),
             reply_to: reply_to.map(str::to_owned),
         }
+    }
+
+    #[test]
+    fn schedules_run_on_their_interval_and_skip_missed_runs() {
+        assert_eq!(next_run(100, 50, 120), 150);
+        assert_eq!(next_run(100, 50, 150), 200);
+        assert_eq!(next_run(100, 50, 1_000), 1_050);
+        assert_eq!(scheduled_author("s7.100.4242"), Some("4242"));
+        assert_eq!(scheduled_author("1234"), None);
+        assert_eq!(nonce("1234"), "r1234");
+        assert!(nonce("s7.1765000000000.123456789012345678").len() <= 25);
     }
 
     #[test]

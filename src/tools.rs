@@ -68,6 +68,12 @@ fn output_schema(name: &str) -> Value {
         "discord_profile" => json!({ "type": "object", "properties": { "changed": { "type": "array", "items": { "type": "string" } }, "errors": { "type": "array", "items": { "type": "string" } } } }),
         "discord_message" => json!({ "type": "object", "properties": { "done": { "type": "boolean" } } }),
         "discord_emoji" => json!({ "type": "object", "properties": { "emoji": { "type": "string", "description": "Write this in replies, or give it to discord_react." } } }),
+        "schedule" => json!({ "type": "object", "properties": {
+            "id": { "type": "string" },
+            "due": { "type": "string" },
+            "schedules": { "type": "array", "items": { "type": "object" } },
+            "cancelled": { "type": "boolean" },
+        } }),
         "server_memory" => json!({ "type": "object", "properties": { "id": { "type": "string" }, "remembered": { "type": "boolean" }, "forgot": { "type": "boolean" } } }),
         _ => json!({ "type": "object", "properties": { "attached": { "type": "string" }, "bytes": { "type": "integer" } } }),
     }
@@ -224,6 +230,22 @@ fn definitions() -> Vec<(&'static str, &'static str, Value)> {
             }),
         ),
         (
+            "schedule",
+            "Schedule a turn of your own for later in this channel: a reminder, a recurring post (a daily question, a weekly recap) or something to check at a set time. \
+             When it is due you get a turn with the prompt, and your reply is posted in this channel as a new message. List or cancel the schedules in channels this one can read.",
+            json!({
+                "type": "object",
+                "properties": {
+                    "action": { "type": "string", "enum": ["create", "list", "cancel"] },
+                    "at": { "type": "string", "description": "When it first runs, for create: an ISO time with its UTC offset, such as 2026-12-09T09:00:00-05:00." },
+                    "every_minutes": { "type": "integer", "minimum": MIN_EVERY_MINUTES, "maximum": 527_040, "description": "Repeat this often (1440 is daily, 10080 weekly); once when left out." },
+                    "prompt": { "type": "string", "maxLength": 1000, "description": "What to do when it runs, written to yourself: who asked, what to post, and whom to ping." },
+                    "id": { "type": "string", "description": "The schedule's id, for cancel." },
+                },
+                "required": ["action"],
+            }),
+        ),
+        (
             "server_memory",
             "Keep a short note for later conversations in this server, or forget one. Remember only what someone asks you to remember, or a lasting fact, \
              preference, running joke or decision they clearly want kept. Notes appear in <server_notes> in every conversation in channels that can read \
@@ -302,6 +324,7 @@ pub async fn call(app: &App, turn: &Turn, name: &str, input: &Value) -> Result<V
         "discord_message" => own_message(app, turn, input).await,
         "discord_emoji" => emoji(app, turn, input).await,
         "server_memory" => memory(app, turn, input).await,
+        "schedule" => schedule(app, turn, input).await,
         "attach_file" => attach(turn, input).await,
         _ => Err(format!("unknown tool {name}")),
     }
@@ -380,6 +403,7 @@ async fn react(app: &App, turn: &Turn, input: &Value) -> Result<Value, String> {
             }
             None => (turn.channel, reference.parse::<Id>().map_err(|_| format!("Not a message id or link: {reference}"))?),
         },
+        None if turn.request == 0 => return Err("This turn answers no message; give a message_id".into()),
         None => (turn.channel, turn.request),
     };
     app.rest.react(channel, message, emoji).await.map_err(|error| error.to_string())?;
@@ -671,6 +695,77 @@ async fn memory(app: &App, turn: &Turn, input: &Value) -> Result<Value, String> 
             Ok(json!({ "id": id, "forgot": true }))
         }
         _ => Err("action must be remember or forget".into()),
+    }
+}
+
+const MIN_EVERY_MINUTES: i64 = 60;
+const YEAR_MS: i64 = 366 * 24 * 3_600_000;
+
+async fn schedule(app: &App, turn: &Turn, input: &Value) -> Result<Value, String> {
+    let mut channels = turn.searchable(app);
+    channels.push(turn.channel.to_string());
+    match string(input, "action") {
+        Some("create") => {
+            // A scheduled turn can't schedule more, so one schedule can't multiply itself.
+            let asker = requester(app, turn).await.ok_or("Only a message from someone can create a schedule")?;
+            let now = crate::agent::now();
+            let due = time(input, "at")?.ok_or("at is required to create")?;
+            if due < now - 60_000 || due > now + YEAR_MS {
+                return Err(format!("at must be between now ({}) and a year from now", text::timestamp(now)));
+            }
+            let every = match input["every_minutes"].as_i64() {
+                Some(minutes) if minutes < MIN_EVERY_MINUTES => return Err(format!("every_minutes must be at least {MIN_EVERY_MINUTES}")),
+                Some(minutes) => Some(minutes * 60_000),
+                None => None,
+            };
+            let prompt = string(input, "prompt").ok_or("prompt is required to create")?;
+            let guild = app.cache().guild_of(turn.channel).map(|guild| guild.id).ok_or("This channel is in no server")?;
+            let (guild, channel) = (guild.to_string(), turn.channel.to_string());
+            let new = crate::db::NewSchedule {
+                guild: &guild,
+                channel: &channel,
+                author_id: &asker.author_id,
+                author_name: &asker.author_name,
+                due_at: due.max(now),
+                every_ms: every,
+                prompt: &prompt.chars().take(1000).collect::<String>(),
+            };
+            let id = app
+                .db()
+                .add_schedule(&new, now)
+                .await?
+                .ok_or(format!("This server already has {} schedules; cancel some first", crate::db::SCHEDULES))?;
+            crate::log(json!({ "event": "schedule.created", "schedule": id, "every_ms": every, "request": turn.request }));
+            Ok(json!({ "id": id, "due": text::timestamp(new.due_at) }))
+        }
+        Some("list") => {
+            let found = app.db().schedules(&channels).await?;
+            let listed: Vec<Value> = found
+                .iter()
+                .map(|schedule| {
+                    let id: Id = schedule.channel_id.parse().unwrap_or_default();
+                    let name = app.cache().guild_of(id).and_then(|guild| guild.channel_name(id).map(str::to_owned));
+                    json!({
+                        "id": schedule.id,
+                        "channel": name,
+                        "by": schedule.author_name,
+                        "due": text::timestamp(schedule.due_at),
+                        "every_minutes": schedule.every_ms.map(|every| every / 60_000),
+                        "prompt": schedule.prompt,
+                    })
+                })
+                .collect();
+            Ok(json!({ "schedules": listed }))
+        }
+        Some("cancel") => {
+            let id = string(input, "id").ok_or("id is required to cancel")?;
+            if !app.db().cancel_schedule(id, &channels).await? {
+                return Err(format!("No schedule {id} here"));
+            }
+            crate::log(json!({ "event": "schedule.cancelled", "schedule": id, "request": turn.request }));
+            Ok(json!({ "id": id, "cancelled": true }))
+        }
+        _ => Err("action must be create, list or cancel".into()),
     }
 }
 
