@@ -26,6 +26,8 @@ One session per reply chain: a top-level message starts one (`imp-<channel>-<fir
 - `scripts/debug.sh status`: deployed image, pod and restarts, recent events, failure count for the last day.
 - `scripts/debug.sh errors [since]`: every non-routine log line, kept in `imp.events` for 30 days across deploys; `logs [since] [regex]` reads the pod's own log, which starts with the pod, for the routine lines.
 - `scripts/debug.sh feedback [n]`: what people asked imp to pass on through `report_issue` (bugs, wrong answers, wished-for changes); start here when asked what to fix next.
+- `scripts/debug.sh credits`: the API key's balance, spend today, this week and month, and days left; a turn failing with HTTP 402 `billing_error` means it ran out, and imp tells people so.
+- `scripts/debug.sh costs [since]`: what turns cost, kept in `imp.turns` (`cost_usd` for the model run, `tool_cost_usd` for web search, page reads and discord_ask readers), by day, channel and person, tool, and the costliest turns.
 - `scripts/debug.sh sql '<query>'`: read-only SQL over schemas `imp` (messages, turns, sessions, channels, notes, schedules, feedback) and `nanocode` (log_turns, log_chunks).
 
 ## Acting on findings

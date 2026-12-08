@@ -484,7 +484,8 @@ async fn ask(app: &App, turn: &Turn, input: &Value) -> Result<Value, String> {
         let guild = cache.guild_of(turn.channel);
         channels.iter().map(|id| (id.clone(), id.parse().ok().and_then(|id| guild.and_then(|guild| guild.channel_name(id))).unwrap_or(id).to_owned())).collect()
     };
-    let (findings, older) = app.web.reader.read(question, &names, &messages).await;
+    let (findings, older, cost) = app.web.reader.read(question, &names, &messages).await;
+    app.web.charge(&turn.session, cost);
     crate::log(json!({ "event": "ask.read", "request": turn.request, "messages": messages.len(), "findings": findings.len(), "older": older }));
     let by_id: std::collections::HashMap<&str, &Message> = messages.iter().map(|message| (message.id.as_str(), message)).collect();
     let mut errors = Vec::new();

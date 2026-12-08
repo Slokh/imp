@@ -78,7 +78,7 @@ pub struct PendingTurn {
 
 pub type Result<T> = std::result::Result<T, String>;
 
-const SCHEMA: [&str; 34] = [
+const SCHEMA: [&str; 37] = [
     "CREATE TABLE IF NOT EXISTS messages (
        id TEXT PRIMARY KEY,
        guild_id TEXT,
@@ -167,6 +167,10 @@ const SCHEMA: [&str; 34] = [
        created_at BIGINT NOT NULL
      )",
     "CREATE INDEX IF NOT EXISTS schedules_due ON schedules (due_at)",
+    // What each turn cost: the model's run, and its sub-calls (web search, page reads, archive readers), with the tools it called.
+    "ALTER TABLE turns ADD COLUMN IF NOT EXISTS cost_usd DOUBLE PRECISION",
+    "ALTER TABLE turns ADD COLUMN IF NOT EXISTS tool_cost_usd DOUBLE PRECISION",
+    "ALTER TABLE turns ADD COLUMN IF NOT EXISTS tools TEXT",
     // A watch checks a URL each run without the model and runs a turn only when its condition holds (watch.rs).
     "ALTER TABLE schedules ADD COLUMN IF NOT EXISTS watch TEXT",
     "ALTER TABLE schedules ADD COLUMN IF NOT EXISTS last_value TEXT",
@@ -655,6 +659,19 @@ impl Db {
         .map(drop)
     }
 
+    /// Keeps what a turn cost beside it, so cost outlives the pod's logs (scripts/debug.sh costs).
+    pub async fn cost_turn(&self, request_id: &str, cost: Option<f64>, tool_cost: f64, tools: &str) -> Result<()> {
+        let cost = cost.map(|cost| cost.to_string()).unwrap_or_default();
+        self.query(
+            SqlAccess::Write,
+            "imp.cost_turn",
+            "UPDATE turns SET cost_usd = NULLIF($2, '')::double precision, tool_cost_usd = $3::double precision, tools = NULLIF($4, '') WHERE request_id = $1",
+            &[request_id, &cost, &tool_cost.to_string(), tools],
+        )
+        .await
+        .map(drop)
+    }
+
     /// Keeps why a turn failed beside it, so it outlives the pod's logs.
     pub async fn fail_turn(&self, request_id: &str, error: &str) -> Result<()> {
         let error: String = error.chars().take(ROW_CHARS).collect();
@@ -952,6 +969,12 @@ mod tests {
             db.finish_turn("r", "c", TurnStatus::Delivered, 2).await.unwrap();
             assert!(db.pending_turns().await.unwrap().is_empty());
             assert_eq!(db.turn_status("r").await.unwrap(), Some(TurnStatus::Delivered));
+            db.cost_turn("r", Some(0.25), 0.03, "exec,discord_ask").await.unwrap();
+            let cost = db
+                .query(SqlAccess::Read, "imp.test_cost", "SELECT cost_usd::text, tool_cost_usd::text, tools FROM turns WHERE request_id = 'r'", &[])
+                .await
+                .unwrap();
+            assert_eq!(cost[0], [Some("0.25".to_owned()), Some("0.03".to_owned()), Some("exec,discord_ask".to_owned())]);
 
             let mut reply = message("21", "general", "reply", 21);
             reply.reply_to = Some("20".into());

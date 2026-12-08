@@ -36,6 +36,7 @@ pub struct Turn {
     pub files: Mutex<Vec<File>>,
     pub request: Id,
     pub root: PathBuf,
+    pub session: String,
     pub workspace: Workspace,
     searchable: OnceLock<Vec<String>>,
 }
@@ -108,6 +109,7 @@ impl App {
             files: Mutex::new(Vec::new()),
             request,
             root,
+            session: session.to_owned(),
             workspace,
             searchable: OnceLock::new(),
         });

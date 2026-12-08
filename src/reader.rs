@@ -50,7 +50,7 @@ impl Reader {
 
     /// Reads the messages (oldest first) chunk by chunk; findings that bear on the
     /// question, oldest first, and how many of the oldest messages didn't fit.
-    pub async fn read(self: &Arc<Self>, question: &str, channels: &[(String, String)], messages: &[Message]) -> (Vec<Finding>, usize) {
+    pub async fn read(self: &Arc<Self>, question: &str, channels: &[(String, String)], messages: &[Message]) -> (Vec<Finding>, usize, f64) {
         let mut chunks = chunks(messages, channels);
         let skipped = chunks.len().saturating_sub(MAX_CHUNKS);
         let dropped: usize = chunks.drain(..skipped).map(|chunk| chunk.count).sum();
@@ -63,18 +63,21 @@ impl Reader {
                 (from, to, nanocode_executor::spawn(async move { reader.ask(&question, &chunk.text).await }))
             })
             .collect();
-        let mut findings = Vec::new();
+        let (mut findings, mut cost) = (Vec::new(), 0.0);
         for (from, to, handle) in handles {
-            let notes = handle.await.unwrap_or_else(|error| Err(error.to_string()));
+            let notes = handle.await.unwrap_or_else(|error| Err(error.to_string())).map(|(notes, spent)| {
+                cost += spent;
+                notes
+            });
             if notes.as_deref().is_ok_and(|notes| notes.trim().trim_end_matches('.') == NOTHING) {
                 continue;
             }
             findings.push(Finding { from, to, notes });
         }
-        (findings, dropped)
+        (findings, dropped, cost)
     }
 
-    async fn ask(&self, question: &str, messages: &str) -> Result<String, String> {
+    async fn ask(&self, question: &str, messages: &str) -> Result<(String, f64), String> {
         let body = json!({
             "max_tokens": MAX_TOKENS,
             "messages": [{ "content": format!("<messages>\n{messages}</messages>\n\nQuestion: {question}"), "role": "user" }],
@@ -100,7 +103,7 @@ impl Reader {
         let reply: Value = serde_json::from_str(&reply).map_err(|error| error.to_string())?;
         crate::log(json!({ "event": "reader.call", "model": self.model, "usage": reply["usage"] }));
         let notes: String = reply["content"].as_array().into_iter().flatten().filter_map(|block| block["text"].as_str()).collect();
-        Ok(notes)
+        Ok((notes, crate::web::cost(&reply)))
     }
 }
 
