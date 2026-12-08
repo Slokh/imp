@@ -71,6 +71,10 @@ fn output_schema(name: &str) -> Value {
             } } },
             "errors": { "type": "array", "items": { "type": "string" } },
         } }),
+        "imp_debug" => json!({ "type": "object", "properties": {
+            "request": { "type": "string" }, "turn": { "type": ["object", "null"] }, "replies": { "type": "array" },
+            "session": { "type": ["string", "null"] }, "transcript": { "type": "array" }, "log": { "type": "array" },
+        } }),
         "discord_sql" => json!({ "type": "object", "properties": { "rows": { "type": "array", "items": { "type": "object" } }, "truncated": { "type": "boolean" } } }),
         "discord_attachment" => json!({ "type": "object", "properties": { "saved": { "type": "array", "items": { "type": "string" } }, "error": { "type": "string" } } }),
         "generate_image" => json!({ "type": "object", "properties": { "path": { "type": "string" }, "attached": { "type": "string" } } }),
@@ -261,6 +265,18 @@ fn definitions() -> Vec<(&'static str, &'static str, Value)> {
             }),
         ),
         (
+            "imp_debug",
+            "Look at what you actually did for one message, instead of guessing: your turn's status and error, every reply you posted to it (with files), \
+             the transcript of that turn (your thinking, the tools you called with their inputs, and what they returned) and your log lines that name it. \
+             Use it when someone asks why you did something, says you got something wrong, posted twice, ignored them or failed, or asks you to debug yourself. \
+             Give the message they mean (theirs, or your reply to it). Then explain plainly what happened, and call report_issue when it is a bug in you.",
+            json!({
+                "type": "object",
+                "properties": { "message": { "type": "string", "description": "A message_id or Discord message link." } },
+                "required": ["message"],
+            }),
+        ),
+        (
             "report_issue",
             "Pass a problem or wish about you to your maintainer: something you got wrong or could not do, a bug, or a change someone wants in how you work \
              (\"fix yourself\", \"you should be able to...\"). They read these and change your code. Write what happened, what was expected, and the message or request it came from.",
@@ -384,6 +400,7 @@ pub async fn call(app: &App, turn: &Turn, name: &str, input: &Value) -> Result<V
         "schedule" => schedule(app, turn, input).await,
         "fetch_url" => fetch_url(turn, input).await,
         "report_issue" => report_issue(app, turn, input).await,
+        "imp_debug" => debug(app, turn, input).await,
         "attach_file" => attach(turn, input).await,
         _ => Err(format!("unknown tool {name}")),
     }
@@ -819,6 +836,27 @@ async fn memory(app: &App, turn: &Turn, input: &Value) -> Result<Value, String> 
         }
         _ => Err("action must be remember or forget".into()),
     }
+}
+
+async fn debug(app: &App, turn: &Turn, input: &Value) -> Result<Value, String> {
+    let reference = string(input, "message").ok_or("message is required")?;
+    let id = reference.trim_end_matches('/').rsplit('/').next().unwrap_or_default();
+    if id.is_empty() || !id.bytes().all(|byte| byte.is_ascii_digit()) {
+        return Err(format!("{reference} is not a message_id or message link"));
+    }
+    let mut allowed = turn.searchable(app);
+    allowed.push(turn.channel.to_string());
+    let message = app.db().message(id).await?.filter(|message| allowed.contains(&message.channel_id)).ok_or(format!("No message {id} in a channel readable from here"))?;
+    // Your reply belongs to the turn of the message it answered.
+    let request = match &message.reply_to {
+        Some(answered) if message.bot => answered.clone(),
+        _ => message.id.clone(),
+    };
+    let thread = app.db().turn_thread(&request).await?.unwrap_or_default();
+    let prefix = if thread.is_empty() { String::new() } else { format!("imp-{}-{thread}-%", message.channel_id) };
+    let mut trace = app.db().trace(&request, &prefix).await?;
+    trace["request"] = json!(request);
+    Ok(trace)
 }
 
 async fn report_issue(app: &App, turn: &Turn, input: &Value) -> Result<Value, String> {

@@ -656,6 +656,56 @@ impl Db {
         .map(drop)
     }
 
+/// What imp did for one request, for imp_debug: its turn, the replies it posted, the
+    /// session transcript from that request's prompt on, and the log lines that name it.
+    pub async fn trace(&self, request: &str, session_prefix: &str) -> Result<Value> {
+        let turn = self
+            .query(
+                SqlAccess::Read,
+                "imp.trace_turn",
+                "SELECT status, coalesce(error, ''), created_at::text, coalesce(thread_id, '') FROM turns WHERE request_id = $1",
+                &[request],
+            )
+            .await?;
+        let replies = self
+            .query(
+                SqlAccess::Read,
+                "imp.trace_replies",
+                "SELECT id, created_at::text, left(content, 300), jsonb_array_length(attachments)::text FROM messages WHERE reply_to = $1 AND bot ORDER BY created_at",
+                &[request],
+            )
+            .await?;
+        let mut session = self.query(SqlAccess::Read, "imp.trace_session", TRACE_SESSION, &[session_prefix]).await?;
+        if session.is_empty() {
+            session = self.query(SqlAccess::Read, "imp.trace_holder", TRACE_HOLDER, &[request]).await?;
+        }
+        let session = session.first().map(|row| text(row, 0)).unwrap_or_default();
+        let transcript = if session.is_empty() { Vec::new() } else { self.query(SqlAccess::Read, "imp.trace_transcript", TRACE_TRANSCRIPT, &[&session, request]).await? };
+        let events = self
+            .query(
+                SqlAccess::Read,
+                "imp.trace_events",
+                "SELECT at::text, event, left(line::text, 600) FROM events WHERE strpos(line::text, $1) > 0 ORDER BY at DESC LIMIT 30",
+                &[request],
+            )
+            .await?;
+        let time = |row: &SqlRow, index| number(row, index).map(crate::text::timestamp);
+        Ok(serde_json::json!({
+            "turn": turn.first().map(|row| serde_json::json!({
+                "status": text(row, 0), "error": Some(text(row, 1)).filter(|error| !error.is_empty()), "at": time(row, 2), "thread": text(row, 3),
+            })),
+            "replies": replies.iter().map(|row| serde_json::json!({ "message_id": text(row, 0), "at": time(row, 1), "text": text(row, 2), "files": number(row, 3) })).collect::<Vec<_>>(),
+            "session": Some(session).filter(|session| !session.is_empty()),
+            "transcript": transcript.iter().map(|row| serde_json::json!({ "role": text(row, 0), "content": text(row, 1) })).collect::<Vec<_>>(),
+            "log": events.iter().rev().map(|row| serde_json::json!({ "at": time(row, 0), "event": text(row, 1), "line": text(row, 2) })).collect::<Vec<_>>(),
+        }))
+    }
+
+    pub async fn turn_thread(&self, request_id: &str) -> Result<Option<String>> {
+        let rows = self.query(SqlAccess::Read, "imp.turn_thread", "SELECT thread_id FROM turns WHERE request_id = $1", &[request_id]).await?;
+        Ok(rows.first().and_then(|row| row.first().cloned().flatten()))
+    }
+
     pub async fn turn_status(&self, request_id: &str) -> Result<Option<TurnStatus>> {
         let rows = self.query(SqlAccess::Read, "imp.turn_status", "SELECT status FROM turns WHERE request_id = $1", &[request_id]).await?;
         Ok(rows.first().and_then(|row| row.first().cloned().flatten()).as_deref().and_then(TurnStatus::parse))
@@ -711,6 +761,51 @@ pub fn search_query(query: &str) -> String {
 fn is_word(c: char) -> bool {
     c.is_alphanumeric() || c == '_'
 }
+
+/// The newest Claude session of a reply chain (its id is the chain plus an instructions fingerprint).
+const TRACE_SESSION: &str = "SELECT id FROM nanocode.states WHERE id LIKE $1 AND strpos(id, ':') = 0 ORDER BY ord DESC LIMIT 1";
+/// Otherwise (an OpenRouter session's hashed id, or an old turn): the first session whose prompt held the message.
+const TRACE_HOLDER: &str = r#"SELECT holder FROM nanocode.records
+ WHERE holder IS NOT NULL AND strpos(value, 'message_id=\"' || $1 || '\"') > 0 ORDER BY id LIMIT 1"#;
+/// A session's transcript from the prompt that carried the message on: what imp thought,
+/// the tools it called and what they returned (both backends' record shapes).
+const TRACE_TRANSCRIPT: &str = r#"WITH entries AS (
+  SELECT r.id, substr(r.value, 2)::jsonb AS body FROM nanocode.records r
+  WHERE r.holder = $1 AND (r.value LIKE '={"role"%' OR r.value LIKE '={"calls"%' OR r.value LIKE '={"type"%')
+), codex AS (
+  SELECT id, CASE body->>'type' WHEN 'message' THEN body->>'role' WHEN 'reasoning' THEN 'assistant' WHEN 'custom_tool_call' THEN 'assistant'
+                                WHEN 'function_call' THEN 'assistant' ELSE 'tool' END AS role,
+    CASE body->>'type'
+      WHEN 'message' THEN (SELECT string_agg(c->>'text', E'\n') FROM jsonb_array_elements(body->'content') c)
+      WHEN 'reasoning' THEN '[thinking] ' || coalesce((SELECT string_agg(c->>'text', E'\n') FROM jsonb_array_elements(coalesce(body->'content', '[]')) c), '')
+      WHEN 'custom_tool_call' THEN '[' || (body->>'name') || '] ' || (body->>'input')
+      WHEN 'function_call' THEN '[' || (body->>'name') || '] ' || (body->>'arguments')
+      ELSE '[result] ' || CASE jsonb_typeof(body->'output') WHEN 'array' THEN (
+        SELECT string_agg(coalesce(x->>'text', x::text), ' ') FROM jsonb_array_elements(body->'output') x) ELSE body->>'output' END
+    END AS content
+  FROM entries WHERE body ? 'type'
+), shown AS (
+  SELECT id, role, content FROM codex WHERE role <> 'developer' AND content NOT LIKE '<environment_context>%'
+  UNION ALL
+  SELECT id, coalesce(body->>'role', 'calls') AS role,
+    CASE WHEN body ? 'calls' THEN (
+      SELECT string_agg(format('%s %s %s', c->>'name', c->>'status', c->'input'), E'\n') FROM jsonb_array_elements(body->'calls') c)
+    ELSE (
+      SELECT string_agg(CASE c->>'type'
+        WHEN 'text' THEN c->>'text'
+        WHEN 'thinking' THEN '[thinking] ' || (c->>'thinking')
+        WHEN 'tool_use' THEN '[' || (c->>'name') || '] ' || coalesce(c#>>'{input,code}', (c->'input')::text)
+        WHEN 'tool_result' THEN '[result] ' || coalesce((
+          SELECT string_agg(x->>'text', ' ') FROM jsonb_array_elements(CASE jsonb_typeof(c->'content') WHEN 'array' THEN c->'content' ELSE '[]' END) x), c->>'content')
+        ELSE c::text END, E'\n')
+      FROM jsonb_array_elements(CASE jsonb_typeof(body->'content') WHEN 'array' THEN body->'content'
+                                ELSE jsonb_build_array(jsonb_build_object('type', 'text', 'text', body->>'content')) END) c)
+    END AS content
+  FROM entries WHERE NOT body ? 'type'
+)
+SELECT role, left(content, 1500) FROM shown
+WHERE id >= coalesce((SELECT min(id) FROM shown WHERE role = 'user' AND content LIKE '%message_id="' || $2 || '"%'), 0)
+ORDER BY id LIMIT 40"#;
 
 fn array(values: &[String]) -> String {
     let quoted: Vec<String> = values.iter().map(|value| format!("\"{}\"", value.replace(['"', '\\'], ""))).collect();
