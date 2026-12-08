@@ -9,6 +9,8 @@
 #   scripts/debug.sh message <link|id>      one message: its reply chain, turn, session, prompt and reply
 #   scripts/debug.sh session <id> [n]       a session's turns and last n log events (default 40); <id> may be a message ID
 #   scripts/debug.sh feedback [n]           the latest n issues people reported through report_issue (default 20)
+#   scripts/debug.sh credits                the API key's balance, spend today, this week and month, and days left
+#   scripts/debug.sh costs [since]          what turns cost (default 1d): by day, channel and person, tool, and the costliest turns
 #   scripts/debug.sh sql '<query>'          any read-only SQL (schemas imp and nanocode)
 #
 # The pod keeps logs only since it started; non-routine lines (imp.events), turns, sessions and messages stay in Postgres.
@@ -169,11 +171,52 @@ $(session_sql "$req" 40 "$req")" | run
     [[ "$n" =~ ^[0-9]+$ ]] || exit 64
     sql "SELECT id, to_timestamp(created_at / 1000.0) AS at, channel_id, author_id, request_id, text FROM imp.feedback ORDER BY id DESC LIMIT $n" | run
     ;;
+  credits)
+    # The key's balance and spend from OpenRouter; the key is read on the host and never printed.
+    run <<'EOF'
+key=$(k exec deploy/imp -- printenv ANTHROPIC_API_KEY)
+url=$(k exec deploy/imp -- printenv IMP_ANTHROPIC_URL || true)
+case "$url" in *openrouter.ai*) ;; *) echo "imp is not on OpenRouter ($url): no balance to read"; exit 0 ;; esac
+credits=$(curl -sf -H "Authorization: Bearer $key" https://openrouter.ai/api/v1/credits)
+curl -sf -H "Authorization: Bearer $key" https://openrouter.ai/api/v1/key | jq -r --argjson c "$credits" '.data as $k | $c.data as $a |
+  ($a.total_credits - $a.total_usage) as $left |
+  "balance      $\($left * 100 | round / 100) of $\($a.total_credits) bought",
+  "spent        today $\($k.usage_daily * 100 | round / 100), this week $\($k.usage_weekly * 100 | round / 100), this month $\($k.usage_monthly * 100 | round / 100) (UTC)",
+  "key limit    \(if $k.limit then "$\($k.limit_remaining * 100 | round / 100) of $\($k.limit) left, resets \($k.limit_reset)" else "none" end)",
+  "days left    \(if $k.usage_weekly > 0 then ($left / ($k.usage_weekly / 7) * 10 | round / 10 | tostring) else "-" end) at this week'"'"'s daily rate"'
+EOF
+    ;;
+  costs)
+    since=${2:-1d}
+    since_ok "$since"
+    sql "\echo '--- by day (UTC): turns before costs were kept show no cost'
+SELECT to_timestamp(created_at / 1000)::date AS day, count(*) AS turns, count(cost_usd) AS costed,
+       round(sum(cost_usd)::numeric, 2) AS model_usd, round(sum(tool_cost_usd)::numeric, 2) AS subcalls_usd
+FROM imp.turns WHERE created_at > (extract(epoch FROM now() - interval '$since') * 1000)::bigint GROUP BY 1 ORDER BY 1;
+\echo '--- by channel and person'
+SELECT coalesce(c.name, t.channel_id) AS channel, coalesce(m.author_name, CASE WHEN t.request_id LIKE 's%' THEN '(schedule)' END) AS who,
+       count(*) AS turns, round(sum(coalesce(t.cost_usd, 0) + coalesce(t.tool_cost_usd, 0))::numeric, 2) AS usd
+FROM imp.turns t LEFT JOIN imp.channels c ON c.id = t.channel_id LEFT JOIN imp.messages m ON m.id = t.request_id
+WHERE t.created_at > (extract(epoch FROM now() - interval '$since') * 1000)::bigint AND t.cost_usd IS NOT NULL
+GROUP BY 1, 2 ORDER BY usd DESC NULLS LAST LIMIT 15;
+\echo '--- by tool: turns that called it and what those turns cost in all'
+SELECT tool, count(*) AS turns, round(sum(coalesce(cost_usd, 0) + coalesce(tool_cost_usd, 0))::numeric, 2) AS usd
+FROM (SELECT DISTINCT request_id, cost_usd, tool_cost_usd, unnest(string_to_array(tools, ',')) AS tool FROM imp.turns
+      WHERE created_at > (extract(epoch FROM now() - interval '$since') * 1000)::bigint) used
+GROUP BY 1 ORDER BY usd DESC LIMIT 15;
+\echo '--- costliest turns'
+SELECT to_timestamp(t.created_at / 1000)::timestamp(0) AS at_utc, round(t.cost_usd::numeric, 3) AS model_usd,
+       round(t.tool_cost_usd::numeric, 3) AS subcalls_usd, c.name AS channel, m.author_name AS who,
+       left(regexp_replace(m.content, '\s+', ' ', 'g'), 80) AS asked, t.tools
+FROM imp.turns t LEFT JOIN imp.channels c ON c.id = t.channel_id LEFT JOIN imp.messages m ON m.id = t.request_id
+WHERE t.created_at > (extract(epoch FROM now() - interval '$since') * 1000)::bigint AND t.cost_usd IS NOT NULL
+ORDER BY coalesce(t.cost_usd, 0) + coalesce(t.tool_cost_usd, 0) DESC LIMIT 10;" | run
+    ;;
   sql)
     sql "${2:?usage: debug.sh sql '<query>'}" | run
     ;;
   *)
-    sed -n '2,14p' "$0" | sed 's/^# \{0,1\}//'
+    sed -n '2,16p' "$0" | sed 's/^# \{0,1\}//'
     exit 64
     ;;
 esac

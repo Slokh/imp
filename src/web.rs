@@ -1,4 +1,10 @@
-use std::{future::Future, pin::Pin, sync::Arc, time::Duration};
+use std::{
+    collections::HashMap,
+    future::Future,
+    pin::Pin,
+    sync::{Arc, Mutex},
+    time::Duration,
+};
 
 use nanocode::{
     Tool,
@@ -35,6 +41,26 @@ pub struct Web {
     endpoint: String,
     key: String,
     model: String,
+    /// What each session's sub-calls (web search, page reads, archive readers) cost so far this turn.
+    spent: Mutex<HashMap<String, f64>>,
+}
+
+/// The cost in USD an Anthropic-compatible reply reports (OpenRouter adds usage.cost); 0 when it reports none.
+pub fn cost(reply: &Value) -> f64 {
+    reply["usage"]["cost"].as_f64().unwrap_or_default()
+}
+
+impl Web {
+    pub fn charge(&self, session: &str, usd: f64) {
+        if usd > 0.0 {
+            *self.spent.lock().expect("spent lock").entry(session.to_owned()).or_default() += usd;
+        }
+    }
+
+    /// What the session's sub-calls cost since the last take.
+    pub fn take_spent(&self, session: &str) -> f64 {
+        self.spent.lock().expect("spent lock").remove(session).unwrap_or_default()
+    }
 }
 
 #[derive(Clone)]
@@ -76,6 +102,7 @@ impl Web {
         let client = Client::builder().build().map_err(|error| error.to_string())?;
         Ok(Arc::new(Self {
             reader: crate::reader::Reader::new(config)?,
+            spent: Mutex::new(HashMap::new()),
             client,
             endpoint: config.endpoint.clone(),
             key: config.api_key.clone(),
@@ -143,7 +170,7 @@ impl Web {
         x_text(&reply["tweet"]).ok_or_else(|| "no post in the reply".to_owned())
     }
 
-    async fn ask(&self, ask: Ask<'_>) -> Result<Found, String> {
+    async fn ask(&self, session: &str, ask: Ask<'_>) -> Result<Found, String> {
         let (instructions, input, mut tool, domains) = match &ask {
             Ask::Search { domains, query } => (
                 SEARCH_INSTRUCTIONS,
@@ -188,12 +215,13 @@ impl Web {
         }
         let reply: Value = serde_json::from_str(&text).map_err(|error| error.to_string())?;
         crate::log(json!({ "event": "web.call", "model": self.model, "usage": reply["usage"] }));
+        self.charge(session, cost(&reply));
         found(&reply)
     }
 }
 
 impl WebTool {
-    async fn run(&self, input: ToolInput) -> Result<ToolOutput, String> {
+    async fn run(&self, session: &str, input: ToolInput) -> Result<ToolOutput, String> {
         if self.name == SEARCH {
             let args: SearchArgs = input.decode_json().map_err(|error| error.to_string())?;
             let query = args.query.trim();
@@ -210,7 +238,7 @@ impl WebTool {
             if domains.len() > MAX_DOMAINS {
                 return Ok(ToolOutput::error(format!("Give at most {MAX_DOMAINS} allowed_domains. Nothing was searched.")));
             }
-            return Ok(match self.web.ask(Ask::Search { domains: &domains, query }).await {
+            return Ok(match self.web.ask(session, Ask::Search { domains: &domains, query }).await {
                 Ok(found) => output(found, None),
                 Err(error) => {
                     crate::log(json!({ "event": "web_search.failed", "error": error }));
@@ -235,7 +263,7 @@ impl WebTool {
                 Err(error) => crate::log(json!({ "event": "read_page.x_failed", "error": error })),
             }
         }
-        Ok(match self.web.ask(Ask::Read { host: &host, question, url: &url }).await {
+        Ok(match self.web.ask(session, Ask::Read { host: &host, question, url: &url }).await {
             Ok(found) => output(found, Some(url)),
             Err(error) => {
                 crate::log(json!({ "event": "read_page.failed", "error": error }));
@@ -257,14 +285,15 @@ impl Tool for WebTool {
     fn execute<'tool, 'context, 'call>(
         &'tool self,
         input: ToolInput,
-        _context: ToolContext<'context>,
+        context: ToolContext<'context>,
     ) -> Pin<Box<dyn Future<Output = ToolResult> + Send + 'call>>
     where
         'tool: 'call,
         'context: 'call,
         Self: 'call,
     {
-        Box::pin(async move { self.run(input).await.map_err(Into::into) })
+        let session = context.session_id().to_owned();
+        Box::pin(async move { self.run(&session, input).await.map_err(Into::into) })
     }
 }
 

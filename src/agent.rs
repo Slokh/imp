@@ -33,6 +33,12 @@ const EMOJIS: usize = 60;
 /// How often due schedules are looked for.
 const TICK: Duration = Duration::from_secs(30);
 const FAILED: &str = "Something went wrong on my side, so I could not finish that. Try again in a moment.";
+const NO_CREDITS: &str = "I'm out of model credits, so I can't answer until they're topped up. Try again after that.";
+
+/// What people see when a turn fails: out of credits is said plainly, since retrying won't help.
+fn failed_reply(error: &str) -> &'static str {
+    if error.contains("HTTP 402") || error.contains("billing_error") { NO_CREDITS } else { FAILED }
+}
 
 pub struct Agents {
     app: Arc<App>,
@@ -309,7 +315,7 @@ impl Agents {
                     if let Some(open) = live.take() {
                         let _ = open.agent.shutdown().await;
                     }
-                    (FAILED.to_owned(), Vec::new())
+                    (failed_reply(&error).to_owned(), Vec::new())
                 }
             };
             self.deliver(channel, &turn.request_id, &text, files).await;
@@ -361,6 +367,14 @@ impl Agents {
             Ok::<_, String>(result.final_message().to_owned())
         }
         .await;
+        let spent = self.app.web.take_spent(session);
+        let cost = seen.cost.as_ref().and_then(Value::as_f64);
+        if cost.is_some() || spent > 0.0 {
+            let tools = seen.tools.join(",");
+            if let Err(error) = self.app.db().cost_turn(&turn.request_id, cost, spent, &tools).await {
+                crate::log(json!({ "event": "turn.cost_unsaved", "request": turn.request_id, "error": error }));
+            }
+        }
 
         let steers = {
             let mut running = running.lock().expect("running lock");
@@ -753,6 +767,12 @@ pub fn now() -> i64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn out_of_credits_is_said_plainly() {
+        assert_eq!(failed_reply(r#"Messages HTTP 402: {"type":"error","error":{"type":"billing_error"}}"#), NO_CREDITS);
+        assert_eq!(failed_reply("Messages HTTP 500: overloaded"), FAILED);
+    }
 
     fn message(id: &str, author: &str, reply_to: Option<&str>, at: i64) -> crate::db::Message {
         crate::db::Message {
