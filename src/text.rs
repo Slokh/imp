@@ -25,6 +25,11 @@ pub fn split(text: &str, limit: usize) -> Vec<String> {
 }
 
 pub fn render(message: &Message, tag: &str) -> String {
+    render_in(message, tag, None)
+}
+
+/// Renders a message, with the sender's time zone when given.
+pub fn render_in(message: &Message, tag: &str, zone: Option<&str>) -> String {
     let sent = timestamp(message.created_at);
     let sent = format!("{}Z", &sent[..16]);
     let mut attributes = vec![
@@ -38,6 +43,9 @@ pub fn render(message: &Message, tag: &str) -> String {
     }
     if message.bot {
         attributes.push(("bot", "true"));
+    }
+    if let Some(zone) = zone {
+        attributes.push(("tz", zone));
     }
 
     let head = attributes

@@ -92,6 +92,12 @@ fn output_schema(name: &str) -> Value {
             "cancelled": { "type": "boolean" },
         } }),
         "server_memory" => json!({ "type": "object", "properties": { "id": { "type": "string" }, "remembered": { "type": "boolean" }, "forgot": { "type": "boolean" } } }),
+        "time_zone" => json!({ "type": "object", "properties": {
+            "user_id": { "type": "string" },
+            "zone": { "type": "string" },
+            "from": { "type": "string", "description": "set (they gave it), guess (from when they post) or default (the server's)." },
+            "local": { "type": "string", "description": "Their current local time." },
+        } }),
         _ => json!({ "type": "object", "properties": { "attached": { "type": "string" }, "bytes": { "type": "integer" } } }),
     }
 }
@@ -331,6 +337,19 @@ fn definitions() -> Vec<(&'static str, &'static str, Value)> {
             }),
         ),
         (
+            "time_zone",
+            "Get, set or clear a person's time zone. Your <now> line and the tz on the message you answer use the asker's zone.              Set it when someone says where they are or which zone they're in (\"I'm in London\", \"I'm on Central\"), for them or for someone they name.              Get it to say a time in someone else's zone. Clear it when they ask you to forget it.",
+            json!({
+                "type": "object",
+                "properties": {
+                    "action": { "type": "string", "enum": ["get", "set", "clear"] },
+                    "person": { "type": "string", "description": "A name, @mention or user_id; the person you are answering when left out." },
+                    "zone": { "type": "string", "description": "For set: an IANA zone name, such as America/Chicago, Europe/London or Asia/Kolkata." },
+                },
+                "required": ["action"],
+            }),
+        ),
+        (
             "server_memory",
             "Keep a short note for later conversations in this server, or forget one. Remember only what someone asks you to remember, or a lasting fact, \
              preference, running joke or decision they clearly want kept. Notes appear in <server_notes> in every conversation in channels that can read \
@@ -411,6 +430,7 @@ pub async fn call(app: &App, turn: &Turn, name: &str, input: &Value) -> Result<V
         "discord_message" => own_message(app, turn, input).await,
         "discord_emoji" => emoji(app, turn, input).await,
         "server_memory" => memory(app, turn, input).await,
+        "time_zone" => zone(app, turn, input).await,
         "schedule" => schedule(app, turn, input).await,
         "fetch_url" => fetch_url(turn, input).await,
         "report_issue" => report_issue(app, turn, input).await,
@@ -822,6 +842,35 @@ async fn requester(app: &App, turn: &Turn) -> Option<Message> {
         return None;
     }
     app.db().message(&turn.request.to_string()).await.ok().flatten()
+}
+
+async fn zone(app: &App, turn: &Turn, input: &Value) -> Result<Value, String> {
+    let person = match string(input, "person") {
+        Some(reference) => {
+            let found = app.cache().guild_of(turn.channel).map(|guild| guild.find_members(reference)).unwrap_or_default();
+            match found.as_slice() {
+                [one] => one.clone(),
+                [] => return Err(format!("No member matches {reference}")),
+                _ => return Err(format!("More than one member matches {reference}; give their user_id")),
+            }
+        }
+        None => requester(app, turn).await.map(|message| message.author_id).ok_or("No one asked in this turn; name the person")?,
+    };
+    let db = app.db();
+    let now = crate::agent::now();
+    match string(input, "action") {
+        Some("set") => {
+            let zone = string(input, "zone").ok_or("zone is required to set")?;
+            db.set_zone(&person, zone, "set", now).await?;
+            crate::log(json!({ "event": "zone.set", "user": person, "zone": zone, "request": turn.request }));
+        }
+        Some("clear") => db.clear_zone(&person).await?,
+        Some("get") => {}
+        _ => return Err("action must be get, set or clear".into()),
+    }
+    let (zone, from) = db.zone(&person).await?.unwrap_or_else(|| (app.config.time_zone.clone(), "default".to_owned()));
+    let local = db.local(now, &zone).await?;
+    Ok(json!({ "user_id": person, "zone": zone, "from": from, "local": local }))
 }
 
 async fn memory(app: &App, turn: &Turn, input: &Value) -> Result<Value, String> {

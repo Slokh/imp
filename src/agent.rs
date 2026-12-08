@@ -557,7 +557,7 @@ impl Agents {
     }
 
     async fn scheduled_prompt(&self, channel: Id, session: &str, schedule: &crate::db::Schedule, next: Option<i64>, watched: Option<&str>) -> String {
-        let mut lines = self.header(channel, session).await;
+        let (mut lines, _) = self.header(channel, session, &schedule.author_id).await;
         let repeats = match (schedule.every_ms, next) {
             (Some(every), Some(next)) => format!(" every_minutes=\"{}\" next=\"{}\"", every / 60_000, text::timestamp(next)),
             _ => String::new(),
@@ -591,8 +591,17 @@ impl Agents {
         all.join(" ")
     }
 
-    /// What every prompt starts with: the time, the place, and the emojis and notes when they changed.
-    async fn header(&self, channel: Id, session: &str) -> Vec<String> {
+    /// The asker's zone and where it came from: set by them, guessed from when they post, or the server default.
+    async fn zone(&self, user: &str) -> (String, String) {
+        match self.app.db().zone(user).await {
+            Ok(Some(found)) => found,
+            _ => (self.app.config.time_zone.clone(), "default".to_owned()),
+        }
+    }
+
+    /// What every prompt starts with: the time in the asker's zone, the place, and the emojis and notes
+    /// when they changed. Also gives the asker's zone.
+    async fn header(&self, channel: Id, session: &str, asker: &str) -> (Vec<String>, String) {
         let place = {
             let cache = self.app.cache();
             let guild = cache.guild_of(channel);
@@ -603,7 +612,13 @@ impl Agents {
                 text::escape(&cache.my_name),
             )
         };
-        let mut lines = vec![format!("<now>{}</now>", text::timestamp(now())), place];
+        let at = now();
+        let (zone, from) = self.zone(asker).await;
+        let now_line = match self.app.db().local(at, &zone).await {
+            Ok(local) => format!("<now utc=\"{}\" zone=\"{}\" zone_from=\"{from}\">{local}</now>", text::timestamp(at), text::escape(&zone)),
+            Err(_) => format!("<now>{}</now>", text::timestamp(at)),
+        };
+        let mut lines = vec![now_line, place];
         let db = self.app.db();
         let emojis = self.emojis(channel).await;
         if !emojis.is_empty() && db.emojis_seen(session).await.ok().as_deref() != Some(emojis.as_str()) {
@@ -611,7 +626,7 @@ impl Agents {
             let _ = db.save_emojis_seen(session, &emojis).await;
         }
         lines.extend(self.notes(channel, session).await);
-        lines
+        (lines, zone)
     }
 
     /// The server notes this channel may see, when they changed since the session last saw them.
@@ -654,9 +669,9 @@ impl Agents {
         let chat = context(recent, ancestors, seen, &me, limit);
 
         let saved = self.save_attachments(message, session).await;
-        let mut lines = self.header(channel, key).await;
+        let (mut lines, zone) = self.header(channel, key, &stored.author_id).await;
         lines.extend(chat.iter().map(|entry| text::render(entry, "chat")));
-        lines.push(text::render(stored, "message"));
+        lines.push(text::render_in(stored, "message", Some(&zone)));
         if !saved.is_empty() {
             lines.push(format!("Attachments saved in the workspace: {}", saved.join(", ")));
         }
