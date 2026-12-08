@@ -24,7 +24,8 @@ Discord gateway event
 - **Few tools.**
   - `discord_search` and `discord_read`: full-text search and ordered reading of the archive.
   - `discord_sql`: one read-only SELECT over the archive for counts, rankings and activity, like Pyramid's `log_query`. It runs on its own connection in a read-only transaction as the `imp_reader` role, which can only read two views (`discord.messages`, `discord.channels`) filtered to the channels search may see; a lexer ported from Pyramid rejects anything that could change the session first.
-  - `discord_attachment`: saves an earlier message's files into the workspace, fetching fresh links from Discord.
+  - `discord_attachment`: saves an earlier message's files, custom emojis and stickers into the workspace, fetching fresh links from Discord.
+  - `discord_avatar`: saves a member's profile picture into the workspace.
   - `discord_react` (by message ID or link), `discord_poll` and `attach_file`.
   - `generate_image`: Gemini image generation and editing, through Gemini's API when `GEMINI_API_KEY` is set or through OpenRouter when `OPENROUTER_API_KEY` is.
   - Pyramid's `web_search` and `read_page`: each asks a separate search model (`IMP_SEARCH_MODEL`, default `claude-sonnet-5-5`) that uses Anthropic's web search or fetch and returns a short answer with sources, so pages never enter the conversation.

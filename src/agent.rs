@@ -46,8 +46,9 @@ pub fn about(config: &crate::config::Config, image_model: Option<&str>) -> Strin
         config.reader_model,
     )
 }
-const IMAGE_TYPES: [&str; 4] = ["image/gif", "image/jpeg", "image/png", "image/webp"];
 const IMAGE_BYTES: u64 = 5 << 20;
+/// Images shown to the model with one message, its own first.
+const SHOWN_IMAGES: usize = 8;
 const ATTACHMENT_BYTES: u64 = 25 << 20;
 const TYPING: Duration = Duration::from_secs(8);
 const EMOJIS: usize = 60;
@@ -693,40 +694,43 @@ impl Agents {
         let _ = db.save_seen_at(key, created).await;
         let chat = context(recent, ancestors, seen, &me, limit);
 
-        let saved = self.save_attachments(message, session).await;
+        let (saved, mut images) = self.save_files(message, session).await;
+        let (above, above_images) = match message.referenced_message.as_deref() {
+            Some(parent) => self.save_files(parent, session).await,
+            None => (Vec::new(), Vec::new()),
+        };
+        images.extend(above_images);
+        images.truncate(SHOWN_IMAGES);
         let (mut lines, zone) = self.header(channel, key, &stored.author_id).await;
         lines.extend(chat.iter().map(|entry| text::render(entry, "chat")));
         lines.push(text::render_in(stored, "message", Some(&zone)));
         if !saved.is_empty() {
-            lines.push(format!("Attachments saved in the workspace: {}", saved.join(", ")));
+            lines.push(format!("Its files, custom emojis and stickers, saved in the workspace: {}", saved.join(", ")));
         }
-
-        let mut images = Vec::new();
-        for file in &message.attachments {
-            let kind = file.content_type.as_deref().unwrap_or_default();
-            if IMAGE_TYPES.contains(&kind) && file.size <= IMAGE_BYTES
-                && let Ok(bytes) = self.app.rest.download(&file.url, IMAGE_BYTES).await
-            {
-                images.push(format!("data:{kind};base64,{}", text::base64(&bytes)));
-            }
+        if !above.is_empty() {
+            lines.push(format!("Files, custom emojis and stickers of the message it replies to, saved in the workspace: {}", above.join(", ")));
         }
         (lines.join("\n"), images)
     }
 
-    async fn save_attachments(&self, message: &DiscordMessage, session: &str) -> Vec<String> {
-        let Ok((root, workspace)) = self.app.workspace(session) else { return Vec::new() };
-        let mut saved = Vec::new();
-        for file in &message.attachments {
-            if file.size > ATTACHMENT_BYTES {
-                continue;
-            }
+    /// Saves what a message carries (attachments, custom emojis, stickers) under
+    /// attachments/<message_id>/, returning the paths and the images to show the model.
+    async fn save_files(&self, message: &DiscordMessage, session: &str) -> (Vec<String>, Vec<String>) {
+        let Ok((root, workspace)) = self.app.workspace(session) else { return (Vec::new(), Vec::new()) };
+        let (mut saved, mut images) = (Vec::new(), Vec::new());
+        for file in crate::discord::cache::carried(message) {
             let Ok(bytes) = self.app.rest.download(&file.url, ATTACHMENT_BYTES).await else { continue };
-            let path = format!("{}/attachments/{}/{}", root.display(), message.id, file.filename.replace('/', "_"));
+            let path = format!("{}/attachments/{}/{}", root.display(), message.id, file.name.replace('/', "_"));
             if workspace.write(path.as_bytes(), &bytes).await.is_ok() {
                 saved.push(path);
             }
+            if let Some(kind) = crate::tools::image_type(&bytes)
+                && bytes.len() as u64 <= IMAGE_BYTES
+            {
+                images.push(format!("data:{kind};base64,{}", text::base64(&bytes)));
+            }
         }
-        saved
+        (saved, images)
     }
 }
 

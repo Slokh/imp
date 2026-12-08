@@ -77,6 +77,7 @@ fn output_schema(name: &str) -> Value {
         } }),
         "discord_sql" => json!({ "type": "object", "properties": { "rows": { "type": "array", "items": { "type": "object" } }, "truncated": { "type": "boolean" } } }),
         "discord_attachment" => json!({ "type": "object", "properties": { "saved": { "type": "array", "items": { "type": "string" } }, "error": { "type": "string" } } }),
+        "discord_avatar" => json!({ "type": "object", "properties": { "path": { "type": "string" }, "user_id": { "type": "string" } } }),
         "generate_image" => json!({ "type": "object", "properties": { "path": { "type": "string" }, "attached": { "type": "string" }, "cost_usd": { "type": "number", "description": "What the image cost, when the provider says." } } }),
         "discord_react" => json!({ "type": "object", "properties": { "reacted": { "type": "boolean" } } }),
         "discord_poll" => json!({ "type": "object", "properties": { "message_id": { "type": "string" } } }),
@@ -168,7 +169,7 @@ fn definitions() -> Vec<(&'static str, &'static str, Value)> {
         ),
         (
             "discord_attachment",
-            "Save files attached to an earlier message into your workspace so you can read or analyze them. Give the message_id from search, read or a reply. \
+            "Save an earlier message's files, custom emojis and stickers into your workspace so you can read, analyze or draw from them. Give the message_id from search, read or a reply. \
              Read a saved image with the Read tool to see it.",
             json!({
                 "type": "object",
@@ -177,6 +178,17 @@ fn definitions() -> Vec<(&'static str, &'static str, Value)> {
                     "name": { "type": "string", "description": "Only the attachment with this file name; all of them when left out." },
                 },
                 "required": ["message_id"],
+            }),
+        ),
+        (
+            "discord_avatar",
+            "Save someone's profile picture into your workspace, such as to draw them with generate_image (give the saved path in images). \
+             Leave out user for the person who asked.",
+            json!({
+                "type": "object",
+                "properties": {
+                    "user": { "type": "string", "description": "A name, @mention or user_id." },
+                },
             }),
         ),
         (
@@ -427,6 +439,7 @@ pub async fn call(app: &App, turn: &Turn, name: &str, input: &Value) -> Result<V
         "discord_sql" => sql(app, turn, input).await,
         "discord_ask" => ask(app, turn, input).await,
         "discord_attachment" => attachment(app, turn, input).await,
+        "discord_avatar" => avatar(app, turn, input).await,
         "generate_image" => image(app, turn, input).await,
         "discord_react" => react(app, turn, input).await,
         "discord_poll" => poll(app, turn, input).await,
@@ -619,19 +632,38 @@ async fn attachment(app: &App, turn: &Turn, input: &Value) -> Result<Value, Stri
     let fresh = app.rest.message(channel, message).await.map_err(|error| error.to_string())?;
     let wanted = string(input, "name");
     let mut saved = Vec::new();
-    for file in fresh.attachments.iter().filter(|file| wanted.is_none_or(|name| file.filename == name)) {
-        if file.size > ATTACHMENT_BYTES {
-            continue;
-        }
-        let bytes = app.rest.download(&file.url, ATTACHMENT_BYTES).await.map_err(|error| error.to_string())?;
-        let path = format!("{}/attachments/{message}/{}", turn.root.display(), file.filename.replace('/', "_"));
+    for file in crate::discord::cache::carried(&fresh).into_iter().filter(|file| wanted.is_none_or(|name| file.name == name)) {
+        let Ok(bytes) = app.rest.download(&file.url, ATTACHMENT_BYTES).await else { continue };
+        let path = format!("{}/attachments/{message}/{}", turn.root.display(), file.name.replace('/', "_"));
         turn.workspace.write(path.as_bytes(), &bytes).await?;
         saved.push(path);
     }
     if saved.is_empty() {
-        return Ok(json!({ "error": "That message has no matching attachment of 25 MB or less", "saved": saved }));
+        return Ok(json!({ "error": "That message has no matching file, custom emoji or sticker of 25 MB or less", "saved": saved }));
     }
     Ok(json!({ "saved": saved }))
+}
+
+async fn avatar(app: &App, turn: &Turn, input: &Value) -> Result<Value, String> {
+    let user = match string(input, "user") {
+        Some(reference) => {
+            let found = app.cache().guild_of(turn.channel).map(|guild| guild.find_members(reference)).unwrap_or_default();
+            match found.as_slice() {
+                [one] => one.clone(),
+                [] => return Err(format!("No member matches {reference}")),
+                _ => return Err(format!("More than one member matches {reference}; give their user_id")),
+            }
+        }
+        None => requester(app, turn).await.map(|message| message.author_id).ok_or("No one asked in this turn; name the person")?,
+    };
+    let guild = app.cache().guild_of(turn.channel).map(|guild| guild.id).ok_or("This channel is in no server")?;
+    let id: Id = user.parse().map_err(|_| format!("Not a user id: {user}"))?;
+    let member = app.rest.member(guild, id).await.map_err(|error| error.to_string())?;
+    let url = crate::discord::cache::avatar_url(guild, &member).ok_or("Discord returned no user for that member")?;
+    let bytes = app.rest.download(&url, ATTACHMENT_BYTES).await.map_err(|error| error.to_string())?;
+    let path = format!("{}/avatars/{user}.png", turn.root.display());
+    turn.workspace.write(path.as_bytes(), &bytes).await?;
+    Ok(json!({ "path": path, "user_id": user }))
 }
 
 async fn image(app: &App, turn: &Turn, input: &Value) -> Result<Value, String> {
@@ -641,13 +673,12 @@ async fn image(app: &App, turn: &Turn, input: &Value) -> Result<Value, String> {
     for path in input["images"].as_array().into_iter().flatten().filter_map(Value::as_str) {
         let full = if path.starts_with('/') { path.to_owned() } else { format!("{}/{path}", turn.root.display()) };
         let bytes = turn.workspace.read(full.as_bytes()).await?.ok_or(format!("No file at {path}"))?;
-        let mime = match path.rsplit('.').next().map(str::to_ascii_lowercase).as_deref() {
-            Some("jpg" | "jpeg") => "image/jpeg",
-            Some("webp") => "image/webp",
-            Some("gif") => "image/gif",
-            _ => "image/png",
+        // Image models take PNG, JPEG and WebP; a GIF goes as its first frame.
+        let reference = match image_type(&bytes).ok_or(format!("{path} is not a PNG, JPEG, GIF or WebP image"))? {
+            "image/gif" => ("image/png", shrink(&bytes, 4096)?),
+            mime => (mime, bytes),
         };
-        references.push((mime.to_owned(), bytes));
+        references.push((reference.0.to_owned(), reference.1));
     }
     let aspect = string(input, "aspect_ratio").filter(|aspect| crate::image::ASPECTS.contains(aspect));
     let made = images.generate(prompt, &references, aspect).await?;
