@@ -51,8 +51,8 @@ impl Config {
     pub fn images(&self) -> Option<(crate::image::Backend, String, String)> {
         use crate::image::Backend;
         let (backend, key, model) = match (&self.gemini_key, &self.openrouter_key) {
-            (Some(key), _) => (Backend::Gemini, key, "gemini-3.1-flash-image"),
-            (None, Some(key)) => (Backend::OpenRouter, key, "google/gemini-3.1-flash-image"),
+            (Some(key), _) => (Backend::Gemini, key, "gemini-nano-banana-3"),
+            (None, Some(key)) => (Backend::OpenRouter, key, "google/gemini-nano-banana-3"),
             (None, None) => return None,
         };
         Some((backend, key.clone(), self.image_model.clone().unwrap_or_else(|| model.to_owned())))
