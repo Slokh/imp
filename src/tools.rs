@@ -80,7 +80,18 @@ fn output_schema(name: &str) -> Value {
         "discord_avatar" => json!({ "type": "object", "properties": { "path": { "type": "string" }, "user_id": { "type": "string" } } }),
         "generate_image" => json!({ "type": "object", "properties": { "path": { "type": "string" }, "attached": { "type": "string" }, "cost_usd": { "type": "number", "description": "What the image cost, when the provider says." } } }),
         "discord_react" => json!({ "type": "object", "properties": { "reacted": { "type": "boolean" } } }),
-        "discord_poll" => json!({ "type": "object", "properties": { "message_id": { "type": "string" } } }),
+        "discord_poll" => json!({ "type": "object", "properties": {
+            "message_id": { "type": "string" },
+            "channel_id": { "type": "string" },
+            "question": { "type": "string" },
+            "ends": { "type": "string" },
+            "finalized": { "type": "boolean", "description": "True once the poll has closed and the counts are final." },
+            "answers": { "type": "array", "items": { "type": "object", "properties": {
+                "answer": { "type": "string" },
+                "votes": { "type": "integer" },
+                "voters": { "type": "array", "items": { "type": "object", "properties": { "user_id": { "type": "string" }, "name": { "type": "string" } } } },
+            } } },
+        } }),
         "discord_profile" => json!({ "type": "object", "properties": { "changed": { "type": "array", "items": { "type": "string" } }, "errors": { "type": "array", "items": { "type": "string" } } } }),
         "discord_message" => json!({ "type": "object", "properties": { "done": { "type": "boolean" } } }),
         "discord_emoji" => json!({ "type": "object", "properties": { "emoji": { "type": "string", "description": "Write this in replies, or give it to discord_react." } } }),
@@ -89,6 +100,8 @@ fn output_schema(name: &str) -> Value {
         "schedule" => json!({ "type": "object", "properties": {
             "id": { "type": "string" },
             "due": { "type": "string" },
+            "channel": { "type": "string" },
+            "ping": { "type": "array", "items": { "type": "string" }, "description": "User ids the post may ping besides whoever scheduled it." },
             "schedules": { "type": "array", "items": { "type": "object" } },
             "cancelled": { "type": "boolean" },
         } }),
@@ -223,16 +236,20 @@ fn definitions() -> Vec<(&'static str, &'static str, Value)> {
         ),
         (
             "discord_poll",
-            "Post a native Discord poll in the current channel.",
+            "Post a native Discord poll (create), in this channel or another one the asker can post in, \
+             or read a poll's votes and who cast each one (results), open or closed.",
             json!({
                 "type": "object",
                 "properties": {
+                    "action": { "type": "string", "enum": ["create", "results"], "description": "create when left out." },
+                    "channel": { "type": "string", "description": "For create: a channel name, #mention or id to post in; this channel when left out." },
+                    "message_id": { "type": "string", "description": "For results: the poll's message id, or a link to it." },
                     "question": { "type": "string", "maxLength": 300 },
                     "answers": { "type": "array", "items": { "type": "string", "maxLength": 55 }, "minItems": 2, "maxItems": 10 },
                     "hours": { "type": "integer", "minimum": 1, "maximum": 768 },
                     "multiselect": { "type": "boolean" },
                 },
-                "required": ["question", "answers"],
+                "required": [],
             }),
         ),
         (
@@ -324,14 +341,16 @@ fn definitions() -> Vec<(&'static str, &'static str, Value)> {
         ),
         (
             "schedule",
-            "Schedule a turn of your own for later in this channel: a reminder, a recurring post (a daily question, a weekly recap) or something to check at a set time. \
-             When it is due you get a turn with the prompt, and your reply is posted in this channel as a new message. List or cancel the schedules in channels this one can read. \
+            "Schedule a turn of your own for later, in this channel or another one the asker can post in: a reminder, a recurring post (a daily question, a weekly recap) or something to check at a set time. \
+             When it is due you get a turn with the prompt, and your reply is posted in that channel as a new message, which may ping whoever scheduled it and the people in ping. List or cancel the schedules in channels this one can read. \
              With watch, it instead checks a public URL every every_minutes without you and gives you a turn only once the condition holds (then it ends), \
              or when it expires: for \"tell me when the price passes X\", \"when the game ends\" or \"when this page changes\".",
             json!({
                 "type": "object",
                 "properties": {
                     "action": { "type": "string", "enum": ["create", "list", "cancel"] },
+                    "channel": { "type": "string", "description": "For create: a channel name, #mention or id to post in; this channel when left out." },
+                    "ping": { "type": "array", "items": { "type": "string" }, "maxItems": 25, "description": "For create: names, @mentions or user ids of the people the post may ping, besides whoever scheduled it." },
                     "at": { "type": "string", "description": "When it first runs, for create: an ISO time with its UTC offset, such as 2026-12-09T09:00:00-05:00. Now when left out for a watch." },
                     "every_minutes": { "type": "integer", "minimum": crate::watch::MIN_EVERY_MINUTES, "maximum": 527_040, "description": "Repeat this often (1440 is daily, 10080 weekly), at least 60, or 5 for a watch; once when left out. Required for a watch." },
                     "watch": {
@@ -615,10 +634,8 @@ async fn sql(app: &App, turn: &Turn, input: &Value) -> Result<Value, String> {
     Ok(json!({ "rows": read.rows, "truncated": read.truncated }))
 }
 
-const ATTACHMENT_BYTES: u64 = 25 << 20;
-
-async fn attachment(app: &App, turn: &Turn, input: &Value) -> Result<Value, String> {
-    let id = string(input, "message_id").ok_or("message_id is required")?;
+/// A message by id or link, in a channel this one can read.
+async fn locate(app: &App, turn: &Turn, id: &str) -> Result<(Id, Id), String> {
     let (channel, message) = match link(id) {
         Some(found) => found,
         None => {
@@ -629,6 +646,14 @@ async fn attachment(app: &App, turn: &Turn, input: &Value) -> Result<Value, Stri
     if channel != turn.channel && !turn.searchable(app).contains(&channel.to_string()) {
         return Err("That message is in a channel this channel can't read".into());
     }
+    Ok((channel, message))
+}
+
+const ATTACHMENT_BYTES: u64 = 25 << 20;
+
+async fn attachment(app: &App, turn: &Turn, input: &Value) -> Result<Value, String> {
+    let id = string(input, "message_id").ok_or("message_id is required")?;
+    let (channel, message) = locate(app, turn, id).await?;
     let fresh = app.rest.message(channel, message).await.map_err(|error| error.to_string())?;
     let wanted = string(input, "name");
     let mut saved = Vec::new();
@@ -696,6 +721,10 @@ async fn image(app: &App, turn: &Turn, input: &Value) -> Result<Value, String> {
 }
 
 async fn poll(app: &App, turn: &Turn, input: &Value) -> Result<Value, String> {
+    if string(input, "action") == Some("results") {
+        return poll_results(app, turn, input).await;
+    }
+    let channel = target(app, turn, input).await?;
     let question = string(input, "question").ok_or("question is required")?;
     let answers: Vec<Value> = input["answers"]
         .as_array()
@@ -714,9 +743,79 @@ async fn poll(app: &App, turn: &Turn, input: &Value) -> Result<Value, String> {
         "enforce_nonce": true,
         "nonce": format!("p{:x}{:08x}", turn.request, crate::agent::fingerprint(question)),
     });
-    let sent = app.rest.send(turn.channel, &payload, &[]).await.map_err(|error| error.to_string())?;
-    Ok(json!({ "message_id": sent["id"] }))
+    let sent = app.rest.send(channel, &payload, &[]).await.map_err(|error| error.to_string())?;
+    Ok(json!({ "message_id": sent["id"], "channel_id": channel.to_string(), "ends": sent["poll"]["expiry"] }))
 }
+
+async fn poll_results(app: &App, turn: &Turn, input: &Value) -> Result<Value, String> {
+    let id = string(input, "message_id").ok_or("message_id is required for results")?;
+    let (channel, message) = locate(app, turn, id).await?;
+    let fresh = app.rest.message_json(channel, message).await.map_err(|error| error.to_string())?;
+    let poll = fresh.get("poll").filter(|poll| !poll.is_null()).ok_or("That message has no poll")?;
+    let counts = poll["results"]["answer_counts"].as_array().cloned().unwrap_or_default();
+    let mut answers = Vec::new();
+    for answer in poll["answers"].as_array().into_iter().flatten() {
+        let Some(answer_id) = answer["answer_id"].as_u64() else { continue };
+        let votes = counts.iter().find(|count| count["id"].as_u64() == Some(answer_id)).and_then(|count| count["count"].as_u64()).unwrap_or(0);
+        let voters: Vec<Value> = match votes {
+            0 => Vec::new(),
+            _ => app
+                .rest
+                .poll_voters(channel, message, answer_id)
+                .await
+                .map_err(|error| error.to_string())?
+                .iter()
+                .map(|user| json!({ "user_id": user["id"], "name": user["global_name"].as_str().or(user["username"].as_str()) }))
+                .collect(),
+        };
+        answers.push(json!({ "answer": answer["poll_media"]["text"], "votes": votes, "voters": voters }));
+    }
+    Ok(json!({
+        "message_id": message.to_string(),
+        "channel_id": channel.to_string(),
+        "question": poll["question"]["text"],
+        "ends": poll["expiry"],
+        "finalized": poll["results"]["is_finalized"].as_bool().unwrap_or(false),
+        "answers": answers,
+    }))
+}
+
+/// The channel a post goes to: one named in channel that the asker can post in, or this one.
+async fn target(app: &App, turn: &Turn, input: &Value) -> Result<Id, String> {
+    let Some(reference) = string(input, "channel") else { return Ok(turn.channel) };
+    let asker = requester(app, turn).await.ok_or("Only a message from someone can post in another channel")?;
+    let asker: Id = asker.author_id.parse().map_err(|_| "bad author id")?;
+    let cache = app.cache();
+    let guild = cache.guild_of(turn.channel).ok_or("This channel is in no server")?;
+    match guild.find_channel(reference) {
+        Some(id) if id == turn.channel => Ok(id),
+        Some(id) if cache.can_post(guild, id, asker) => Ok(id),
+        Some(_) => Err(format!("The person asking can't post in {reference}")),
+        None => Err(format!("No channel {reference} here")),
+    }
+}
+
+/// The people a schedule may ping, from names, @mentions or user ids.
+fn pings(app: &App, turn: &Turn, input: &Value) -> Result<Vec<String>, String> {
+    let wanted: Vec<&str> = input["ping"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
+    if wanted.len() > PINGS {
+        return Err(format!("ping takes at most {PINGS} people"));
+    }
+    let cache = app.cache();
+    let Some(guild) = cache.guild_of(turn.channel) else { return Ok(Vec::new()) };
+    let mut found: Vec<String> = Vec::new();
+    for reference in wanted {
+        match guild.find_members(reference).as_slice() {
+            [one] if found.contains(one) => {}
+            [one] => found.push(one.clone()),
+            [] => return Err(format!("No member matches {reference}")),
+            _ => return Err(format!("More than one member matches {reference}; give their user_id")),
+        }
+    }
+    Ok(found)
+}
+
+const PINGS: usize = 25;
 
 const IMAGE_BYTES: usize = 8 << 20;
 
@@ -1035,8 +1134,11 @@ async fn schedule(app: &App, turn: &Turn, input: &Value) -> Result<Value, String
             let days = input["expires_in_days"].as_i64().unwrap_or(crate::watch::DEFAULT_DAYS).clamp(1, crate::watch::MAX_DAYS);
             let expires = watch.as_ref().map(|_| due.max(now) + days * 24 * 3_600_000);
             let prompt = string(input, "prompt").ok_or("prompt is required to create")?;
+            let target = target(app, turn, input).await?;
+            let people = pings(app, turn, input)?;
+            let joined = people.join(" ");
             let guild = app.cache().guild_of(turn.channel).map(|guild| guild.id).ok_or("This channel is in no server")?;
-            let (guild, channel) = (guild.to_string(), turn.channel.to_string());
+            let (guild, channel) = (guild.to_string(), target.to_string());
             let new = crate::db::NewSchedule {
                 guild: &guild,
                 channel: &channel,
@@ -1047,6 +1149,7 @@ async fn schedule(app: &App, turn: &Turn, input: &Value) -> Result<Value, String
                 prompt: &prompt.chars().take(1000).collect::<String>(),
                 watch: watch.as_ref(),
                 expires_at: expires,
+                pings: &joined,
             };
             let id = app
                 .db()
@@ -1054,7 +1157,8 @@ async fn schedule(app: &App, turn: &Turn, input: &Value) -> Result<Value, String
                 .await?
                 .ok_or(format!("This server already has {} schedules; cancel some first", crate::db::SCHEDULES))?;
             crate::log(json!({ "event": "schedule.created", "schedule": id, "every_ms": every, "watch": watch.is_some(), "request": turn.request }));
-            Ok(json!({ "id": id, "due": text::timestamp(new.due_at), "expires": expires.map(text::timestamp) }))
+            let name = app.cache().guild_of(target).and_then(|guild| guild.channel_name(target).map(str::to_owned));
+            Ok(json!({ "id": id, "due": text::timestamp(new.due_at), "expires": expires.map(text::timestamp), "channel": name, "ping": people }))
         }
         Some("list") => {
             let found = app.db().schedules(&channels).await?;
@@ -1073,6 +1177,7 @@ async fn schedule(app: &App, turn: &Turn, input: &Value) -> Result<Value, String
                         "watch": schedule.watch,
                         "last_seen": schedule.watch.as_ref().filter(|watch| watch.path.is_some() || watch.op != crate::watch::Op::Changes).and(schedule.last_value.as_deref()),
                         "expires": schedule.expires_at.map(text::timestamp),
+                        "ping": schedule.pings,
                     })
                 })
                 .collect();
