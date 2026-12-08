@@ -8,7 +8,7 @@ A Discord agent: one Rust binary on nanocode with one Postgres database, as in P
 | --- | --- |
 | `src/main.rs` | Startup, the gateway event loop, archiving, routing addressed messages |
 | `src/agent.rs` | One nanocode session per reply chain (a top-level message starts one): prompts, steering, the turn loop, delivery, restart recovery |
-| `src/tools.rs` | The tools the model calls (search, read, react, poll, attach, server memory, schedules, fetch, report_issue) |
+| `src/tools.rs` | The tools the model calls (search, read, discord_ask, react, poll, attach, server memory, schedules and watches, fetch, report_issue, imp_debug) |
 | `src/app.rs` | Shared state and the per-turn context tools read |
 | `src/workspace.rs` | Per-session virtual workspaces |
 | `src/postgres.rs` | nanocode's session store (schema `nanocode`) and workspace store (schema `workspaces`) |
@@ -16,6 +16,8 @@ A Discord agent: one Rust binary on nanocode with one Postgres database, as in P
 | `src/sql_guard.rs` | The read-only SQL lexer for `discord_sql`, ported from Pyramid's `log_query` guard |
 | `src/image.rs` | `generate_image` on Gemini |
 | `src/render.rs` | SVG to PNG for `attach_file` (resvg, fonts in `assets/fonts/`) |
+| `src/reader.rs` | `discord_ask`: a cheap reader model answers a question over long stretches of history, in parallel chunks |
+| `src/watch.rs` | Watches: schedules that check a public URL without the model and run a turn only when the condition holds or they expire |
 | `src/fetch.rs` | `fetch_url`: public-IP-only downloads into the workspace |
 | `src/discord/` | Gateway, REST, and the guild cache with permission checks |
 | `src/db.rs` | Schema `imp`: archived messages with Postgres full-text search, channel read marks, turns, kept log lines (`events`), server notes (`notes`), `schedules`, reported issues (`feedback`) |

@@ -12,6 +12,7 @@ mod render;
 mod sql_guard;
 mod text;
 mod tools;
+mod watch;
 mod web;
 mod workspace;
 
