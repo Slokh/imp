@@ -8,15 +8,17 @@ A Discord agent: one Rust binary on nanocode with one Postgres database, as in P
 | --- | --- |
 | `src/main.rs` | Startup, the gateway event loop, archiving, routing addressed messages |
 | `src/agent.rs` | One nanocode session per reply chain (a top-level message starts one): prompts, steering, the turn loop, delivery, restart recovery |
-| `src/tools.rs` | The tools the model calls (search, read, react, poll, attach) |
+| `src/tools.rs` | The tools the model calls (search, read, react, poll, attach, server memory, schedules, fetch, report_issue) |
 | `src/app.rs` | Shared state and the per-turn context tools read |
 | `src/workspace.rs` | Per-session virtual workspaces |
 | `src/postgres.rs` | nanocode's session store (schema `nanocode`) and workspace store (schema `workspaces`) |
 | `src/web.rs` | `web_search` and `read_page`, ported from Pyramid's `tools/web_search.rs` |
 | `src/sql_guard.rs` | The read-only SQL lexer for `discord_sql`, ported from Pyramid's `log_query` guard |
 | `src/image.rs` | `generate_image` on Gemini |
+| `src/render.rs` | SVG to PNG for `attach_file` (resvg, fonts in `assets/fonts/`) |
+| `src/fetch.rs` | `fetch_url`: public-IP-only downloads into the workspace |
 | `src/discord/` | Gateway, REST, and the guild cache with permission checks |
-| `src/db.rs` | Schema `imp`: archived messages with Postgres full-text search, channel read marks, turns, kept log lines (`events`) |
+| `src/db.rs` | Schema `imp`: archived messages with Postgres full-text search, channel read marks, turns, kept log lines (`events`), server notes (`notes`), `schedules`, reported issues (`feedback`) |
 | `src/archive.rs` | History crawl (catch-up on start, full with `--backfill`) |
 | `src/text.rs` | Prompt markup, reply splitting, time parsing |
 | `src/instructions.md` | The system prompt. Changing it starts new sessions |

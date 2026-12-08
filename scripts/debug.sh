@@ -8,6 +8,7 @@
 #   scripts/debug.sh turns [n]              the latest n turns (default 20): status, session, message
 #   scripts/debug.sh message <link|id>      one message: its reply chain, turn, session, prompt and reply
 #   scripts/debug.sh session <id> [n]       a session's turns and last n log events (default 40); <id> may be a message ID
+#   scripts/debug.sh feedback [n]           the latest n issues people reported through report_issue (default 20)
 #   scripts/debug.sh sql '<query>'          any read-only SQL (schemas imp and nanocode)
 #
 # The pod keeps logs only since it started; non-routine lines (imp.events), turns, sessions and messages stay in Postgres.
@@ -163,11 +164,16 @@ $(session_sql "$req" 40 "$req")" | run
     [[ "$target" =~ ^[A-Za-z0-9-]+$ && "$n" =~ ^[0-9]+$ ]] || exit 64
     sql "$(session_sql "$target" "$n" "")" | run
     ;;
+  feedback)
+    n=${2:-20}
+    [[ "$n" =~ ^[0-9]+$ ]] || exit 64
+    sql "SELECT id, to_timestamp(created_at / 1000.0) AS at, channel_id, author_id, request_id, text FROM imp.feedback ORDER BY id DESC LIMIT $n" | run
+    ;;
   sql)
     sql "${2:?usage: debug.sh sql '<query>'}" | run
     ;;
   *)
-    sed -n '2,13p' "$0" | sed 's/^# \{0,1\}//'
+    sed -n '2,14p' "$0" | sed 's/^# \{0,1\}//'
     exit 64
     ;;
 esac

@@ -25,7 +25,8 @@ One session per reply chain: a top-level message starts one (`imp-<channel>-<fir
 
 - `scripts/debug.sh status`: deployed image, pod and restarts, recent events, failure count for the last day.
 - `scripts/debug.sh errors [since]`: every non-routine log line, kept in `imp.events` for 30 days across deploys; `logs [since] [regex]` reads the pod's own log, which starts with the pod, for the routine lines.
-- `scripts/debug.sh sql '<query>'`: read-only SQL over schemas `imp` (messages, turns, sessions, channels) and `nanocode` (log_turns, log_chunks).
+- `scripts/debug.sh feedback [n]`: what people asked imp to pass on through `report_issue` (bugs, wrong answers, wished-for changes); start here when asked what to fix next.
+- `scripts/debug.sh sql '<query>'`: read-only SQL over schemas `imp` (messages, turns, sessions, channels, notes, schedules, feedback) and `nanocode` (log_turns, log_chunks).
 
 ## Acting on findings
 
