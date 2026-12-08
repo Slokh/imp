@@ -7,6 +7,7 @@ mod discord;
 mod fetch;
 mod image;
 mod postgres;
+mod reader;
 mod render;
 mod sql_guard;
 mod text;
