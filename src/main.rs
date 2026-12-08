@@ -6,6 +6,7 @@ mod db;
 mod discord;
 mod image;
 mod postgres;
+mod render;
 mod sql_guard;
 mod text;
 mod tools;

@@ -19,6 +19,7 @@ nanocode-websocket = { git = "https://github.com/nanocodexyz/nanocode.git", rev 
 nanocode-workspace = { git = "https://github.com/nanocodexyz/nanocode.git", rev = "2af2d26205e4596cfdc0fad2fb452957440a5a7e" }
 nanocode-workspace-fs = { git = "https://github.com/nanocodexyz/nanocode.git", rev = "2af2d26205e4596cfdc0fad2fb452957440a5a7e" }
 image = { version = "0.25", default-features = false, features = ["gif", "jpeg", "png", "webp"] }
+resvg = { version = "0.45", default-features = false, features = ["text", "raster-images"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 twilight-model = "0.16"
