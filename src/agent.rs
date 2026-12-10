@@ -566,6 +566,15 @@ impl Agents {
     async fn run_schedule(self: &Arc<Self>, channel: Id, schedule: &crate::db::Schedule, next: Option<i64>, watched: Option<String>, now: i64) {
         let thread = format!("s{}t{}", schedule.id, schedule.due_at);
         let session = session_id(channel, &thread, self.app.config.model.id());
+        self.app.set_scheduled(
+            &session,
+            crate::app::Scheduled {
+                author_id: schedule.author_id.clone(),
+                author_name: schedule.author_name.clone(),
+                pings: schedule.pings.clone(),
+                follow_up: schedule.follow_up,
+            },
+        );
         let prompt = self.scheduled_prompt(channel, &session, schedule, next, watched.as_deref()).await;
         let turn = PendingTurn {
             channel_id: schedule.channel_id.clone(),
