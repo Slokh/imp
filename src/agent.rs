@@ -805,7 +805,14 @@ fn nonce(request: &str) -> String {
 fn scheduled_mentions(request: &str) -> Vec<&str> {
     let Some(rest) = request.strip_prefix('s') else { return Vec::new() };
     let people = rest.rsplit('.').next().unwrap_or_default();
-    people.split('_').filter(|id| !id.is_empty() && id.bytes().all(|byte| byte.is_ascii_digit())).collect()
+    let mut found: Vec<&str> = Vec::new();
+    for id in people.split('_').filter(|id| !id.is_empty() && id.bytes().all(|byte| byte.is_ascii_digit())) {
+        // Discord refuses allowed_mentions that name a user twice, as when the scheduler also pings themself.
+        if !found.contains(&id) {
+            found.push(id);
+        }
+    }
+    found
 }
 
 pub fn now() -> i64 {
@@ -815,6 +822,12 @@ pub fn now() -> i64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn scheduled_mentions_are_unique() {
+        assert_eq!(scheduled_mentions("s4.100.7_7_8_9_8"), ["7", "8", "9"]);
+        assert!(scheduled_mentions("123").is_empty());
+    }
 
     #[test]
     fn out_of_credits_is_said_plainly() {
