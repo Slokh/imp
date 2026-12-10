@@ -29,6 +29,18 @@ pub struct App {
     workspaces: Mutex<HashMap<String, (PathBuf, Workspace)>>,
     /// The channel and reply chain of each session, for ids that don't spell them out.
     places: Mutex<HashMap<String, (Id, String)>>,
+    /// The schedule behind each scheduled turn's session, so that turn can set one follow-up.
+    scheduled: Mutex<HashMap<String, Scheduled>>,
+}
+
+/// Who a scheduled turn runs for: the schedule's author, who it may ping, and whether
+/// it is itself a follow-up (which can't set another, so schedules can't chain).
+#[derive(Clone)]
+pub struct Scheduled {
+    pub author_id: String,
+    pub author_name: String,
+    pub pings: Vec<String>,
+    pub follow_up: bool,
 }
 
 pub struct Turn {
@@ -64,6 +76,7 @@ impl App {
             turns: Mutex::new(HashMap::new()),
             workspaces: Mutex::new(HashMap::new()),
             places: Mutex::new(HashMap::new()),
+            scheduled: Mutex::new(HashMap::new()),
         }
     }
 
@@ -96,6 +109,14 @@ impl App {
 
     pub fn place(&self, session: &str, channel: Id, thread: &str) {
         self.places.lock().expect("places lock").entry(session.to_owned()).or_insert_with(|| (channel, thread.to_owned()));
+    }
+
+    pub fn set_scheduled(&self, session: &str, scheduled: Scheduled) {
+        self.scheduled.lock().expect("scheduled lock").insert(session.to_owned(), scheduled);
+    }
+
+    pub fn scheduled(&self, session: &str) -> Option<Scheduled> {
+        self.scheduled.lock().expect("scheduled lock").get(session).cloned()
     }
 
     pub fn forget_workspace(&self, session: &str) {

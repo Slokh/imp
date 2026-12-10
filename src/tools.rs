@@ -1106,8 +1106,26 @@ async fn schedule(app: &App, turn: &Turn, input: &Value) -> Result<Value, String
     channels.push(turn.channel.to_string());
     match string(input, "action") {
         Some("create") => {
-            // A scheduled turn can't schedule more, so one schedule can't multiply itself.
-            let asker = requester(app, turn).await.ok_or("Only a message from someone can create a schedule")?;
+            // A scheduled turn may set one one-off follow-up for its author, pinging only people it
+            // could ping itself; a follow-up can't set another, so schedules can't multiply.
+            let asker = requester(app, turn).await;
+            let parent = match asker {
+                Some(_) => None,
+                None => Some(app.scheduled(&turn.session).ok_or("Only a message from someone can create a schedule")?),
+            };
+            if let Some(parent) = &parent {
+                if parent.follow_up {
+                    return Err("A follow-up can't set another schedule".into());
+                }
+                if input.get("watch").is_some_and(|watch| !watch.is_null()) || input["every_minutes"].is_i64() {
+                    return Err("A scheduled turn can only set a one-off follow-up, without every_minutes or watch".into());
+                }
+            }
+            let (author_id, author_name) = match (asker, &parent) {
+                (Some(asker), _) => (asker.author_id, asker.author_name),
+                (None, Some(parent)) => (parent.author_id.clone(), parent.author_name.clone()),
+                (None, None) => return Err("Only a message from someone can create a schedule".into()),
+            };
             let now = crate::agent::now();
             let watch: Option<crate::watch::Watch> = match input.get("watch").filter(|watch| !watch.is_null()) {
                 Some(watch) => Some(serde_json::from_value(watch.clone()).map_err(|error| format!("watch: {error}"))?),
@@ -1136,20 +1154,26 @@ async fn schedule(app: &App, turn: &Turn, input: &Value) -> Result<Value, String
             let prompt = string(input, "prompt").ok_or("prompt is required to create")?;
             let target = target(app, turn, input).await?;
             let people = pings(app, turn, input)?;
+            if let Some(parent) = &parent
+                && let Some(other) = people.iter().find(|person| **person != parent.author_id && !parent.pings.contains(person))
+            {
+                return Err(format!("A follow-up can only ping people this schedule may ping, not {other}"));
+            }
             let joined = people.join(" ");
             let guild = app.cache().guild_of(turn.channel).map(|guild| guild.id).ok_or("This channel is in no server")?;
             let (guild, channel) = (guild.to_string(), target.to_string());
             let new = crate::db::NewSchedule {
                 guild: &guild,
                 channel: &channel,
-                author_id: &asker.author_id,
-                author_name: &asker.author_name,
+                author_id: &author_id,
+                author_name: &author_name,
                 due_at: due.max(now),
                 every_ms: every,
                 prompt: &prompt.chars().take(1000).collect::<String>(),
                 watch: watch.as_ref(),
                 expires_at: expires,
                 pings: &joined,
+                follow_up: parent.is_some(),
             };
             let id = app
                 .db()
