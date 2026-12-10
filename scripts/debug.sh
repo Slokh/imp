@@ -11,6 +11,7 @@
 #   scripts/debug.sh feedback [n]           the latest n issues people reported through report_issue (default 20)
 #   scripts/debug.sh credits                the API key's balance, spend today, this week and month, and days left
 #   scripts/debug.sh costs [since]          what turns cost (default 1d): by day, channel and person, tool, and the costliest turns
+#   scripts/debug.sh review <ms|since>      every turn since a checkpoint (epoch ms) or span, by reply chain: replied-to, ask, reply, status, cost
 #   scripts/debug.sh sql '<query>'          any read-only SQL (schemas imp and nanocode)
 #
 # The pod keeps logs only since it started; non-routine lines (imp.events), turns, sessions and messages stay in Postgres.
@@ -212,11 +213,35 @@ FROM imp.turns t LEFT JOIN imp.channels c ON c.id = t.channel_id LEFT JOIN imp.m
 WHERE t.created_at > (extract(epoch FROM now() - interval '$since') * 1000)::bigint AND t.cost_usd IS NOT NULL
 ORDER BY coalesce(t.cost_usd, 0) + coalesce(t.tool_cost_usd, 0) DESC LIMIT 10;" | run
     ;;
+  review)
+    # Every turn since a checkpoint (epoch ms, from the last review) or a span like 1d, read as
+    # conversations: each reply chain in order, with what was replied to, the ask and imp's reply.
+    from=${2:?usage: debug.sh review <epoch-ms|since>}
+    if [[ "$from" =~ ^[0-9]{13}$ ]]; then cut="$from"
+    else since_ok "$from"; cut="(extract(epoch FROM now() - interval '$from') * 1000)::bigint"; fi
+    sql "\\pset format unaligned
+\\pset fieldsep ' | '
+WITH t AS (SELECT * FROM imp.turns WHERE created_at > $cut),
+replies AS (SELECT reply_to, string_agg(regexp_replace(content, '\s+', ' ', 'g'), ' ⏎ ' ORDER BY created_at) AS reply,
+                   sum(coalesce(jsonb_array_length(attachments::jsonb), 0)) AS files
+            FROM imp.messages WHERE bot AND created_at > $cut - 60000 AND reply_to IS NOT NULL GROUP BY reply_to)
+SELECT coalesce(t.thread_id, '-') AS chain, to_char(to_timestamp(t.created_at / 1000) AT TIME ZONE 'America/New_York', 'MM-DD HH24:MI') AS et,
+       coalesce(c.name, t.channel_id) AS channel, t.request_id, t.status, round(coalesce(t.cost_usd, 0)::numeric, 3) AS usd, coalesce(t.tools, '') AS tools,
+       coalesce(m.author_name, CASE WHEN t.request_id LIKE 's%' THEN '(schedule)' END) AS who,
+       left(coalesce(p.author_name || ': ' || regexp_replace(p.content, '\s+', ' ', 'g'), ''), 300) AS replied_to,
+       left(regexp_replace(coalesce(m.content, t.prompt), '\s+', ' ', 'g'), 500) AS asked,
+       left(coalesce(r.reply, '(no reply)'), 900) || CASE WHEN r.files > 0 THEN ' [' || r.files || ' file(s)]' ELSE '' END AS reply,
+       left(coalesce(t.error, ''), 200) AS error
+FROM t LEFT JOIN imp.messages m ON m.id = t.request_id LEFT JOIN imp.messages p ON p.id = m.reply_to
+LEFT JOIN replies r ON r.reply_to = t.request_id LEFT JOIN imp.channels c ON c.id = t.channel_id
+ORDER BY min(t.created_at) OVER (PARTITION BY coalesce(t.thread_id, t.request_id)), t.created_at;
+SELECT 'next checkpoint: ' || coalesce(max(created_at), 0) FROM imp.turns WHERE created_at > $cut;" | run
+    ;;
   sql)
     sql "${2:?usage: debug.sh sql '<query>'}" | run
     ;;
   *)
-    sed -n '2,16p' "$0" | sed 's/^# \{0,1\}//'
+    sed -n '2,17p' "$0" | sed 's/^# \{0,1\}//'
     exit 64
     ;;
 esac
