@@ -55,9 +55,18 @@ impl Rest {
     /// (5xx or no response). Every write imp retries is safe to repeat: reactions and
     /// typing are idempotent and messages carry a nonce.
     async fn call(&self, method: Method, path: &str, body: Body<'_>) -> Result<Value> {
+        self.call_with(method, path, body, true).await
+    }
+
+    /// Like call; a write that isn't safe to repeat (no nonce) only waits out rate limits,
+    /// and fails instead of retrying when Discord errors or doesn't answer.
+    async fn call_with(&self, method: Method, path: &str, body: Body<'_>, repeatable: bool) -> Result<Value> {
         let mut failure = String::new();
         for attempt in 0..ATTEMPTS {
             if attempt > 0 && !failure.is_empty() {
+                if !repeatable {
+                    return Err(Error(failure));
+                }
                 nanocode_executor::sleep(Duration::from_millis(500 << attempt)).await;
             }
             let mut request = self
@@ -189,6 +198,38 @@ impl Rest {
 
     pub async fn typing(&self, channel: Id) -> Result<()> {
         self.call(Method::POST, &format!("/channels/{channel}/typing"), Body::Empty).await.map(drop)
+    }
+
+    /// The server's scheduled events, with how many people marked each Interested.
+    pub async fn events(&self, guild: Id) -> Result<Vec<Value>> {
+        self.get(&format!("/guilds/{guild}/scheduled-events?with_user_count=true")).await
+    }
+
+    pub async fn event(&self, guild: Id, event: Id) -> Result<Value> {
+        self.get(&format!("/guilds/{guild}/scheduled-events/{event}?with_user_count=true")).await
+    }
+
+    /// Creates an event. Discord takes no nonce for events, so this is never retried.
+    pub async fn create_event(&self, guild: Id, fields: &Value) -> Result<Value> {
+        self.call_with(Method::POST, &format!("/guilds/{guild}/scheduled-events"), Body::Json(fields), false).await
+    }
+
+    pub async fn edit_event(&self, guild: Id, event: Id, fields: &Value) -> Result<Value> {
+        self.call(Method::PATCH, &format!("/guilds/{guild}/scheduled-events/{event}"), Body::Json(fields)).await
+    }
+
+    /// Everyone who marked an event Interested.
+    pub async fn event_users(&self, guild: Id, event: Id) -> Result<Vec<Value>> {
+        let mut users: Vec<Value> = Vec::new();
+        loop {
+            let after = users.last().and_then(|entry| entry["user"]["id"].as_str()).map(|id| format!("&after={id}")).unwrap_or_default();
+            let page: Vec<Value> = self.get(&format!("/guilds/{guild}/scheduled-events/{event}/users?limit=100{after}")).await?;
+            let full = page.len() == 100;
+            users.extend(page);
+            if !full || users.len() >= 1000 {
+                return Ok(users);
+            }
+        }
     }
 
     pub async fn member(&self, guild: Id, user: Id) -> Result<Value> {

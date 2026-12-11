@@ -279,6 +279,12 @@ impl Cache {
         out
     }
 
+    /// Whether this person may create server events (Create Events or Manage Events).
+    pub fn can_make_events(&self, guild: &Guild, channel_id: Id, user_id: Id) -> bool {
+        let create = Permissions::from_bits_retain(1 << 44);
+        self.allows(guild, channel_id, user_id, create) || self.allows(guild, channel_id, user_id, Permissions::MANAGE_EVENTS)
+    }
+
     pub fn can_read(&self, guild: &Guild, channel_id: Id, user_id: Id) -> bool {
         self.allows(guild, channel_id, user_id, READABLE)
     }
@@ -518,6 +524,11 @@ impl Guild {
 
     pub fn channel_name(&self, id: Id) -> Option<&str> {
         self.channels.get(&id).and_then(|channel| channel.name.as_deref())
+    }
+
+    /// A channel's kind and name, such as to tell a voice channel from a text one.
+    pub fn channel_info(&self, id: Id) -> Option<(ChannelType, String)> {
+        self.channels.get(&id).map(|channel| (channel.kind, channel.name.clone().unwrap_or_default()))
     }
 
     pub fn find_channel(&self, reference: &str) -> Option<Id> {
