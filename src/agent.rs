@@ -614,7 +614,7 @@ impl Agents {
 
     /// A session's first prompt carries the channel's recent messages (yours from other
     /// conversations included) and the reply chain above the message. Later prompts
-    /// carry only the chain messages the session has not seen.
+    /// carry the chain messages the session has not seen and others' channel messages since.
     /// The custom emojis imp can use: its own, then the server's, most used in the
     /// last 90 days first, so the ones the server actually uses come first.
     async fn emojis(&self, channel: u64) -> String {
@@ -699,9 +699,17 @@ impl Agents {
         let key = session;
         let seen = db.seen_at(key).await.ok().flatten();
         let limit = self.app.config.context_messages;
+        // A later turn also catches up on what others posted in the channel since the last one
+        // (not only replies in the chain), so a reply that leans on a plain message isn't misread.
         let recent = match seen {
             None => db.recent(&channel.to_string(), None, Some(created), limit).await.unwrap_or_default(),
-            Some(_) => Vec::new(),
+            Some(seen) => db
+                .recent(&channel.to_string(), Some(seen), Some(created), limit)
+                .await
+                .unwrap_or_default()
+                .into_iter()
+                .filter(|entry| entry.author_id != me)
+                .collect(),
         };
         let _ = db.save_seen_at(key, created).await;
         let chat = context(recent, ancestors, seen, &me, limit);
