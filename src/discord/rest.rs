@@ -159,6 +159,11 @@ impl Rest {
         self.call(Method::PUT, &path, Body::Empty).await.map(drop)
     }
 
+    pub async fn unreact(&self, channel: Id, message: Id, emoji: &str) -> Result<()> {
+        let path = format!("/channels/{channel}/messages/{message}/reactions/{}/@me", encode(&reaction(emoji)));
+        self.call(Method::DELETE, &path, Body::Empty).await.map(drop)
+    }
+
     /// Changes the bot's own account: avatar and banner (data: image URIs).
     pub async fn set_user(&self, fields: &Value) -> Result<()> {
         self.call(Method::PATCH, "/users/@me", Body::Json(fields)).await.map(drop)

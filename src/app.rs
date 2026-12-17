@@ -31,6 +31,8 @@ pub struct App {
     places: Mutex<HashMap<String, (Id, String)>>,
     /// The schedule behind each scheduled turn's session, so that turn can set one follow-up.
     scheduled: Mutex<HashMap<String, Scheduled>>,
+    /// Replay sessions and when their original message was sent (see Turn::as_of).
+    replay_times: Mutex<HashMap<String, i64>>,
     /// The maintainer kept in the `maintainer` setting, loaded on start.
     maintainer: Mutex<Option<u64>>,
     /// Each reply chain's session generation ("channel:thread"), loaded on start.
@@ -55,6 +57,11 @@ pub struct Turn {
     pub session: String,
     pub workspace: Workspace,
     searchable: OnceLock<Vec<String>>,
+    /// In a replay, when the original message was sent: archive reads see nothing newer, so
+    /// the rerun can't find the reply people saw or notes made later.
+    pub as_of: Option<i64>,
+    /// How many times each exact tool call (name and input) failed this turn.
+    pub failures: Mutex<HashMap<u32, u32>>,
 }
 
 impl App {
@@ -83,6 +90,7 @@ impl App {
             scheduled: Mutex::new(HashMap::new()),
             generations: Mutex::new(HashMap::new()),
             maintainer: Mutex::new(None),
+            replay_times: Mutex::new(HashMap::new()),
         }
     }
 
@@ -127,6 +135,14 @@ impl App {
     /// Who maintains imp: IMP_MAINTAINER, else the `maintainer` setting, else the server owner.
     pub fn maintainer_of(&self, guild: &crate::discord::cache::Guild) -> Id {
         self.config.maintainer.or(*self.maintainer.lock().expect("maintainer lock")).unwrap_or(guild.owner())
+    }
+
+    pub fn set_replay_time(&self, session: &str, at: i64) {
+        self.replay_times.lock().expect("replay times lock").insert(session.to_owned(), at);
+    }
+
+    pub fn replay_time(&self, session: &str) -> Option<i64> {
+        self.replay_times.lock().expect("replay times lock").get(session).copied()
     }
 
     pub fn load_maintainer(&self, saved: Option<String>) {
@@ -179,6 +195,8 @@ impl App {
             session: session.to_owned(),
             workspace,
             searchable: OnceLock::new(),
+            as_of: self.replay_times.lock().expect("replay times lock").get(session).copied(),
+            failures: Mutex::new(HashMap::new()),
         });
         self.turns.lock().expect("turns lock").insert(session.to_owned(), Arc::clone(&turn));
         Ok(turn)
@@ -190,6 +208,15 @@ impl App {
 }
 
 impl Turn {
+    /// An archive read's upper time bound, capped at as_of in a replay.
+    pub fn before(&self, before: Option<i64>) -> Option<i64> {
+        match (before, self.as_of) {
+            (Some(before), Some(at)) => Some(before.min(at + 1)),
+            (None, Some(at)) => Some(at + 1),
+            (before, None) => before,
+        }
+    }
+
     pub fn searchable(&self, app: &App) -> Vec<String> {
         if let Some(found) = self.searchable.get() {
             return found.clone();
