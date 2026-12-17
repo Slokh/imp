@@ -78,7 +78,7 @@ pub struct PendingTurn {
 
 pub type Result<T> = std::result::Result<T, String>;
 
-const SCHEMA: [&str; 40] = [
+const SCHEMA: [&str; 43] = [
     "CREATE TABLE IF NOT EXISTS messages (
        id TEXT PRIMARY KEY,
        guild_id TEXT,
@@ -190,6 +190,13 @@ const SCHEMA: [&str; 40] = [
        text TEXT NOT NULL,
        created_at BIGINT NOT NULL
      )",
+    // A reply chain's session generation: bumped when its session can't go on (a model refusal
+    // or a session that won't resume), so the chain's next turn starts a fresh session.
+    "CREATE TABLE IF NOT EXISTS generations (thread TEXT PRIMARY KEY, generation BIGINT NOT NULL)",
+    // A post schedule sends its prompt as written, with no model turn (a plain reminder costs nothing).
+    "ALTER TABLE schedules ADD COLUMN IF NOT EXISTS post BOOLEAN NOT NULL DEFAULT false",
+    // A message trigger (JSON OnMessage) fires on matching messages instead of at a time; due_at is when it expires.
+    "ALTER TABLE schedules ADD COLUMN IF NOT EXISTS on_message TEXT",
 ];
 
 /// Schedules one server may keep at once.
@@ -209,6 +216,26 @@ pub struct Schedule {
     pub expires_at: Option<i64>,
     pub pings: Vec<String>,
     pub follow_up: bool,
+    pub post: bool,
+    pub on_message: Option<OnMessage>,
+}
+
+/// What a message trigger waits for: a message in a channel, from someone or containing some text.
+#[derive(Clone, Debug, PartialEq, serde::Deserialize, serde::Serialize)]
+pub struct OnMessage {
+    pub channel_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub contains: Option<String>,
+}
+
+impl OnMessage {
+    pub fn matches(&self, message: &Message) -> bool {
+        message.channel_id == self.channel_id
+            && self.from.as_ref().is_none_or(|from| *from == message.author_id)
+            && self.contains.as_ref().is_none_or(|text| message.content.to_lowercase().contains(&text.to_lowercase()))
+    }
 }
 
 pub struct NewSchedule<'a> {
@@ -223,6 +250,8 @@ pub struct NewSchedule<'a> {
     pub expires_at: Option<i64>,
     pub pings: &'a str,
     pub follow_up: bool,
+    pub post: bool,
+    pub on_message: Option<&'a OnMessage>,
 }
 
 /// Notes one server may keep, and the longest one.
@@ -577,6 +606,22 @@ impl Db {
         Ok(format!("{} UTC{sign}{:02}:{:02}", text(row, 0), minutes.abs() / 60, minutes.abs() % 60))
     }
 
+    pub async fn generations(&self) -> Result<Vec<(String, u32)>> {
+        let rows = self.query(SqlAccess::Read, "imp.generations", "SELECT thread, generation::text FROM generations", &[]).await?;
+        Ok(rows.iter().map(|row| (text(row, 0), text(row, 1).parse().unwrap_or(0))).collect())
+    }
+
+    pub async fn save_generation(&self, thread: &str, generation: u32) -> Result<()> {
+        self.query(
+            SqlAccess::Write,
+            "imp.save_generation",
+            "INSERT INTO generations (thread, generation) VALUES ($1, $2::bigint) ON CONFLICT (thread) DO UPDATE SET generation = excluded.generation RETURNING thread",
+            &[thread, &generation.to_string()],
+        )
+        .await
+        .map(drop)
+    }
+
     pub async fn notes_seen(&self, session: &str) -> Result<String> {
         let rows = self.query(SqlAccess::Read, "imp.notes_seen", "SELECT notes FROM sessions WHERE channel_id = $1", &[session]).await?;
         Ok(rows.first().map(|row| text(row, 0)).unwrap_or_default())
@@ -591,6 +636,62 @@ impl Db {
         )
         .await
         .map(drop)
+    }
+
+    /// Turns answered between two times, by reply chain, with what was asked, what it replied
+    /// to and imp's reply: what the review loop reads (as scripts/debug.sh review prints).
+    pub async fn review_turns(&self, after: i64, before: i64, limit: usize) -> Result<Vec<crate::review::Reviewed>> {
+        const SQL: &str = "WITH t AS (SELECT * FROM turns WHERE created_at > $1::bigint AND created_at <= $2::bigint AND request_id NOT LIKE 's%' AND status <> 'steered'),
+            replies AS (SELECT reply_to, string_agg(content, ' / ' ORDER BY created_at) AS reply FROM messages
+                        WHERE bot AND created_at > $1::bigint - 60000 AND reply_to IS NOT NULL GROUP BY reply_to)
+            SELECT t.request_id, t.channel_id, coalesce(t.thread_id, t.request_id), t.created_at::text, coalesce(m.author_name, ''),
+                   coalesce(left(p.author_name || ': ' || p.content, 600), ''), left(coalesce(m.content, t.prompt), 1500),
+                   left(coalesce(r.reply, ''), 2500), left(coalesce(t.error, ''), 300)
+            FROM t LEFT JOIN messages m ON m.id = t.request_id LEFT JOIN messages p ON p.id = m.reply_to LEFT JOIN replies r ON r.reply_to = t.request_id
+            ORDER BY coalesce(t.thread_id, t.request_id), t.created_at LIMIT $3::bigint";
+        let rows = self.query(SqlAccess::Read, "imp.review_turns", SQL, &[&after.to_string(), &before.to_string(), &limit.to_string()]).await?;
+        Ok(rows
+            .iter()
+            .map(|row| crate::review::Reviewed {
+                request_id: text(row, 0),
+                channel_id: text(row, 1),
+                chain: text(row, 2),
+                at: number(row, 3).map(crate::text::timestamp).unwrap_or_default(),
+                asker: text(row, 4),
+                replied_to: text(row, 5),
+                asked: text(row, 6),
+                reply: text(row, 7),
+                error: text(row, 8),
+            })
+            .collect())
+    }
+
+    /// Answered turns to replay, picked at random since a time: asked by someone, with a reply and no error.
+    pub async fn replay_sample(&self, after: i64, limit: usize) -> Result<Vec<crate::replay::Sampled>> {
+        const SQL: &str = "WITH replies AS (SELECT reply_to, string_agg(content, ' / ' ORDER BY created_at) AS reply FROM messages
+                                           WHERE bot AND created_at > $1::bigint AND reply_to IS NOT NULL GROUP BY reply_to)
+            SELECT t.request_id, t.channel_id, t.prompt, coalesce(t.thread_id, t.request_id), m.author_name, m.content, r.reply
+            FROM turns t JOIN messages m ON m.id = t.request_id JOIN replies r ON r.reply_to = t.request_id
+            WHERE t.created_at > $1::bigint AND t.status = 'delivered' AND t.error IS NULL AND t.request_id NOT LIKE 's%' AND t.prompt <> ''
+            ORDER BY random() LIMIT $2::bigint";
+        let rows = self.query(SqlAccess::Read, "imp.replay_sample", SQL, &[&after.to_string(), &limit.to_string()]).await?;
+        Ok(rows
+            .iter()
+            .map(|row| crate::replay::Sampled {
+                pending: PendingTurn { request_id: text(row, 0), channel_id: text(row, 1), prompt: text(row, 2), images: Vec::new(), thread_id: text(row, 3) },
+                asker: text(row, 4),
+                asked: text(row, 5),
+                reply: text(row, 6),
+            })
+            .collect())
+    }
+
+    /// Feedback filed since a time, oldest first: (channel, author, request, text).
+    pub async fn feedback_since(&self, after: i64) -> Result<Vec<(String, String, String, String)>> {
+        let rows = self
+            .query(SqlAccess::Read, "imp.feedback_since", "SELECT channel_id, author_id, request_id, text FROM feedback WHERE created_at > $1::bigint ORDER BY id", &[&after.to_string()])
+            .await?;
+        Ok(rows.iter().map(|row| (text(row, 0), text(row, 1), text(row, 2), text(row, 3))).collect())
     }
 
     pub async fn save_feedback(&self, channel: &str, author: &str, request: &str, report: &str, now: i64) -> Result<String> {
@@ -611,15 +712,16 @@ impl Db {
         let every = new.every_ms.map(|every| every.to_string()).unwrap_or_default();
         let watch = new.watch.and_then(|watch| serde_json::to_string(watch).ok()).unwrap_or_default();
         let expires = new.expires_at.map(|at| at.to_string()).unwrap_or_default();
+        let on_message = new.on_message.and_then(|on| serde_json::to_string(on).ok()).unwrap_or_default();
         let rows = self
             .query(
                 SqlAccess::Write,
                 "imp.add_schedule",
-                "INSERT INTO schedules (guild_id, channel_id, author_id, author_name, due_at, every_ms, prompt, created_at, watch, expires_at, pings, follow_up)
-                 SELECT $1, $2, $3, $4, $5::bigint, NULLIF($6, '')::bigint, $7, $8::bigint, NULLIF($10, ''), NULLIF($11, '')::bigint, $12, $13::boolean
+                "INSERT INTO schedules (guild_id, channel_id, author_id, author_name, due_at, every_ms, prompt, created_at, watch, expires_at, pings, follow_up, post, on_message)
+                 SELECT $1, $2, $3, $4, $5::bigint, NULLIF($6, '')::bigint, $7, $8::bigint, NULLIF($10, ''), NULLIF($11, '')::bigint, $12, $13::boolean, $14::boolean, NULLIF($15, '')
                  WHERE (SELECT count(*) FROM schedules WHERE guild_id = $1) < $9::bigint
                  RETURNING id::text",
-                &[new.guild, new.channel, new.author_id, new.author_name, &new.due_at.to_string(), &every, new.prompt, &now.to_string(), &SCHEDULES.to_string(), &watch, &expires, new.pings, &new.follow_up.to_string()],
+                &[new.guild, new.channel, new.author_id, new.author_name, &new.due_at.to_string(), &every, new.prompt, &now.to_string(), &SCHEDULES.to_string(), &watch, &expires, new.pings, &new.follow_up.to_string(), &new.post.to_string(), &on_message],
             )
             .await?;
         Ok(rows.first().map(|row| text(row, 0)))
@@ -627,7 +729,7 @@ impl Db {
 
     /// The schedules in these channels, soonest first.
     pub async fn schedules(&self, channels: &[String]) -> Result<Vec<Schedule>> {
-        const SQL: &str = "SELECT id::text, channel_id, author_id, author_name, due_at::text, every_ms::text, prompt, watch, last_value, expires_at::text, pings, follow_up::text FROM schedules
+        const SQL: &str = "SELECT id::text, channel_id, author_id, author_name, due_at::text, every_ms::text, prompt, watch, last_value, expires_at::text, pings, follow_up::text, post::text, on_message FROM schedules
                            WHERE channel_id = ANY($1::text[]) ORDER BY due_at";
         let rows = self.query(SqlAccess::Read, "imp.schedules", SQL, &[&array(channels)]).await?;
         Ok(rows.iter().map(to_schedule).collect())
@@ -646,7 +748,7 @@ impl Db {
     }
 
     pub async fn due_schedules(&self, now: i64) -> Result<Vec<Schedule>> {
-        const SQL: &str = "SELECT id::text, channel_id, author_id, author_name, due_at::text, every_ms::text, prompt, watch, last_value, expires_at::text, pings, follow_up::text FROM schedules
+        const SQL: &str = "SELECT id::text, channel_id, author_id, author_name, due_at::text, every_ms::text, prompt, watch, last_value, expires_at::text, pings, follow_up::text, post::text, on_message FROM schedules
                            WHERE due_at <= $1::bigint ORDER BY due_at LIMIT 20";
         let rows = self.query(SqlAccess::Read, "imp.due_schedules", SQL, &[&now.to_string()]).await?;
         Ok(rows.iter().map(to_schedule).collect())
@@ -683,6 +785,27 @@ impl Db {
     pub async fn watched(&self, id: &str, value: &str) -> Result<()> {
         self.query(SqlAccess::Write, "imp.watched", "UPDATE schedules SET last_value = $2 WHERE id::text = $1", &[id, value]).await?;
         Ok(())
+    }
+
+    /// The message triggers waiting on a channel.
+    pub async fn message_triggers(&self, channel_id: &str) -> Result<Vec<Schedule>> {
+        const SQL: &str = "SELECT id::text, channel_id, author_id, author_name, due_at::text, every_ms::text, prompt, watch, last_value, expires_at::text, pings, follow_up::text, post::text, on_message FROM schedules
+                           WHERE on_message IS NOT NULL AND (on_message::jsonb)->>'channel_id' = $1";
+        let rows = self.query(SqlAccess::Read, "imp.message_triggers", SQL, &[channel_id]).await?;
+        Ok(rows.iter().map(to_schedule).collect())
+    }
+
+    /// Claims a message trigger's firing unless it fired within its cooldown; false when it did.
+    pub async fn fire_trigger(&self, id: &str, cooldown_ms: i64, now: i64) -> Result<bool> {
+        let rows = self
+            .query(
+                SqlAccess::Write,
+                "imp.fire_trigger",
+                "UPDATE schedules SET last_value = $3 WHERE id::text = $1 AND (last_value IS NULL OR last_value::bigint + $2::bigint <= $3::bigint) RETURNING id::text",
+                &[id, &cooldown_ms.to_string(), &now.to_string()],
+            )
+            .await?;
+        Ok(!rows.is_empty())
     }
 
     /// Drops a schedule that ended (a watch that fired or expired); false when it was already gone.
@@ -927,6 +1050,8 @@ fn to_schedule(row: &SqlRow) -> Schedule {
         expires_at: number(row, 9),
         pings: text(row, 10).split_whitespace().map(str::to_owned).collect(),
         follow_up: text(row, 11) == "t" || text(row, 11) == "true",
+        post: text(row, 12) == "t" || text(row, 12) == "true",
+        on_message: row.get(13).cloned().flatten().and_then(|on| serde_json::from_str(&on).ok()),
     }
 }
 
@@ -947,6 +1072,33 @@ fn to_message(row: &SqlRow) -> Result<Message> {
         id: text(row, 0),
         reply_to: row.get(8).cloned().flatten(),
     })
+}
+
+#[cfg(test)]
+mod trigger_tests {
+    use super::*;
+
+    #[test]
+    fn message_triggers_match_channel_author_and_text() {
+        let message = Message {
+            attachments: Vec::new(),
+            author_id: "7".into(),
+            author_name: "sam".into(),
+            bot: false,
+            channel_id: "1".into(),
+            content: "Who's up for Game Night?".into(),
+            created_at: 0,
+            guild_id: None,
+            id: "9".into(),
+            reply_to: None,
+        };
+        let on = |from: Option<&str>, contains: Option<&str>| OnMessage { channel_id: "1".into(), from: from.map(Into::into), contains: contains.map(Into::into) };
+        assert!(on(Some("7"), None).matches(&message));
+        assert!(on(None, Some("game night")).matches(&message));
+        assert!(!on(Some("8"), None).matches(&message));
+        assert!(!on(Some("7"), Some("movie")).matches(&message));
+        assert!(!OnMessage { channel_id: "2".into(), from: Some("7".into()), contains: None }.matches(&message));
+    }
 }
 
 #[cfg(test)]
@@ -1096,7 +1248,7 @@ mod tests {
             db.save_notes_seen("s", "a").await.unwrap();
             assert_eq!(db.notes_seen("s").await.unwrap(), "a");
 
-            let new = NewSchedule { guild: "g1", channel: "1001", author_id: "u1", author_name: "sam", due_at: 100, every_ms: Some(50), prompt: "standup", watch: None, expires_at: None, pings: "7 8", follow_up: false };
+            let new = NewSchedule { guild: "g1", channel: "1001", author_id: "u1", author_name: "sam", due_at: 100, every_ms: Some(50), prompt: "standup", watch: None, expires_at: None, pings: "7 8", follow_up: false, post: false, on_message: None };
             let id = db.add_schedule(&new, 1).await.unwrap().unwrap();
             db.add_schedule(&NewSchedule { channel: "1002", due_at: 300, every_ms: None, ..new }, 1).await.unwrap().unwrap();
             assert_eq!(db.schedules(&allowed).await.unwrap().len(), 1);

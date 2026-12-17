@@ -25,6 +25,8 @@ impl Model {
     }
 }
 
+const DEFAULT_FALLBACK: &str = "openai/gpt-6.3-astra";
+
 pub struct Config {
     pub api_key: String,
     pub compact_at: u64,
@@ -39,6 +41,15 @@ pub struct Config {
     pub openrouter_key: Option<String>,
     pub idle: std::time::Duration,
     pub model: Model,
+    /// A replay: tools that would change something only say what they'd do (replay.rs).
+    pub dry: bool,
+    /// The daily review loop and weekly digest (review.rs); IMP_REVIEW=off turns them off.
+    pub review: bool,
+    pub review_model: String,
+    /// Who maintains imp (a user id); the server owner when unset.
+    pub maintainer: Option<u64>,
+    /// The model a refused turn is retried on (another family), such as openai/gpt-6.3-astra.
+    pub fallback_model: Option<Model>,
     pub reader_model: String,
     pub search_model: String,
     pub thinking: Thinking,
@@ -78,6 +89,17 @@ impl Config {
             image_model: env("IMP_IMAGE_MODEL").filter(|model| !model.is_empty()),
             openrouter_key: env("OPENROUTER_API_KEY").filter(|key| !key.is_empty()),
             idle: std::time::Duration::from_secs(number("IMP_IDLE_MINUTES", 10)? * 60),
+            // Another family than the main model, so a refusal isn't repeated; "off" turns it off.
+            fallback_model: match env("IMP_FALLBACK_MODEL").filter(|model| !model.is_empty()) {
+                Some(model) if model == "off" => None,
+                Some(model) => Some(Model::parse(&model).map_err(|error| format!("IMP_FALLBACK_MODEL: {error}"))?),
+                None if env("OPENROUTER_API_KEY").is_some_and(|key| !key.is_empty()) => Some(Model::OpenRouter(DEFAULT_FALLBACK.to_owned())),
+                None => None,
+            },
+            review: env("IMP_REVIEW").is_none_or(|value| value != "off"),
+            review_model: env("IMP_REVIEW_MODEL").filter(|model| !model.is_empty()).unwrap_or_else(|| "claude-sonnet-5-5".to_owned()),
+            maintainer: env("IMP_MAINTAINER").and_then(|id| id.trim().parse().ok()),
+            dry: false,
             model: Model::parse(&env("IMP_MODEL").unwrap_or_else(|| "claude-haiku-5-5".to_owned())).map_err(|error| format!("IMP_MODEL: {error}"))?,
             reader_model: env("IMP_READER_MODEL").unwrap_or_else(|| "claude-haiku-5-5".to_owned()),
             time_zone: env("IMP_TIME_ZONE").filter(|zone| !zone.is_empty()).unwrap_or_else(|| "America/New_York".to_owned()),
@@ -87,6 +109,9 @@ impl Config {
                 .parse()
                 .map_err(|error| format!("IMP_THINKING: {error}"))?,
         };
+        if matches!(config.fallback_model, Some(Model::OpenRouter(_))) && config.openrouter_key.is_none() {
+            return Err("IMP_FALLBACK_MODEL needs OPENROUTER_API_KEY".to_owned());
+        }
         if matches!(config.model, Model::OpenRouter(_)) && config.openrouter_key.is_none() {
             return Err(format!("IMP_MODEL {} needs OPENROUTER_API_KEY", config.model.id()));
         }

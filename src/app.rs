@@ -31,6 +31,8 @@ pub struct App {
     places: Mutex<HashMap<String, (Id, String)>>,
     /// The schedule behind each scheduled turn's session, so that turn can set one follow-up.
     scheduled: Mutex<HashMap<String, Scheduled>>,
+    /// Each reply chain's session generation ("channel:thread"), loaded on start.
+    generations: Mutex<HashMap<String, u32>>,
 }
 
 /// Who a scheduled turn runs for: the schedule's author, who it may ping, and whether
@@ -77,6 +79,7 @@ impl App {
             workspaces: Mutex::new(HashMap::new()),
             places: Mutex::new(HashMap::new()),
             scheduled: Mutex::new(HashMap::new()),
+            generations: Mutex::new(HashMap::new()),
         }
     }
 
@@ -109,6 +112,37 @@ impl App {
 
     pub fn place(&self, session: &str, channel: Id, thread: &str) {
         self.places.lock().expect("places lock").entry(session.to_owned()).or_insert_with(|| (channel, thread.to_owned()));
+    }
+
+    /// The server imp is in and its maintainer's user id: IMP_MAINTAINER, else the server owner.
+    pub fn maintainer(&self) -> Option<(Id, Id)> {
+        let cache = self.cache();
+        let guild = cache.guilds().next()?;
+        Some((guild.id, self.config.maintainer.unwrap_or(guild.owner())))
+    }
+
+    pub fn load_generations(&self, saved: Vec<(String, u32)>) {
+        self.generations.lock().expect("generations lock").extend(saved);
+    }
+
+    /// The session generation of a reply chain; 0 until its session had to be replaced.
+    pub fn generation(&self, channel: Id, thread: &str) -> u32 {
+        self.generations.lock().expect("generations lock").get(&format!("{channel}:{thread}")).copied().unwrap_or(0)
+    }
+
+    /// Moves a reply chain on to a fresh session, returning the new generation.
+    pub async fn next_generation(&self, channel: Id, thread: &str) -> u32 {
+        let key = format!("{channel}:{thread}");
+        let generation = {
+            let mut generations = self.generations.lock().expect("generations lock");
+            let generation = generations.entry(key.clone()).or_insert(0);
+            *generation += 1;
+            *generation
+        };
+        if let Err(error) = self.db.save_generation(&key, generation).await {
+            crate::log(serde_json::json!({ "event": "generation.unsaved", "thread": key, "error": error }));
+        }
+        generation
     }
 
     pub fn set_scheduled(&self, session: &str, scheduled: Scheduled) {

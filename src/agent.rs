@@ -28,8 +28,19 @@ const INSTRUCTIONS: &str = include_str!("instructions.md");
 /// The instructions with what this deployment runs on, set once when the runtime starts.
 static FULL_INSTRUCTIONS: std::sync::OnceLock<String> = std::sync::OnceLock::new();
 
+/// A replay's candidate instructions, used in place of instructions.md.
+static CANDIDATE: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+
+pub fn use_instructions(text: String) {
+    let _ = CANDIDATE.set(text);
+}
+
 fn instructions() -> &'static str {
-    FULL_INSTRUCTIONS.get().map_or(INSTRUCTIONS, String::as_str)
+    FULL_INSTRUCTIONS.get().map_or(base(), String::as_str)
+}
+
+fn base() -> &'static str {
+    CANDIDATE.get().map_or(INSTRUCTIONS, String::as_str)
 }
 
 /// What you run on, so questions about your models and costs get real answers.
@@ -56,15 +67,42 @@ const EMOJIS: usize = 60;
 const TICK: Duration = Duration::from_secs(30);
 const FAILED: &str = "Something went wrong on my side, so I could not finish that. Try again in a moment.";
 const NO_CREDITS: &str = "I'm out of model credits, so I can't answer until they're topped up. Try again after that.";
+const REFUSED: &str = "The model I run on refused that one, so I couldn't answer it. Rewording sometimes gets past it.";
+const REFUSAL: &str = "the model refused";
+/// Starts the error of a saved session that no longer opens.
+const UNRESUMABLE: &str = "session would not resume: ";
+/// Added to a turn retried in a fresh session, whose earlier context is gone.
+const FRESH: &str = "(This conversation moved to a fresh session, so earlier turns aren't shown. Read the chain with discord_read if you need them.)";
+const RETRY_AFTER: Duration = Duration::from_secs(20);
+/// How soon a message trigger may fire again when it sets no every_minutes.
+const TRIGGER_COOLDOWN: i64 = 60 * 60_000;
+
+/// A failure that clears up on its own: credits held by requests still in flight, rate limits, overload.
+fn transient(error: &str) -> bool {
+    ["in-flight requests", "HTTP 429", "HTTP 500", "HTTP 502", "HTTP 503", "HTTP 504", "HTTP 529", "overloaded"].iter().any(|sign| error.contains(sign))
+}
+
+/// The model declined the request (Claude's stop_reason=refusal), which a retry in the same session won't change.
+fn refused(error: &str) -> bool {
+    error.contains("refusal") || error.contains(REFUSAL)
+}
 
 /// What people see when a turn fails: out of credits is said plainly, since retrying won't help.
 fn failed_reply(error: &str) -> &'static str {
-    if error.contains("HTTP 402") || error.contains("billing_error") { NO_CREDITS } else { FAILED }
+    if refused(error) {
+        REFUSED
+    } else if (error.contains("HTTP 402") || error.contains("billing_error")) && !error.contains("in-flight requests") {
+        NO_CREDITS
+    } else {
+        FAILED
+    }
 }
 
 pub struct Agents {
     app: Arc<App>,
     runtime: Nanocode,
+    /// Where a refused turn is retried, with its model id (see fallback).
+    fallback: Option<(Nanocode, String)>,
     store: SessionStore,
     sessions: Mutex<HashMap<String, Handle>>,
     intakes: Mutex<HashMap<Id, unbounded::Sender<DiscordMessage>>>,
@@ -99,8 +137,21 @@ const CELL_GUARD: CellGuard = CellGuard {
     failing_streak: 10,
     failing_stall: Duration::from_secs(600),
 };
-pub async fn runtime(app: &Arc<App>) -> Result<(Nanocode, SessionStore), String> {
-    let store = crate::postgres::sessions(&app.config.database_url).await?;
+pub async fn runtime(app: &Arc<App>, schema_suffix: &str) -> Result<(Nanocode, SessionStore), String> {
+    let store = crate::postgres::sessions(&app.config.database_url, schema_suffix).await?;
+    let runtime = build(app, &store, &app.config.model).await?;
+    Ok((runtime, store))
+}
+
+/// The runtime a turn moves to when the main model refuses it: another model family, so the
+/// same request isn't refused again for the same reason. None when IMP_FALLBACK_MODEL is unset.
+pub async fn fallback(app: &Arc<App>, store: &SessionStore) -> Result<Option<(Nanocode, String)>, String> {
+    let Some(model) = app.config.fallback_model.clone() else { return Ok(None) };
+    let runtime = build(app, store, &model).await?;
+    Ok(Some((runtime, model.id().to_owned())))
+}
+
+async fn build(app: &Arc<App>, store: &SessionStore, model: &Model) -> Result<Nanocode, String> {
     let factory_app = Arc::clone(app);
     let client = nanocode::ClaudeClient::with_api_key(app.config.endpoint.clone(), app.config.api_key.clone());
     let claude = ClaudeHarness::new(client).configure_for(|_, builder| {
@@ -117,12 +168,12 @@ pub async fn runtime(app: &Arc<App>) -> Result<(Nanocode, SessionStore), String>
         .durability(store.clone())
         .instructions({
             let image_model = app.images.as_ref().map(|images| images.model().to_owned());
-            let full = format!("{INSTRUCTIONS}\n{}\n", about(&app.config, image_model.as_deref()));
+            let full = format!("{}\n{}\n", base(), about(&app.config, image_model.as_deref()));
             FULL_INSTRUCTIONS.get_or_init(|| full).as_str()
         })
         .tools_factory(move |handle| session_tools(&factory_app, handle.session_id()));
     let thinking = app.config.thinking;
-    let runtime = match &app.config.model {
+    match model {
         Model::Claude(model) => builder.for_backend::<Claude>().model(*model).thinking(thinking).build_async().await,
         Model::OpenRouter(model) => {
             let key = app.config.openrouter_key.clone().ok_or("OPENROUTER_API_KEY is required for an OpenRouter model")?;
@@ -141,8 +192,7 @@ pub async fn runtime(app: &Arc<App>) -> Result<(Nanocode, SessionStore), String>
                 .await
         }
     }
-    .map_err(|error| error.to_string())?;
-    Ok((runtime, store))
+    .map_err(|error| error.to_string())
 }
 
 fn session_tools(app: &Arc<App>, session: &str) -> Result<Tools, ToolsBuildError> {
@@ -168,11 +218,17 @@ fn session_tools(app: &Arc<App>, session: &str) -> Result<Tools, ToolsBuildError
 /// is an OpenRouter model, so switching backends starts fresh sessions (a saved
 /// session only resumes on the backend that wrote it). The Codex backend that runs
 /// OpenRouter models only takes UUIDv7 ids, so there the same name is hashed into one.
-pub fn session_id(channel: Id, thread: &str, model: &str) -> String {
+/// A reply chain's session id. A new generation (after a refusal or a session that won't
+/// resume) gives the chain a fresh session.
+pub fn session_id(channel: Id, thread: &str, model: &str, generation: u32) -> String {
+    let base = match generation {
+        0 => instructions().to_owned(),
+        generation => format!("{}\n#{generation}", instructions()),
+    };
     if !model.contains('/') {
-        return format!("imp-{channel}-{thread}-{:08x}", fingerprint(instructions()));
+        return format!("imp-{channel}-{thread}-{:08x}", fingerprint(&base));
     }
-    let name = format!("imp-{channel}-{thread}-{:08x}", fingerprint(&format!("{}\n{model}", instructions())));
+    let name = format!("imp-{channel}-{thread}-{:08x}", fingerprint(&format!("{base}\n{model}")));
     let hash = name.bytes().fold(0x6c62_272e_07bb_0142_62b8_2175_6295_c58d_u128, |hash, byte| {
         (hash ^ u128::from(byte)).wrapping_mul(0x0000_0000_0100_0000_0000_0000_0000_013b)
     });
@@ -204,8 +260,13 @@ pub fn fingerprint(text: &str) -> u32 {
 }
 
 impl Agents {
-    pub fn new(app: Arc<App>, (runtime, store): (Nanocode, SessionStore)) -> Arc<Self> {
-        Arc::new(Self { app, runtime, sessions: Mutex::new(HashMap::new()), intakes: Mutex::new(HashMap::new()), store })
+    pub fn new(app: Arc<App>, (runtime, store): (Nanocode, SessionStore), fallback: Option<(Nanocode, String)>) -> Arc<Self> {
+        Arc::new(Self { app, runtime, fallback, sessions: Mutex::new(HashMap::new()), intakes: Mutex::new(HashMap::new()), store })
+    }
+
+    /// The session a reply chain's turns run in now.
+    fn session_of(&self, channel: Id, thread: &str) -> String {
+        session_id(channel, thread, self.app.config.model.id(), self.app.generation(channel, thread))
     }
 
     /// Takes a message addressed to imp. Each channel handles its messages one at a
@@ -236,7 +297,7 @@ impl Agents {
             None => Vec::new(),
         };
         let thread = thread_root(&stored.id, stored.reply_to.as_deref(), &ancestors);
-        let session = session_id(channel, &thread, self.app.config.model.id());
+        let session = self.session_of(channel, &thread);
         self.app.place(&session, channel, &thread);
         let (prompt, images) = self.prompt(&message, &stored, &session, &ancestors).await;
 
@@ -279,7 +340,7 @@ impl Agents {
     }
 
     fn submit(self: &Arc<Self>, channel: Id, turn: PendingTurn) {
-        let session = session_id(channel, &turn.thread_id, self.app.config.model.id());
+        let session = self.session_of(channel, &turn.thread_id);
         self.app.place(&session, channel, &turn.thread_id);
         let mut sessions = self.sessions.lock().expect("sessions lock");
         let handle = sessions.entry(session.clone()).or_insert_with(|| self.start(&session, channel)).clone();
@@ -324,13 +385,30 @@ impl Agents {
                 }
             };
 
-            let request: Id = turn.request_id.parse().unwrap_or_default();
             if self.app.db().turn_status(&turn.request_id).await.ok().flatten() == Some(TurnStatus::Delivered) {
                 continue;
             }
 
             let typing = self.typing(channel);
-            let outcome = self.run(&session, channel, request, &turn, &mut live, &running).await;
+            let mut outcome = self.run(&self.runtime, &session, channel, &turn, &mut live, &running).await;
+            if let Err(error) = &outcome
+                && transient(error)
+            {
+                crate::log(json!({ "event": "turn.retry", "request": turn.request_id, "error": error }));
+                if let Some(open) = live.take() {
+                    let _ = open.agent.shutdown().await;
+                }
+                nanocode_executor::sleep(RETRY_AFTER).await;
+                outcome = self.run(&self.runtime, &session, channel, &turn, &mut live, &running).await;
+            }
+            if let Err(error) = &outcome
+                && (refused(error) || error.starts_with(UNRESUMABLE))
+            {
+                if let Some(open) = live.take() {
+                    let _ = open.agent.shutdown().await;
+                }
+                outcome = self.fresh(channel, &turn, &running, refused(error)).await.map_err(|again| format!("{error}; then {again}"));
+            }
             typing.abort();
 
             let (text, files) = match outcome {
@@ -353,17 +431,75 @@ impl Agents {
         self.app.forget_workspace(&session);
     }
 
+    /// Runs a past turn again in a fresh session and returns the reply without posting it
+    /// (replay.rs). The chain above it is shown first, since its own prompt may carry only what was new.
+    pub async fn replay(self: &Arc<Self>, turn: &PendingTurn) -> Result<String, String> {
+        let channel: Id = turn.channel_id.parse().map_err(|_| "bad channel id")?;
+        let thread = format!("replay{}", turn.request_id);
+        let session = session_id(channel, &thread, self.app.config.model.id(), 0);
+        self.app.place(&session, channel, &thread);
+        let ancestors = match self.app.db().message(&turn.request_id).await? {
+            Some(message) => match message.reply_to {
+                Some(parent) => self.app.db().ancestors(&parent).await.unwrap_or_default(),
+                None => Vec::new(),
+            },
+            None => Vec::new(),
+        };
+        let mut chain: Vec<String> =
+            ancestors.iter().rev().filter(|entry| !turn.prompt.contains(&format!("message_id=\"{}\"", entry.id))).map(|entry| text::render(entry, "chat")).collect();
+        chain.push(turn.prompt.clone());
+        let replayed = PendingTurn { prompt: chain.join("\n"), ..turn.clone() };
+        let running = Mutex::new(Running::default());
+        let mut live = None;
+        let outcome = self.run(&self.runtime, &session, channel, &replayed, &mut live, &running).await;
+        if let Some(open) = live {
+            let _ = open.agent.shutdown().await;
+        }
+        self.app.forget_workspace(&session);
+        outcome.map(|(reply, _)| reply)
+    }
+
+    /// Answers a turn in a fresh session after its own can't go on: the chain moves to a new
+    /// generation, so later turns start fresh too. A refused turn runs on the fallback model
+    /// when one is set; a session that won't resume runs again on the main one.
+    async fn fresh(
+        self: &Arc<Self>,
+        channel: Id,
+        turn: &PendingTurn,
+        running: &Mutex<Running>,
+        refusal: bool,
+    ) -> Result<(String, Vec<crate::discord::rest::File>), String> {
+        let generation = self.app.next_generation(channel, &turn.thread_id).await;
+        let (runtime, model) = match (refusal, &self.fallback) {
+            (true, Some((runtime, model))) => (runtime, model.as_str()),
+            (true, None) => return Err(format!("{REFUSAL} and no fallback model is set")),
+            (false, _) => (&self.runtime, self.app.config.model.id()),
+        };
+        let session = session_id(channel, &turn.thread_id, model, generation);
+        crate::log(json!({ "event": "turn.fresh", "request": turn.request_id, "session": session, "refusal": refusal, "model": model }));
+        self.app.place(&session, channel, &turn.thread_id);
+        let retry = PendingTurn { prompt: format!("{}\n{FRESH}", turn.prompt), ..turn.clone() };
+        let mut live = None;
+        let outcome = self.run(runtime, &session, channel, &retry, &mut live, running).await;
+        if let Some(open) = live {
+            let _ = open.agent.shutdown().await;
+        }
+        self.app.forget_workspace(&session);
+        outcome
+    }
+
     async fn run(
         self: &Arc<Self>,
+        runtime: &Nanocode,
         session: &str,
         channel: Id,
-        request: Id,
         turn: &PendingTurn,
         live: &mut Option<Live>,
         running: &Mutex<Running>,
     ) -> Result<(String, Vec<crate::discord::rest::File>), String> {
+        let request: Id = turn.request_id.parse().unwrap_or_default();
         if live.is_none() {
-            *live = Some(self.open(session).await?);
+            *live = Some(self.open(runtime, session).await?);
         }
         let Live { agent, events } = live.as_mut().expect("opened");
         while events.try_recv().is_some() {}
@@ -420,13 +556,12 @@ impl Agents {
         Ok((outcome?, state.take_files()))
     }
 
-    async fn open(&self, session: &str) -> Result<Live, String> {
+    async fn open(&self, runtime: &Nanocode, session: &str) -> Result<Live, String> {
         let saved = self.store.record(session).await.map_err(|error| error.to_string())?;
-        let opened = match saved {
-            Some(_) => self.runtime.open_session(session).await,
-            None => self.runtime.spawn().session_id(session).build().await,
+        let (agent, events) = match saved {
+            Some(_) => runtime.open_session(session).await.map_err(|error| format!("{UNRESUMABLE}{error}"))?,
+            None => runtime.spawn().session_id(session).build().await.map_err(|error| error.to_string())?,
         };
-        let (agent, events) = opened.map_err(|error| error.to_string())?;
         agent
             .set_auto_compact_token_limit(Some(self.app.config.compact_at))
             .await
@@ -510,6 +645,13 @@ impl Agents {
         };
         for schedule in due {
             let Ok(channel) = schedule.channel_id.parse::<Id>() else { continue };
+            // A message trigger's due time is when it expires: it ends quietly.
+            if schedule.on_message.is_some() {
+                if let Ok(true) = self.app.db().end_schedule(&schedule.id).await {
+                    crate::log(json!({ "event": "trigger.expired", "schedule": schedule.id }));
+                }
+                continue;
+            }
             // A channel imp can't see yet (still connecting) waits for a later tick.
             if self.app.cache().guild_of(channel).is_none() {
                 continue;
@@ -529,8 +671,76 @@ impl Agents {
                     let agents = Arc::clone(self);
                     nanocode_executor::spawn(async move { agents.check_watch(channel, schedule, &watch, now).await });
                 }
+                None if schedule.post => self.post_schedule(channel, &schedule, &schedule.due_at.to_string()).await,
                 None => self.run_schedule(channel, &schedule, next, None, now).await,
             }
+        }
+    }
+
+    /// Fires the message triggers a new message matches: each at most once per cooldown,
+    /// posting as written or running a turn that sees the message.
+    pub async fn on_message(self: &Arc<Self>, message: &crate::db::Message) {
+        if message.bot {
+            return;
+        }
+        let triggers = match self.app.db().message_triggers(&message.channel_id).await {
+            Ok(triggers) => triggers,
+            Err(error) => return crate::log(json!({ "event": "trigger.unread", "error": error })),
+        };
+        let now = now();
+        for schedule in triggers {
+            let Some(on) = &schedule.on_message else { continue };
+            let Ok(channel) = schedule.channel_id.parse::<Id>() else { continue };
+            if !on.matches(message) || schedule.due_at <= now {
+                continue;
+            }
+            let cooldown = schedule.every_ms.unwrap_or(TRIGGER_COOLDOWN);
+            match self.app.db().fire_trigger(&schedule.id, cooldown, now).await {
+                Ok(true) => {}
+                Ok(false) => continue,
+                Err(error) => {
+                    crate::log(json!({ "event": "trigger.unclaimed", "schedule": schedule.id, "error": error }));
+                    continue;
+                }
+            }
+            crate::log(json!({ "event": "trigger.fired", "schedule": schedule.id, "message": message.id }));
+            if schedule.post {
+                self.post_schedule(channel, &schedule, &message.id).await;
+            } else {
+                let seen = format!(
+                    "trigger=\"message\" message_id=\"{}\" from=\"{}\" from_id=\"{}\" text=\"{}\"",
+                    message.id,
+                    text::escape(&message.author_name),
+                    message.author_id,
+                    text::escape(&message.content.chars().take(500).collect::<String>()),
+                );
+                let schedule = crate::db::Schedule { due_at: now, ..schedule.clone() };
+                self.run_schedule(channel, &schedule, None, Some(seen), now).await;
+            }
+        }
+    }
+
+    /// Sends a post schedule's text as written, with no model turn. It may ping whoever
+    /// scheduled it and the people it names, like a scheduled turn's reply.
+    async fn post_schedule(&self, channel: Id, schedule: &crate::db::Schedule, occasion: &str) {
+        let mut users: Vec<&str> = vec![schedule.author_id.as_str()];
+        for ping in &schedule.pings {
+            if !users.contains(&ping.as_str()) {
+                users.push(ping);
+            }
+        }
+        // Discord takes a nonce of at most 25 characters: keep the end, where the occasion makes it unique.
+        let nonce = format!("t{}x{occasion}", schedule.id);
+        let nonce = &nonce[nonce.len().saturating_sub(25)..];
+        let payload = json!({
+            "allowed_mentions": { "parse": [], "users": users },
+            "content": schedule.prompt,
+            "enforce_nonce": true,
+            "nonce": nonce,
+        });
+        match self.app.rest.send(channel, &payload, &[]).await {
+            Ok(_) => crate::log(json!({ "event": "schedule.posted", "schedule": schedule.id })),
+            Err(error) => crate::log(json!({ "event": "schedule.post_failed", "schedule": schedule.id, "error": error.to_string() })),
         }
     }
 
@@ -565,7 +775,7 @@ impl Agents {
 
     async fn run_schedule(self: &Arc<Self>, channel: Id, schedule: &crate::db::Schedule, next: Option<i64>, watched: Option<String>, now: i64) {
         let thread = format!("s{}t{}", schedule.id, schedule.due_at);
-        let session = session_id(channel, &thread, self.app.config.model.id());
+        let session = self.session_of(channel, &thread);
         self.app.set_scheduled(
             &session,
             crate::app::Scheduled {
@@ -643,11 +853,15 @@ impl Agents {
         let place = {
             let cache = self.app.cache();
             let guild = cache.guild_of(channel);
+            let maintainer = guild.map(|guild| self.app.config.maintainer.unwrap_or(guild.owner()));
+            let maintainer_name = guild.zip(maintainer).and_then(|(guild, id)| guild.member_name(id)).unwrap_or_default();
             format!(
-                "<place server=\"{}\" channel=\"#{}\" you=\"{}\"/>",
+                "<place server=\"{}\" channel=\"#{}\" you=\"{}\" maintainer=\"{}\" maintainer_id=\"{}\"/>",
                 text::escape(guild.map_or("", |guild| guild.name.as_str())),
                 text::escape(guild.and_then(|guild| guild.channel_name(channel)).unwrap_or_default()),
                 text::escape(&cache.my_name),
+                text::escape(maintainer_name),
+                maintainer.unwrap_or_default(),
             )
         };
         let at = now();
@@ -847,6 +1061,20 @@ mod tests {
     }
 
     #[test]
+    fn failures_are_told_apart() {
+        let refusal = "invalid task request: Claude Messages: provider refused the request (stop_reason=refusal); turn stopped";
+        assert!(refused(refusal) && !transient(refusal));
+        assert_eq!(failed_reply(refusal), REFUSED);
+        let busy = "Messages HTTP 402: {\"message\":\"This request would exceed your available credits given your current in-flight requests.\"}";
+        assert!(transient(busy));
+        assert_eq!(failed_reply(busy), FAILED);
+        let broke = "Messages HTTP 402: {\"message\":\"This request's maximum cost exceeds your available credits.\"}";
+        assert!(!transient(broke));
+        assert_eq!(failed_reply(broke), NO_CREDITS);
+        assert!(transient("Messages HTTP 529: overloaded"));
+    }
+
+    #[test]
     fn out_of_credits_is_said_plainly() {
         assert_eq!(failed_reply(r#"Messages HTTP 402: {"type":"error","error":{"type":"billing_error"}}"#), NO_CREDITS);
         assert_eq!(failed_reply("Messages HTTP 500: overloaded"), FAILED);
@@ -882,24 +1110,26 @@ mod tests {
 
     #[test]
     fn session_ids_carry_their_channel_and_thread() {
-        let session = session_id(1234, "99", "claude-opus-5-5");
+        let session = session_id(1234, "99", "claude-opus-5-5", 0);
         assert_eq!(channel_of(&session), Some(1234));
         assert_eq!(thread_of(&session), Some("99"));
-        assert_ne!(session, session_id(1234, "100", "claude-opus-5-5"));
-        assert_ne!(session, session_id(1234, "99", "google/gemini-4-neon"));
+        assert_ne!(session, session_id(1234, "100", "claude-opus-5-5", 0));
+        assert_ne!(session, session_id(1234, "99", "google/gemini-4-neon", 0));
+        assert_ne!(session, session_id(1234, "99", "claude-opus-5-5", 1));
+        assert_eq!(thread_of(&session_id(1234, "99", "claude-opus-5-5", 2)), Some("99"));
     }
 
     #[test]
     fn openrouter_session_ids_are_stable_uuidv7s() {
-        let session = session_id(1234, "99", "google/gemini-4-neon");
+        let session = session_id(1234, "99", "google/gemini-4-neon", 0);
         let parts: Vec<&str> = session.split('-').collect();
         assert_eq!(parts.iter().map(|part| part.len()).collect::<Vec<_>>(), [8, 4, 4, 4, 12]);
         assert!(session.chars().all(|c| c == '-' || c.is_ascii_hexdigit()));
         assert!(parts[2].starts_with('7'));
         assert!(matches!(parts[3].chars().next(), Some('8' | '9' | 'a' | 'b')));
-        assert_eq!(session, session_id(1234, "99", "google/gemini-4-neon"));
-        assert_ne!(session, session_id(1234, "100", "google/gemini-4-neon"));
-        assert_ne!(session, session_id(1234, "99", "openai/gpt-6"));
+        assert_eq!(session, session_id(1234, "99", "google/gemini-4-neon", 0));
+        assert_ne!(session, session_id(1234, "100", "google/gemini-4-neon", 0));
+        assert_ne!(session, session_id(1234, "99", "openai/gpt-6", 0));
     }
 
     #[test]

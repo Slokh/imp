@@ -112,6 +112,37 @@ impl Reader {
     }
 }
 
+/// One completion from a Claude model on the configured Messages endpoint, without thinking:
+/// the reply text and what it cost. Used by the review loop and replay's judge.
+pub async fn complete(config: &Config, model: &str, system: &str, user: &str, max_tokens: u32) -> Result<(String, f64), String> {
+    let client = Client::builder().build().map_err(|error| error.to_string())?;
+    let body = json!({
+        "max_tokens": max_tokens,
+        "messages": [{ "content": user, "role": "user" }],
+        "model": model,
+        "system": system,
+        "thinking": { "type": "disabled" },
+    });
+    let request = client
+        .post(config.endpoint.as_str())
+        .header("x-api-key", config.api_key.as_str())
+        .header("anthropic-version", "2023-06-01")
+        .json(&body)
+        .send();
+    let response = nanocode_executor::timeout(TIMEOUT, request)
+        .await
+        .map_err(|_| format!("timed out after {} seconds", TIMEOUT.as_secs()))?
+        .map_err(|error| error.to_string())?;
+    let status = response.status();
+    let reply = response.text().await.map_err(|error| error.to_string())?;
+    if !status.is_success() {
+        return Err(format!("HTTP {status}: {}", reply.chars().take(300).collect::<String>()));
+    }
+    let reply: Value = serde_json::from_str(&reply).map_err(|error| error.to_string())?;
+    let text: String = reply["content"].as_array().into_iter().flatten().filter_map(|block| block["text"].as_str()).collect();
+    Ok((text, crate::web::cost(&reply)))
+}
+
 struct Chunk {
     count: usize,
     from: i64,
