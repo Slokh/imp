@@ -78,7 +78,7 @@ pub async fn run(app: Arc<App>, agents: Arc<Agents>, options: Options) -> Result
         // Replays share production's model account: go one turn at a time with a pause, and back
         // off when the account is busy, so people talking to imp meanwhile aren't refused.
         nanocode_executor::sleep(PAUSE).await;
-        let mut replayed = agents.replay(&turn.pending, 0).await;
+        let mut replayed = agents.replay(&turn.pending, &run, 0).await;
         if let Err(error) = &replayed
             && error.contains("in-flight requests")
         {
@@ -88,7 +88,7 @@ pub async fn run(app: Arc<App>, agents: Arc<Agents>, options: Options) -> Result
                 break;
             }
             nanocode_executor::sleep(crate::agent::retry_after(error)).await;
-            replayed = agents.replay(&turn.pending, 1).await;
+            replayed = agents.replay(&turn.pending, &run, 1).await;
         }
         let reply = match replayed {
             Ok(reply) => reply,
