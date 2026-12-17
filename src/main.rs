@@ -6,6 +6,7 @@ mod db;
 mod discord;
 mod fetch;
 mod image;
+mod mercator;
 mod postgres;
 mod reader;
 mod replay;
@@ -129,6 +130,9 @@ async fn run(backfill: bool, mut replay: Option<replay::Options>) -> Result<(), 
     }
     app.load_generations(app.db().generations().await?);
     app.load_maintainer(app.db().setting("maintainer").await?);
+    if let Some(connected) = mercator::Mercator::new(&app.config, app.db().setting("mercator_oauth").await?)? {
+        let _ = app.mercator.set(connected);
+    }
     let (runtime, sessions) = agent::runtime(&app, suffix).await?;
     let fallback = agent::fallback(&app, &sessions).await?;
     let agents = agent::Agents::new(Arc::clone(&app), (runtime, sessions), fallback);

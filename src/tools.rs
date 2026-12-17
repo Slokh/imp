@@ -26,6 +26,7 @@ pub fn all(app: &Arc<App>) -> Vec<HostTool> {
     definitions()
         .into_iter()
         .filter(|(name, _, _)| *name != "generate_image" || app.images.is_some())
+        .filter(|(name, _, _)| *name != "mercator" || app.mercator.get().is_some())
         .map(|(name, description, parameters)| HostTool {
             app: Arc::clone(app),
             definition: serde_json::from_value(json!({
@@ -437,6 +438,7 @@ fn definitions() -> Vec<(&'static str, &'static str, Value)> {
                 "required": ["action"],
             }),
         ),
+        ("mercator", crate::mercator::DESCRIPTION, crate::mercator::schema()),
         (
             "crop_image",
             "Crop part of a workspace image and enlarge it, then Read the result to look closely: a small detail, text in a screenshot, or finding something in a busy picture. \
@@ -548,6 +550,10 @@ async fn dispatch(app: &App, turn: &Turn, name: &str, input: &Value) -> Result<V
         "imp_debug" => debug(app, turn, input).await,
         "attach_file" => attach(turn, input).await,
         "crop_image" => crop_image(turn, input).await,
+        "mercator" => match app.mercator.get() {
+            Some(mercator) => mercator.call(app, turn, input).await,
+            None => Err("Mercator isn't connected".into()),
+        },
         _ => Err(format!("unknown tool {name}")),
     }
 }
