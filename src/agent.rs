@@ -74,6 +74,16 @@ const UNRESUMABLE: &str = "session would not resume: ";
 /// Added to a turn retried in a fresh session, whose earlier context is gone.
 const FRESH: &str = "(This conversation moved to a fresh session, so earlier turns aren't shown. Read the chain with discord_read if you need them.)";
 const RETRY_AFTER: Duration = Duration::from_secs(20);
+/// How long a turn runs before its message gets 👀.
+const EYES: Duration = Duration::from_secs(20);
+/// Failures in a row that end a schedule.
+const SCHEDULE_FAILURES: i64 = 3;
+
+/// The schedule a scheduled turn's request id (s<schedule>.<due>.<people>) belongs to.
+fn schedule_of(request: &str) -> Option<&str> {
+    request.strip_prefix('s')?.split('.').next().filter(|id| !id.is_empty() && id.bytes().all(|byte| byte.is_ascii_digit()))
+}
+
 /// How soon a message trigger may fire again when it sets no every_minutes.
 const TRIGGER_COOLDOWN: i64 = 60 * 60_000;
 
@@ -390,6 +400,7 @@ impl Agents {
             }
 
             let typing = self.typing(channel);
+            let (eyes, eyed) = self.eyes(channel, &turn.request_id);
             let mut outcome = self.run(&self.runtime, &session, &turn.request_id, &turn, &mut live, &running).await;
             if let Err(error) = &outcome
                 && transient(error)
@@ -410,6 +421,15 @@ impl Agents {
                 outcome = self.fresh(channel, &turn, &running, refused(error)).await.map_err(|again| format!("{error}; then {again}"));
             }
             typing.abort();
+            eyes.abort();
+            if eyed.load(std::sync::atomic::Ordering::SeqCst)
+                && let Ok(request) = turn.request_id.parse::<Id>()
+            {
+                let _ = self.app.rest.unreact(channel, request, "👀").await;
+            }
+            if let Some(schedule) = schedule_of(&turn.request_id) {
+                self.schedule_outcome(channel, schedule, outcome.as_ref().err().map(String::as_str)).await;
+            }
 
             let (text, files) = match outcome {
                 Ok(done) => done,
@@ -431,6 +451,45 @@ impl Agents {
         self.app.forget_workspace(&session);
     }
 
+    /// Adds 👀 to the message a turn answers once it has run for EYES, so a long answer
+    /// (a recap, a deep search) shows it's being worked on; the reaction comes off when it's done.
+    fn eyes(&self, channel: Id, request: &str) -> (nanocode_executor::AbortHandle, Arc<std::sync::atomic::AtomicBool>) {
+        let eyed = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let app = Arc::clone(&self.app);
+        let flag = Arc::clone(&eyed);
+        let request = request.parse::<Id>().ok().filter(|request| *request != 0);
+        let handle = nanocode_executor::spawn(async move {
+            let Some(request) = request else { return };
+            nanocode_executor::sleep(EYES).await;
+            if app.rest.react(channel, request, "👀").await.is_ok() {
+                flag.store(true, std::sync::atomic::Ordering::SeqCst);
+            }
+        });
+        (handle.abort_handle(), eyed)
+    }
+
+    /// Counts a schedule's run: a success clears its failures; the third failure in a row ends
+    /// it and tells whoever set it, so a broken schedule doesn't fail quietly forever.
+    async fn schedule_outcome(&self, channel: Id, schedule: &str, error: Option<&str>) {
+        let db = self.app.db();
+        let Some(error) = error else {
+            let _ = db.schedule_ok(schedule).await;
+            return;
+        };
+        let Ok(Some((failures, author, prompt))) = db.schedule_failed(schedule).await else { return };
+        if failures < SCHEDULE_FAILURES || !matches!(db.end_schedule(schedule).await, Ok(true)) {
+            return;
+        }
+        let why = if refused(error) { "the model refused it".to_owned() } else { error.chars().take(160).collect::<String>() };
+        let content = format!(
+            "<@{author}> I stopped your schedule \"{}\" after {failures} failures in a row (last: {why}). Ask me to set it up again if you still want it.",
+            prompt.replace('\n', " ")
+        );
+        let payload = json!({ "allowed_mentions": { "parse": [], "users": [author] }, "content": content });
+        let _ = self.app.rest.send(channel, &payload, &[]).await;
+        crate::log(json!({ "event": "schedule.stopped", "schedule": schedule, "failures": failures }));
+    }
+
     /// Runs a past turn again in a fresh session and returns the reply without posting it
     /// (replay.rs). The chain above it is shown first, since its own prompt may carry only what was new.
     pub async fn replay(self: &Arc<Self>, turn: &PendingTurn) -> Result<String, String> {
@@ -438,6 +497,10 @@ impl Agents {
         let thread = format!("replay{}", turn.request_id);
         let session = session_id(channel, &thread, self.app.config.model.id(), 0);
         self.app.place(&session, channel, &thread);
+        let sent = self.app.db().message(&turn.request_id).await?.map(|message| message.created_at);
+        if let Some(sent) = sent {
+            self.app.set_replay_time(&session, sent);
+        }
         // Delivered turns keep no prompt, so it's built again from the archive as a first turn
         // would see it: the channel's recent messages and the chain above, then the message.
         let db = self.app.db();
@@ -763,6 +826,7 @@ impl Agents {
                 Ok(checked) if checked.fired => Some(format!("watch=\"met\" seen=\"{}\"", text::escape(&checked.seen))),
                 Ok(checked) => {
                     crate::log(json!({ "event": "watch.quiet", "schedule": schedule.id, "seen": checked.seen }));
+                    self.schedule_outcome(channel, &schedule.id, None).await;
                     if let Err(error) = self.app.db().watched(&schedule.id, &checked.keep).await {
                         crate::log(json!({ "event": "watch.unsaved", "schedule": schedule.id, "error": error }));
                     }
@@ -770,6 +834,7 @@ impl Agents {
                 }
                 Err(error) => {
                     crate::log(json!({ "event": "watch.failed", "schedule": schedule.id, "error": error }));
+                    self.schedule_outcome(channel, &schedule.id, Some(&error)).await;
                     None
                 }
             }
@@ -895,7 +960,7 @@ impl Agents {
     async fn notes(&self, channel: u64, session: &str) -> Option<String> {
         let db = self.app.db();
         let readable = self.app.cache().searchable(channel).unwrap_or_else(|| vec![channel.to_string()]);
-        let notes = db.notes(&readable).await.ok()?;
+        let notes = db.notes_before(&readable, self.app.replay_time(session).map_or(i64::MAX, |at| at + 1)).await.ok()?;
         let shown: Vec<String> = notes.iter().map(|(id, note)| format!("[{id}] {}", text::escape(note))).collect();
         let shown = shown.join("\n");
         if db.notes_seen(session).await.ok().as_deref() == Some(shown.as_str()) {
@@ -1099,6 +1164,13 @@ mod tests {
     fn scheduled_mentions_are_unique() {
         assert_eq!(scheduled_mentions("s4.100.7_7_8_9_8"), ["7", "8", "9"]);
         assert!(scheduled_mentions("123").is_empty());
+    }
+
+    #[test]
+    fn scheduled_requests_name_their_schedule() {
+        assert_eq!(schedule_of("s12.1796939271026.7_8"), Some("12"));
+        assert_eq!(schedule_of("1583200801243926700"), None);
+        assert_eq!(schedule_of("s.1.2"), None);
     }
 
     #[test]

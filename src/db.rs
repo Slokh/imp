@@ -78,7 +78,7 @@ pub struct PendingTurn {
 
 pub type Result<T> = std::result::Result<T, String>;
 
-const SCHEMA: [&str; 43] = [
+const SCHEMA: [&str; 44] = [
     "CREATE TABLE IF NOT EXISTS messages (
        id TEXT PRIMARY KEY,
        guild_id TEXT,
@@ -114,7 +114,8 @@ const SCHEMA: [&str; 43] = [
        SELECT id AS message_id, channel_id, author_id, author_name, bot, content, attachments, reply_to,
               to_timestamp(created_at / 1000.0) AS sent_at, search
        FROM messages
-       WHERE channel_id IN (SELECT unnest(string_to_array(current_setting('imp.channels', true), ',')))",
+       WHERE channel_id IN (SELECT unnest(string_to_array(current_setting('imp.channels', true), ',')))
+         AND created_at <= coalesce(nullif(current_setting('imp.as_of', true), '')::bigint, 9223372036854775807)",
     "CREATE OR REPLACE VIEW discord.channels WITH (security_barrier) AS
        SELECT id AS channel_id, name, kind, parent_id
        FROM channels
@@ -141,7 +142,8 @@ const SCHEMA: [&str; 43] = [
            'SELECT id, channel_id, author_id, author_name, bot, content, attachments, reply_to, to_timestamp(created_at / 1000.0), search
             FROM messages
             WHERE content ~* $1
-              AND channel_id IN (SELECT unnest(string_to_array(current_setting(''imp.channels'', true), '','')))'
+              AND channel_id IN (SELECT unnest(string_to_array(current_setting(''imp.channels'', true), '','')))
+              AND created_at <= coalesce(nullif(current_setting(''imp.as_of'', true), '''')::bigint, 9223372036854775807)'
            USING pattern;
        END $$",
     // Server memory: notes people ask imp to keep. A note shows in every channel that can read the one it was made in.
@@ -197,6 +199,8 @@ const SCHEMA: [&str; 43] = [
     "ALTER TABLE schedules ADD COLUMN IF NOT EXISTS post BOOLEAN NOT NULL DEFAULT false",
     // A message trigger (JSON OnMessage) fires on matching messages instead of at a time; due_at is when it expires.
     "ALTER TABLE schedules ADD COLUMN IF NOT EXISTS on_message TEXT",
+    // Failures in a row (a scheduled turn or a watch check); at 3 the schedule ends and its author is told.
+    "ALTER TABLE schedules ADD COLUMN IF NOT EXISTS failures INT NOT NULL DEFAULT 0",
 ];
 
 /// Schedules one server may keep at once.
@@ -326,19 +330,23 @@ impl Db {
         Ok(Self { options, sql })
     }
 
-    pub async fn read_only(&self, channels: &[String], query: &str) -> Result<ReadRows> {
+    /// Runs a model's query as imp_reader over the channels it may read; as_of (a replay)
+    /// hides messages newer than that.
+    pub async fn read_only(&self, channels: &[String], query: &str, as_of: Option<i64>) -> Result<ReadRows> {
         let query = crate::sql_guard::check(query)?;
         let channels: Vec<&str> = channels.iter().map(String::as_str).filter(|id| id.bytes().all(|byte| byte.is_ascii_digit())).collect();
         let batch = format!(
             "BEGIN READ ONLY; \
              SET LOCAL statement_timeout = '5s'; \
              SELECT set_config('imp.channels', '{}', true); \
+             SELECT set_config('imp.as_of', '{}', true); \
              SET LOCAL ROLE imp_reader; \
              SET LOCAL search_path = discord, pg_catalog; \
              SELECT current_user::text; \
              SELECT left(row_to_json(read)::text, {ROW_CHARS}) FROM (\n{query}\n) read LIMIT {}; \
              ROLLBACK",
             channels.join(","),
+            as_of.map(|at| at.to_string()).unwrap_or_default(),
             READ_ROWS + 1,
         );
         let mut connection = PgConnection::connect(&self.options).await.map_err(|error| error.to_string())?;
@@ -548,13 +556,19 @@ impl Db {
     }
 
     /// The latest notes made in these channels, oldest first, as (id, text).
+    #[cfg(test)]
     pub async fn notes(&self, channels: &[String]) -> Result<Vec<(String, String)>> {
+        self.notes_before(channels, i64::MAX).await
+    }
+
+    /// The notes kept before a time (a replay sees only the notes that existed then).
+    pub async fn notes_before(&self, channels: &[String], before: i64) -> Result<Vec<(String, String)>> {
         let rows = self
             .query(
                 SqlAccess::Read,
                 "imp.notes",
-                "SELECT id::text, text FROM (SELECT id, text FROM notes WHERE channel_id = ANY($1::text[]) ORDER BY id DESC LIMIT $2::bigint) latest ORDER BY id",
-                &[&array(channels), &NOTES_SHOWN.to_string()],
+                "SELECT id::text, text FROM (SELECT id, text FROM notes WHERE channel_id = ANY($1::text[]) AND created_at < $3::bigint ORDER BY id DESC LIMIT $2::bigint) latest ORDER BY id",
+                &[&array(channels), &NOTES_SHOWN.to_string(), &before.to_string()],
             )
             .await?;
         Ok(rows.iter().map(|row| (text(row, 0), text(row, 1))).collect())
@@ -806,6 +820,34 @@ impl Db {
             )
             .await?;
         Ok(!rows.is_empty())
+    }
+
+    /// Counts a schedule's failure in a row: how many now, who set it and what it does.
+    pub async fn schedule_failed(&self, id: &str) -> Result<Option<(i64, String, String)>> {
+        let rows = self
+            .query(SqlAccess::Write, "imp.schedule_failed", "UPDATE schedules SET failures = failures + 1 WHERE id::text = $1 RETURNING failures::text, author_id, left(prompt, 120)", &[id])
+            .await?;
+        Ok(rows.first().map(|row| (number(row, 0).unwrap_or(0), text(row, 1), text(row, 2))))
+    }
+
+    pub async fn schedule_ok(&self, id: &str) -> Result<()> {
+        self.query(SqlAccess::Write, "imp.schedule_ok", "UPDATE schedules SET failures = 0 WHERE id::text = $1 AND failures > 0 RETURNING id::text", &[id]).await.map(drop)
+    }
+
+    /// How often each schedule ran, posted or fired since a time: (id, what, count, its prompt if it still exists).
+    pub async fn schedule_activity(&self, after: i64) -> Result<Vec<(String, String, i64, String)>> {
+        let rows = self
+            .query(
+                SqlAccess::Read,
+                "imp.schedule_activity",
+                "SELECT e.line::jsonb ->> 'schedule', e.event, count(*)::text, coalesce(left(s.prompt, 80), '(ended)')
+                 FROM events e LEFT JOIN schedules s ON s.id::text = e.line::jsonb ->> 'schedule'
+                 WHERE e.event IN ('trigger.fired', 'schedule.posted', 'schedule.run') AND e.at > $1::bigint
+                 GROUP BY 1, 2, 4 ORDER BY count(*) DESC LIMIT 15",
+                &[&after.to_string()],
+            )
+            .await?;
+        Ok(rows.iter().map(|row| (text(row, 0), text(row, 1), number(row, 2).unwrap_or(0), text(row, 3))).collect())
     }
 
     /// Drops a schedule that ended (a watch that fired or expired); false when it was already gone.
@@ -1214,18 +1256,20 @@ mod tests {
             db.save_channel("1001", "g1", "general", "text", None).await.unwrap();
             db.save_channel("1002", "g1", "mods", "text", None).await.unwrap();
             let allowed = ["1001".to_owned()];
-            let read = db.read_only(&allowed, "SELECT channel_id, count(*) AS n FROM messages GROUP BY 1").await.unwrap();
+            let read = db.read_only(&allowed, "SELECT channel_id, count(*) AS n FROM messages GROUP BY 1", None).await.unwrap();
             assert_eq!(read.rows, [serde_json::json!({ "channel_id": "1001", "n": 1 })]);
-            let names = db.read_only(&allowed, "SELECT name FROM channels").await.unwrap();
+            let names = db.read_only(&allowed, "SELECT name FROM channels", None).await.unwrap();
             assert_eq!(names.rows, [serde_json::json!({ "name": "general" })]);
-            assert!(db.read_only(&allowed, "SELECT count(*) FROM imp.messages").await.is_err());
-            assert!(db.read_only(&allowed, "SELECT 1; RESET ROLE").await.is_err());
-            let long = db.read_only(&allowed, "SELECT repeat('x', 100000) AS text").await.unwrap();
+            assert!(db.read_only(&allowed, "SELECT count(*) FROM imp.messages", None).await.is_err());
+            assert!(db.read_only(&allowed, "SELECT 1; RESET ROLE", None).await.is_err());
+            let long = db.read_only(&allowed, "SELECT repeat('x', 100000) AS text", None).await.unwrap();
             assert_eq!(long.rows[0].as_str().map(str::len), Some(ROW_CHARS));
             db.save_message(&message("12", "1002", "visible elsewhere", 12)).await.unwrap();
-            let matched = db.read_only(&allowed, "SELECT message_id FROM matching('VISIB')").await.unwrap();
+            let matched = db.read_only(&allowed, "SELECT message_id FROM matching('VISIB')", None).await.unwrap();
             assert_eq!(matched.rows, [serde_json::json!({ "message_id": "10" })]);
-            let empty = db.read_only(&allowed, "SELECT * FROM messages WHERE false").await.unwrap();
+            let empty = db.read_only(&allowed, "SELECT * FROM messages WHERE false", None).await.unwrap();
+            let before_everything = db.read_only(&allowed, "SELECT message_id FROM messages", Some(-1)).await.unwrap();
+            assert!(before_everything.rows.is_empty());
             assert!(empty.rows.is_empty());
 
             db.save_event(5, "turn.failed", r#"{"event":"turn.failed","error":"402"}"#).await.unwrap();
@@ -1236,12 +1280,12 @@ mod tests {
                 .unwrap();
             assert_eq!(events[0][0].as_deref(), Some("402"));
             assert_eq!(events[1][1].as_deref(), Some(ROW_CHARS.to_string().as_str()));
-            assert!(db.read_only(&allowed, "SELECT count(*) FROM imp.events").await.is_err());
+            assert!(db.read_only(&allowed, "SELECT count(*) FROM imp.events", None).await.is_err());
 
             let kept = db.remember("g1", "1001", "u1", "pizza friday", 1).await.unwrap().unwrap();
             db.remember("g1", "1002", "u1", "mods only", 2).await.unwrap().unwrap();
             assert_eq!(db.notes(&allowed).await.unwrap(), [(kept.clone(), "pizza friday".to_owned())]);
-            assert!(db.read_only(&allowed, "SELECT count(*) FROM imp.notes").await.is_err());
+            assert!(db.read_only(&allowed, "SELECT count(*) FROM imp.notes", None).await.is_err());
             assert!(!db.forget(&kept, &["1002".to_owned()]).await.unwrap());
             assert!(db.forget(&kept, &allowed).await.unwrap());
             assert!(db.notes(&allowed).await.unwrap().is_empty());
@@ -1273,7 +1317,7 @@ mod tests {
             assert!(!db.end_schedule(&id).await.unwrap());
 
             assert!(!db.save_feedback("1001", "u1", "r", "search misses threads", 1).await.unwrap().is_empty());
-            assert!(db.read_only(&allowed, "SELECT count(*) FROM imp.feedback").await.is_err());
+            assert!(db.read_only(&allowed, "SELECT count(*) FROM imp.feedback", None).await.is_err());
         });
     }
 }

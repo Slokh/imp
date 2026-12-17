@@ -506,10 +506,26 @@ impl Tool for HostTool {
     }
 }
 
+/// The same call failing this often in one turn is refused, so a stuck loop stops early.
+const SAME_FAILURES: u32 = 5;
+
 pub async fn call(app: &App, turn: &Turn, name: &str, input: &Value) -> Result<Value, String> {
     if app.config.dry && crate::replay::changes(name, input) {
         return Ok(json!({ "replay": true, "note": "This is a replay, so the action wasn't taken. Answer as if it worked." }));
     }
+    let key = crate::agent::fingerprint(&format!("{name}\n{input}"));
+    if turn.failures.lock().expect("failures lock").get(&key).copied().unwrap_or(0) >= SAME_FAILURES {
+        crate::log(json!({ "event": "tool.repeated_failure", "tool": name, "request": turn.request }));
+        return Err(format!("This exact {name} call already failed {SAME_FAILURES} times this turn. Change the input or answer without it."));
+    }
+    let result = dispatch(app, turn, name, input).await;
+    if result.is_err() {
+        *turn.failures.lock().expect("failures lock").entry(key).or_insert(0) += 1;
+    }
+    result
+}
+
+async fn dispatch(app: &App, turn: &Turn, name: &str, input: &Value) -> Result<Value, String> {
     match name {
         "discord_search" => search(app, turn, input).await,
         "discord_read" => read(app, turn, input).await,
@@ -558,7 +574,7 @@ async fn search(app: &App, turn: &Turn, input: &Value) -> Result<Value, String> 
         .search(&SearchFilter {
             after: time(input, "after")?,
             author_ids: authors.as_deref(),
-            before: time(input, "before")?,
+            before: turn.before(time(input, "before")?),
             channel_ids: &channels,
             limit: limit(input, 20),
             query: string(input, "query"),
@@ -588,7 +604,7 @@ async fn ask(app: &App, turn: &Turn, input: &Value) -> Result<Value, String> {
     let filter = SearchFilter {
         after: time(input, "after")?,
         author_ids: authors.as_deref(),
-        before: time(input, "before")?,
+        before: turn.before(time(input, "before")?),
         channel_ids: &channels,
         limit: crate::reader::MAX_MESSAGES,
         query: None,
@@ -649,13 +665,13 @@ async fn read(app: &App, turn: &Turn, input: &Value) -> Result<Value, String> {
             return Ok(json!({ "error": format!("No message {around} in that channel") }));
         };
         let half = count.div_ceil(2);
-        let mut messages = db.recent(&target_text, None, Some(center.created_at + 1), half).await?;
-        messages.extend(db.recent(&target_text, Some(center.created_at), None, count - half).await?);
+        let mut messages = db.recent(&target_text, None, turn.before(Some(center.created_at + 1)), half).await?;
+        messages.extend(db.recent(&target_text, Some(center.created_at), turn.before(None), count - half).await?);
         messages
     } else {
         let after = point(db, input, "after").await?;
         let before = point(db, input, "before").await?;
-        db.recent(&target_text, after, before, count).await?
+        db.recent(&target_text, after, turn.before(before), count).await?
     };
 
     let name = app.cache().guild_of(target).and_then(|guild| guild.channel_name(target).map(str::to_owned));
@@ -690,7 +706,7 @@ fn link(reference: &str) -> Option<(Id, Id)> {
 
 async fn sql(app: &App, turn: &Turn, input: &Value) -> Result<Value, String> {
     let query = string(input, "query").ok_or("query is required")?;
-    let read = app.db().read_only(&turn.searchable(app), query).await?;
+    let read = app.db().read_only(&turn.searchable(app), query, turn.as_of).await?;
     Ok(json!({ "rows": read.rows, "truncated": read.truncated }))
 }
 
