@@ -9,7 +9,6 @@ mod image;
 mod postgres;
 mod reader;
 mod replay;
-mod review;
 mod render;
 mod sql_guard;
 mod text;
@@ -135,7 +134,6 @@ async fn run(backfill: bool, mut replay: Option<replay::Options>) -> Result<(), 
     let agents = agent::Agents::new(Arc::clone(&app), (runtime, sessions), fallback);
     if !quiet {
         agents.run_schedules();
-        review::run(Arc::clone(&app));
     }
 
     let (events, mut inbox) = unbounded::channel();

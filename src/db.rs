@@ -652,34 +652,6 @@ impl Db {
         .map(drop)
     }
 
-    /// Turns answered between two times, by reply chain, with what was asked, what it replied
-    /// to and imp's reply: what the review loop reads (as scripts/debug.sh review prints).
-    pub async fn review_turns(&self, after: i64, before: i64, limit: usize) -> Result<Vec<crate::review::Reviewed>> {
-        const SQL: &str = "WITH t AS (SELECT * FROM turns WHERE created_at > $1::bigint AND created_at <= $2::bigint AND request_id NOT LIKE 's%' AND status <> 'steered'),
-            replies AS (SELECT reply_to, string_agg(content, ' / ' ORDER BY created_at) AS reply FROM messages
-                        WHERE bot AND created_at > $1::bigint - 60000 AND reply_to IS NOT NULL GROUP BY reply_to)
-            SELECT t.request_id, t.channel_id, coalesce(t.thread_id, t.request_id), t.created_at::text, coalesce(m.author_name, ''),
-                   coalesce(left(p.author_name || ': ' || p.content, 600), ''), left(coalesce(m.content, t.prompt), 1500),
-                   left(coalesce(r.reply, ''), 2500), left(coalesce(t.error, ''), 300)
-            FROM t LEFT JOIN messages m ON m.id = t.request_id LEFT JOIN messages p ON p.id = m.reply_to LEFT JOIN replies r ON r.reply_to = t.request_id
-            ORDER BY coalesce(t.thread_id, t.request_id), t.created_at LIMIT $3::bigint";
-        let rows = self.query(SqlAccess::Read, "imp.review_turns", SQL, &[&after.to_string(), &before.to_string(), &limit.to_string()]).await?;
-        Ok(rows
-            .iter()
-            .map(|row| crate::review::Reviewed {
-                request_id: text(row, 0),
-                channel_id: text(row, 1),
-                chain: text(row, 2),
-                at: number(row, 3).map(crate::text::timestamp).unwrap_or_default(),
-                asker: text(row, 4),
-                replied_to: text(row, 5),
-                asked: text(row, 6),
-                reply: text(row, 7),
-                error: text(row, 8),
-            })
-            .collect())
-    }
-
     /// Answered turns to replay, picked at random since a time: asked by someone, with a reply and no error.
     pub async fn replay_sample(&self, after: i64, limit: usize) -> Result<Vec<crate::replay::Sampled>> {
         const SQL: &str = "WITH replies AS (SELECT reply_to, string_agg(content, ' / ' ORDER BY created_at) AS reply FROM messages
@@ -698,14 +670,6 @@ impl Db {
                 reply: text(row, 6),
             })
             .collect())
-    }
-
-    /// Feedback filed since a time, oldest first: (channel, author, request, text).
-    pub async fn feedback_since(&self, after: i64) -> Result<Vec<(String, String, String, String)>> {
-        let rows = self
-            .query(SqlAccess::Read, "imp.feedback_since", "SELECT channel_id, author_id, request_id, text FROM feedback WHERE created_at > $1::bigint ORDER BY id", &[&after.to_string()])
-            .await?;
-        Ok(rows.iter().map(|row| (text(row, 0), text(row, 1), text(row, 2), text(row, 3))).collect())
     }
 
     pub async fn save_feedback(&self, channel: &str, author: &str, request: &str, report: &str, now: i64) -> Result<String> {
@@ -832,22 +796,6 @@ impl Db {
 
     pub async fn schedule_ok(&self, id: &str) -> Result<()> {
         self.query(SqlAccess::Write, "imp.schedule_ok", "UPDATE schedules SET failures = 0 WHERE id::text = $1 AND failures > 0 RETURNING id::text", &[id]).await.map(drop)
-    }
-
-    /// How often each schedule ran, posted or fired since a time: (id, what, count, its prompt if it still exists).
-    pub async fn schedule_activity(&self, after: i64) -> Result<Vec<(String, String, i64, String)>> {
-        let rows = self
-            .query(
-                SqlAccess::Read,
-                "imp.schedule_activity",
-                "SELECT e.line::jsonb ->> 'schedule', e.event, count(*)::text, coalesce(left(s.prompt, 80), '(ended)')
-                 FROM events e LEFT JOIN schedules s ON s.id::text = e.line::jsonb ->> 'schedule'
-                 WHERE e.event IN ('trigger.fired', 'schedule.posted', 'schedule.run') AND e.at > $1::bigint
-                 GROUP BY 1, 2, 4 ORDER BY count(*) DESC LIMIT 15",
-                &[&after.to_string()],
-            )
-            .await?;
-        Ok(rows.iter().map(|row| (text(row, 0), text(row, 1), number(row, 2).unwrap_or(0), text(row, 3))).collect())
     }
 
     /// Drops a schedule that ended (a watch that fired or expired); false when it was already gone.
