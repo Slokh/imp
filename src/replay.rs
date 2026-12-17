@@ -20,7 +20,7 @@ pub struct Options {
 impl Options {
     /// From the arguments after "replay": --sample N, --days N, --instructions PATH.
     pub fn parse(args: &[String]) -> Result<Self, String> {
-        let mut options = Self { label: crate::agent::now().to_string(), sample: 50, since_days: 14, instructions: None };
+        let mut options = Self { label: crate::agent::now().to_string(), sample: 10, since_days: 14, instructions: None };
         let mut args = args.iter();
         while let Some(arg) = args.next() {
             let mut value = || args.next().cloned().ok_or(format!("{arg} needs a value"));

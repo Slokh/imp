@@ -36,4 +36,4 @@ A Discord agent: one Rust binary on nanocode with one Postgres database, as in P
 - A reply never pings anyone but the person it answers (`allowed_mentions`).
 - Keep server names, member names and server content out of tracked files.
 - Run `cargo clippy --all-targets` and `cargo test` before a commit. `tests/smoke/run.sh` runs real turns end to end.
-- Before shipping an `instructions.md` change, replay it (`scripts/debug.sh replay --image <tag> --instructions <file>`) and ship only what doesn't lose to the replies people saw.
+- Replays spend real model money (about a real turn each) on the same account as production. Run one only for an `instructions.md` change, with a small sample, and ask the maintainer first. Before shipping such a change, replay it (`scripts/debug.sh replay --image <tag> --instructions <file>`) and ship only what doesn't lose to the replies people saw.

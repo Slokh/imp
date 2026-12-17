@@ -617,7 +617,8 @@ impl Agents {
         .await;
         let spent = self.app.web.take_spent(session);
         let cost = seen.cost.as_ref().and_then(Value::as_f64);
-        if cost.is_some() || spent > 0.0 {
+        // A replay reruns real turns: its cost must not overwrite theirs.
+        if (cost.is_some() || spent > 0.0) && !self.app.config.dry {
             let tools = seen.tools.join(",");
             if let Err(error) = self.app.db().cost_turn(&turn.request_id, cost, spent, &tools).await {
                 crate::log(json!({ "event": "turn.cost_unsaved", "request": turn.request_id, "error": error }));
