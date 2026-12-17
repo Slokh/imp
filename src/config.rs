@@ -41,6 +41,12 @@ pub struct Config {
     pub openrouter_key: Option<String>,
     pub idle: std::time::Duration,
     pub model: Model,
+    /// Mercator's OAuth credentials (JSON, as the Mercator CLI keeps them); the mercator tool is off without them.
+    pub mercator_oauth: Option<String>,
+    /// What one Mercator run, one reply and one day may spend, in USD.
+    pub mercator_run_usd: f64,
+    pub mercator_turn_usd: f64,
+    pub mercator_day_usd: f64,
     /// A replay: tools that would change something only say what they'd do (replay.rs).
     pub dry: bool,
     /// The judge model for replays.
@@ -75,6 +81,10 @@ impl Config {
             Some(value) => value.parse::<u64>().map_err(|_| format!("{name} must be a non-negative integer")),
         };
 
+        let dollars = |name: &str, default: f64| match env(name).filter(|value| !value.is_empty()) {
+            None => Ok(default),
+            Some(value) => value.parse::<f64>().map_err(|_| format!("{name} must be a number of dollars")),
+        };
         let config = Self {
             api_key: required("ANTHROPIC_API_KEY")?,
             compact_at: number("IMP_COMPACT_AT_TOKENS", 50_000)?,
@@ -98,6 +108,10 @@ impl Config {
             review_model: env("IMP_REVIEW_MODEL").filter(|model| !model.is_empty()).unwrap_or_else(|| "claude-sonnet-5-5".to_owned()),
             maintainer: env("IMP_MAINTAINER").and_then(|id| id.trim().parse().ok()),
             dry: false,
+            mercator_oauth: env("MERCATOR_OAUTH").filter(|value| !value.is_empty()),
+            mercator_run_usd: dollars("IMP_MERCATOR_RUN_USD", 0.50)?,
+            mercator_turn_usd: dollars("IMP_MERCATOR_TURN_USD", 1.00)?,
+            mercator_day_usd: dollars("IMP_MERCATOR_DAY_USD", 5.00)?,
             model: Model::parse(&env("IMP_MODEL").unwrap_or_else(|| "claude-haiku-5-5".to_owned())).map_err(|error| format!("IMP_MODEL: {error}"))?,
             reader_model: env("IMP_READER_MODEL").unwrap_or_else(|| "claude-haiku-5-5".to_owned()),
             time_zone: env("IMP_TIME_ZONE").filter(|zone| !zone.is_empty()).unwrap_or_else(|| "America/New_York".to_owned()),

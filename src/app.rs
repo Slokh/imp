@@ -21,6 +21,8 @@ pub struct App {
     pub store: Arc<dyn Store>,
     pub web: Arc<crate::web::Web>,
     pub images: Option<crate::image::Images>,
+    /// Paid outside APIs, when the maintainer connected Mercator (mercator.rs).
+    pub mercator: OnceLock<crate::mercator::Mercator>,
     /// The bot's own emojis (usable in any server), loaded on READY.
     pub bot_emojis: Mutex<Vec<String>>,
     /// Payloads for the gateway connection, such as presence updates.
@@ -62,6 +64,8 @@ pub struct Turn {
     pub as_of: Option<i64>,
     /// How many times each exact tool call (name and input) failed this turn.
     pub failures: Mutex<HashMap<u32, u32>>,
+    /// What Mercator runs spent this turn, in USD.
+    pub mercator_spent: Mutex<f64>,
 }
 
 impl App {
@@ -78,6 +82,7 @@ impl App {
             bot_emojis: Mutex::new(Vec::new()),
             gateway,
             images,
+            mercator: OnceLock::new(),
             web,
             cache: Mutex::new(Cache::default()),
             config,
@@ -197,6 +202,7 @@ impl App {
             searchable: OnceLock::new(),
             as_of: self.replay_times.lock().expect("replay times lock").get(session).copied(),
             failures: Mutex::new(HashMap::new()),
+            mercator_spent: Mutex::new(0.0),
         });
         self.turns.lock().expect("turns lock").insert(session.to_owned(), Arc::clone(&turn));
         Ok(turn)

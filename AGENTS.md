@@ -19,6 +19,7 @@ A Discord agent: one Rust binary on nanocode with one Postgres database, as in P
 | `src/reader.rs` | `discord_ask`: a cheap reader model answers a question over long stretches of history, in parallel chunks |
 | `src/replay.rs` | `imp replay`: reruns sampled real turns with the current or a candidate `instructions.md`, with changing tools dry, and a judge compares each reply with the one people saw (`scripts/debug.sh replay`). Archive reads and notes in a rerun see only what existed when the original message was sent |
 | `src/watch.rs` | Watches: schedules that check a public URL without the model and run a turn only when the condition holds or they expire |
+| `src/mercator.rs` | `mercator`: paid outside APIs through Mercator (hosted OAuth wallet), with per-run, per-reply and per-day caps; read-only plans only |
 | `src/fetch.rs` | `fetch_url`: public-IP-only downloads into the workspace |
 | `src/discord/` | Gateway, REST, and the guild cache with permission checks |
 | `src/db.rs` | Schema `imp`: archived messages with Postgres full-text search, channel read marks, turns, kept log lines (`events`), server notes (`notes`), `schedules`, reported issues (`feedback`) |

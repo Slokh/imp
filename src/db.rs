@@ -78,7 +78,7 @@ pub struct PendingTurn {
 
 pub type Result<T> = std::result::Result<T, String>;
 
-const SCHEMA: [&str; 44] = [
+const SCHEMA: [&str; 45] = [
     "CREATE TABLE IF NOT EXISTS messages (
        id TEXT PRIMARY KEY,
        guild_id TEXT,
@@ -201,6 +201,8 @@ const SCHEMA: [&str; 44] = [
     "ALTER TABLE schedules ADD COLUMN IF NOT EXISTS on_message TEXT",
     // Failures in a row (a scheduled turn or a watch check); at 3 the schedule ends and its author is told.
     "ALTER TABLE schedules ADD COLUMN IF NOT EXISTS failures INT NOT NULL DEFAULT 0",
+    // What each paid Mercator run cost, for the daily cap.
+    "CREATE TABLE IF NOT EXISTS mercator_runs (job_id TEXT PRIMARY KEY, request_id TEXT NOT NULL, usd DOUBLE PRECISION NOT NULL, created_at BIGINT NOT NULL)",
 ];
 
 /// Schedules one server may keep at once.
@@ -670,6 +672,22 @@ impl Db {
                 reply: text(row, 6),
             })
             .collect())
+    }
+
+    pub async fn save_mercator_run(&self, job: &str, request: &str, usd: f64, now: i64) -> Result<()> {
+        self.query(
+            SqlAccess::Write,
+            "imp.save_mercator_run",
+            "INSERT INTO mercator_runs (job_id, request_id, usd, created_at) VALUES ($1, $2, $3::double precision, $4::bigint) ON CONFLICT (job_id) DO NOTHING RETURNING job_id",
+            &[job, request, &usd.to_string(), &now.to_string()],
+        )
+        .await
+        .map(drop)
+    }
+
+    pub async fn mercator_spent_since(&self, after: i64) -> Result<f64> {
+        let rows = self.query(SqlAccess::Read, "imp.mercator_spent", "SELECT coalesce(sum(usd), 0)::text FROM mercator_runs WHERE created_at > $1::bigint", &[&after.to_string()]).await?;
+        Ok(rows.first().map(|row| text(row, 0)).and_then(|total| total.parse().ok()).unwrap_or(0.0))
     }
 
     pub async fn save_feedback(&self, channel: &str, author: &str, request: &str, report: &str, now: i64) -> Result<String> {
