@@ -9,6 +9,7 @@ use serde_json::{Value, json};
 use crate::{app::App, reader};
 
 const CHECK: Duration = Duration::from_secs(3600);
+const FIRST_CHECK: Duration = Duration::from_secs(300);
 const DAY_MS: i64 = 24 * 3_600_000;
 const WEEK_MS: i64 = 7 * DAY_MS;
 /// Turns one reviewer call reads, and the most one daily run reads.
@@ -78,14 +79,16 @@ pub fn run(app: Arc<App>) {
         return;
     }
     nanocode_executor::spawn(async move {
+        // The first check comes soon after start, so frequent deploys don't keep pushing it back.
+        nanocode_executor::sleep(FIRST_CHECK).await;
         loop {
-            nanocode_executor::sleep(CHECK).await;
             if let Err(error) = daily(&app).await {
                 crate::log(json!({ "event": "review.failed", "error": error }));
             }
             if let Err(error) = weekly(&app).await {
                 crate::log(json!({ "event": "digest.failed", "error": error }));
             }
+            nanocode_executor::sleep(CHECK).await;
         }
     });
 }

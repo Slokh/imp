@@ -505,9 +505,10 @@ impl Agents {
 
     /// Runs a past turn again in a fresh session and returns the reply without posting it
     /// (replay.rs). The chain above it is shown first, since its own prompt may carry only what was new.
-    pub async fn replay(self: &Arc<Self>, turn: &PendingTurn, attempt: u32) -> Result<String, String> {
+    pub async fn replay(self: &Arc<Self>, turn: &PendingTurn, run: &str, attempt: u32) -> Result<String, String> {
         let channel: Id = turn.channel_id.parse().map_err(|_| "bad channel id")?;
-        let thread = format!("replay{}", turn.request_id);
+        // Each run and attempt gets its own session, so a rerun never reopens an earlier one's history.
+        let thread = format!("replay{}r{}a{attempt}", turn.request_id, fingerprint(run));
         let session = session_id(channel, &thread, self.app.config.model.id(), 0);
         self.app.place(&session, channel, &thread);
         let sent = self.app.db().message(&turn.request_id).await?.map(|message| message.created_at);
@@ -531,7 +532,7 @@ impl Agents {
         let replayed = PendingTurn { prompt: lines.join("\n"), ..turn.clone() };
         let running = Mutex::new(Running::default());
         let mut live = None;
-        let key = format!("{}.{}.{attempt}", turn.request_id, &session[session.len().saturating_sub(8)..]);
+        let key = format!("{}.{}", turn.request_id, &session[session.len().saturating_sub(8)..]);
         let outcome = self.run(&self.runtime, &session, &key, &replayed, &mut live, &running).await;
         if let Some(open) = live {
             let _ = open.agent.shutdown().await;
