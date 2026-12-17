@@ -43,8 +43,7 @@ pub struct Config {
     pub model: Model,
     /// A replay: tools that would change something only say what they'd do (replay.rs).
     pub dry: bool,
-    /// The daily review loop and weekly digest (review.rs); IMP_REVIEW=off turns them off.
-    pub review: bool,
+    /// The judge model for replays.
     pub review_model: String,
     /// Who maintains imp (a user id); the server owner when unset.
     pub maintainer: Option<u64>,
@@ -96,7 +95,6 @@ impl Config {
                 None if env("OPENROUTER_API_KEY").is_some_and(|key| !key.is_empty()) => Some(Model::OpenRouter(DEFAULT_FALLBACK.to_owned())),
                 None => None,
             },
-            review: env("IMP_REVIEW").is_none_or(|value| value != "off"),
             review_model: env("IMP_REVIEW_MODEL").filter(|model| !model.is_empty()).unwrap_or_else(|| "claude-sonnet-5-5".to_owned()),
             maintainer: env("IMP_MAINTAINER").and_then(|id| id.trim().parse().ok()),
             dry: false,

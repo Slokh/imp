@@ -79,7 +79,8 @@ const BUSY: &str = "Too many requests are going through me at once right now. Tr
 /// How long to wait before retrying a transient failure: the provider's Retry-After when it
 /// gives one (OpenRouter's in-flight limit asks for minutes), within reason, else RETRY_AFTER.
 pub fn retry_after(error: &str) -> Duration {
-    let seconds = error.split("Retry-After").nth(1).and_then(|rest| {
+    // The header comes last; "Retry-After" also appears earlier in OpenRouter's hint text.
+    let seconds = error.rsplit("Retry-After").next().filter(|_| error.contains("Retry-After")).and_then(|rest| {
         let digits: String = rest.chars().skip_while(|c| !c.is_ascii_digit()).take_while(char::is_ascii_digit).collect();
         digits.parse::<u64>().ok()
     });
@@ -1197,6 +1198,8 @@ mod tests {
         assert_eq!(failed_reply(busy), BUSY);
         assert_eq!(retry_after(r#"HTTP 402: {"headers":{"Retry-After":"120"}}"#), Duration::from_secs(120));
         assert_eq!(retry_after("HTTP 529: overloaded"), RETRY_AFTER);
+        let openrouter = r#"Messages HTTP 402: {"metadata":{"remedy_hint":"Retry after your in-flight requests settle (see the Retry-After header). Adding credits at https://openrouter.ai/settings/credits raises your in-flight budget.","headers":{"Retry-After":"120"}}}"#;
+        assert_eq!(retry_after(openrouter), Duration::from_secs(120));
         let broke = "Messages HTTP 402: {\"message\":\"This request's maximum cost exceeds your available credits.\"}";
         assert!(!transient(broke));
         assert_eq!(failed_reply(broke), NO_CREDITS);
