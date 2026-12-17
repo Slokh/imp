@@ -129,6 +129,7 @@ async fn run(backfill: bool, mut replay: Option<replay::Options>) -> Result<(), 
         nanocode_executor::spawn(keep_events(Arc::clone(&app), kept));
     }
     app.load_generations(app.db().generations().await?);
+    app.load_maintainer(app.db().setting("maintainer").await?);
     let (runtime, sessions) = agent::runtime(&app, suffix).await?;
     let fallback = agent::fallback(&app, &sessions).await?;
     let agents = agent::Agents::new(Arc::clone(&app), (runtime, sessions), fallback);

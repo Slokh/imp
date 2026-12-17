@@ -31,6 +31,8 @@ pub struct App {
     places: Mutex<HashMap<String, (Id, String)>>,
     /// The schedule behind each scheduled turn's session, so that turn can set one follow-up.
     scheduled: Mutex<HashMap<String, Scheduled>>,
+    /// The maintainer kept in the `maintainer` setting, loaded on start.
+    maintainer: Mutex<Option<u64>>,
     /// Each reply chain's session generation ("channel:thread"), loaded on start.
     generations: Mutex<HashMap<String, u32>>,
 }
@@ -80,6 +82,7 @@ impl App {
             places: Mutex::new(HashMap::new()),
             scheduled: Mutex::new(HashMap::new()),
             generations: Mutex::new(HashMap::new()),
+            maintainer: Mutex::new(None),
         }
     }
 
@@ -114,11 +117,20 @@ impl App {
         self.places.lock().expect("places lock").entry(session.to_owned()).or_insert_with(|| (channel, thread.to_owned()));
     }
 
-    /// The server imp is in and its maintainer's user id: IMP_MAINTAINER, else the server owner.
+    /// The server imp is in and its maintainer's user id (see maintainer_of).
     pub fn maintainer(&self) -> Option<(Id, Id)> {
         let cache = self.cache();
         let guild = cache.guilds().next()?;
-        Some((guild.id, self.config.maintainer.unwrap_or(guild.owner())))
+        Some((guild.id, self.maintainer_of(guild)))
+    }
+
+    /// Who maintains imp: IMP_MAINTAINER, else the `maintainer` setting, else the server owner.
+    pub fn maintainer_of(&self, guild: &crate::discord::cache::Guild) -> Id {
+        self.config.maintainer.or(*self.maintainer.lock().expect("maintainer lock")).unwrap_or(guild.owner())
+    }
+
+    pub fn load_maintainer(&self, saved: Option<String>) {
+        *self.maintainer.lock().expect("maintainer lock") = saved.and_then(|id| id.trim().parse().ok());
     }
 
     pub fn load_generations(&self, saved: Vec<(String, u32)>) {

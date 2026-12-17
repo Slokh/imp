@@ -390,7 +390,7 @@ impl Agents {
             }
 
             let typing = self.typing(channel);
-            let mut outcome = self.run(&self.runtime, &session, channel, &turn, &mut live, &running).await;
+            let mut outcome = self.run(&self.runtime, &session, &turn.request_id, &turn, &mut live, &running).await;
             if let Err(error) = &outcome
                 && transient(error)
             {
@@ -399,7 +399,7 @@ impl Agents {
                     let _ = open.agent.shutdown().await;
                 }
                 nanocode_executor::sleep(RETRY_AFTER).await;
-                outcome = self.run(&self.runtime, &session, channel, &turn, &mut live, &running).await;
+                outcome = self.run(&self.runtime, &session, &format!("{}.retry", turn.request_id), &turn, &mut live, &running).await;
             }
             if let Err(error) = &outcome
                 && (refused(error) || error.starts_with(UNRESUMABLE))
@@ -455,7 +455,8 @@ impl Agents {
         let replayed = PendingTurn { prompt: lines.join("\n"), ..turn.clone() };
         let running = Mutex::new(Running::default());
         let mut live = None;
-        let outcome = self.run(&self.runtime, &session, channel, &replayed, &mut live, &running).await;
+        let key = format!("{}.{}", turn.request_id, &session[session.len().saturating_sub(8)..]);
+        let outcome = self.run(&self.runtime, &session, &key, &replayed, &mut live, &running).await;
         if let Some(open) = live {
             let _ = open.agent.shutdown().await;
         }
@@ -484,7 +485,7 @@ impl Agents {
         self.app.place(&session, channel, &turn.thread_id);
         let retry = PendingTurn { prompt: format!("{}\n{FRESH}", turn.prompt), ..turn.clone() };
         let mut live = None;
-        let outcome = self.run(runtime, &session, channel, &retry, &mut live, running).await;
+        let outcome = self.run(runtime, &session, &format!("{}.g{generation}", turn.request_id), &retry, &mut live, running).await;
         if let Some(open) = live {
             let _ = open.agent.shutdown().await;
         }
@@ -492,16 +493,19 @@ impl Agents {
         outcome
     }
 
+    /// Runs one attempt at a turn. `key` is the attempt's durable request id: nanocode keys a
+    /// request by it across the store, so a retry, a fresh session or a replay needs its own.
     async fn run(
         self: &Arc<Self>,
         runtime: &Nanocode,
         session: &str,
-        channel: Id,
+        key: &str,
         turn: &PendingTurn,
         live: &mut Option<Live>,
         running: &Mutex<Running>,
     ) -> Result<(String, Vec<crate::discord::rest::File>), String> {
         let request: Id = turn.request_id.parse().unwrap_or_default();
+        let channel: Id = turn.channel_id.parse().unwrap_or_default();
         if live.is_none() {
             *live = Some(self.open(runtime, session).await?);
         }
@@ -513,7 +517,7 @@ impl Agents {
         let outcome = async {
             let prompt = input(&turn.prompt, &turn.images);
             let started = agent
-                .prompt(PromptRequest::new(prompt).request_id(&turn.request_id))
+                .prompt(PromptRequest::new(prompt).request_id(key))
                 .await
                 .map_err(|error| error.to_string())?;
             running.lock().expect("running lock").control = Some(started.control());
@@ -858,7 +862,7 @@ impl Agents {
         let place = {
             let cache = self.app.cache();
             let guild = cache.guild_of(channel);
-            let maintainer = guild.map(|guild| self.app.config.maintainer.unwrap_or(guild.owner()));
+            let maintainer = guild.map(|guild| self.app.maintainer_of(guild));
             let maintainer_name = guild.zip(maintainer).and_then(|(guild, id)| guild.member_name(id)).unwrap_or_default();
             format!(
                 "<place server=\"{}\" server_id=\"{}\" channel=\"#{}\" channel_id=\"{channel}\" you=\"{}\" maintainer=\"{}\" maintainer_id=\"{}\"/>",

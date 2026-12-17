@@ -17,6 +17,8 @@ const MESSAGE_CHARS: usize = 1_200;
 const MAX_TOKENS: u32 = 1_500;
 const TIMEOUT: Duration = Duration::from_secs(150);
 const NOTHING: &str = "NOTHING";
+/// The thinking a completion gets: the least the Messages API allows.
+const THINKING_BUDGET: u32 = 1_024;
 
 const INSTRUCTIONS: &str = "You read one stretch of a Discord server's message archive for another assistant, which will combine your notes with other readers'. \
 Answer its question from these messages only. List every relevant fact or moment: who said it, when, and the message_id it rests on, quoting short passages where the wording matters. \
@@ -116,12 +118,13 @@ impl Reader {
 /// the reply text and what it cost. Used by the review loop and replay's judge.
 pub async fn complete(config: &Config, model: &str, system: &str, user: &str, max_tokens: u32) -> Result<(String, f64), String> {
     let client = Client::builder().build().map_err(|error| error.to_string())?;
+    // Some models (Sonnet 5.5 on OpenRouter) refuse requests with thinking off, so it gets a small budget.
     let body = json!({
-        "max_tokens": max_tokens,
+        "max_tokens": max_tokens + THINKING_BUDGET,
         "messages": [{ "content": user, "role": "user" }],
         "model": model,
         "system": system,
-        "thinking": { "type": "disabled" },
+        "thinking": { "type": "enabled", "budget_tokens": THINKING_BUDGET },
     });
     let request = client
         .post(config.endpoint.as_str())
