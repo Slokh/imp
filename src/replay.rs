@@ -36,6 +36,9 @@ impl Options {
     }
 }
 
+/// The pause between replayed turns.
+const PAUSE: Duration = Duration::from_secs(15);
+
 const JUDGE: &str = "You compare two replies a Discord bot gave to the same message in a small friend group's server. \
 A is the reply people saw; B is a replay with changed instructions. Judge which is better for the person who asked: correct, \
 answers what was asked, reads the chat right, keeps the group's playful tone, short and plain. Jokes and playful made-up bits are fine. \
@@ -69,10 +72,24 @@ pub async fn run(app: Arc<App>, agents: Arc<Agents>, options: Options) -> Result
     let sample = app.db().replay_sample(since, options.sample).await?;
     let run = options.label.clone();
     crate::log(json!({ "event": "replay.start", "run": run, "turns": sample.len() }));
-    let (mut a, mut b, mut tie) = (0, 0, 0);
+    let (mut a, mut b, mut tie, mut busy) = (0, 0, 0, 0);
     let mut cost = 0.0;
     for turn in sample {
-        let replayed = agents.replay(&turn.pending).await;
+        // Replays share production's model account: go one turn at a time with a pause, and back
+        // off when the account is busy, so people talking to imp meanwhile aren't refused.
+        nanocode_executor::sleep(PAUSE).await;
+        let mut replayed = agents.replay(&turn.pending, 0).await;
+        if let Err(error) = &replayed
+            && error.contains("in-flight requests")
+        {
+            busy += 1;
+            if busy > 2 {
+                crate::log(json!({ "event": "replay.failed", "run": run, "error": "the model account stayed busy; stopped to leave room for production" }));
+                break;
+            }
+            nanocode_executor::sleep(crate::agent::retry_after(error)).await;
+            replayed = agents.replay(&turn.pending, 1).await;
+        }
         let reply = match replayed {
             Ok(reply) => reply,
             Err(error) => format!("(failed: {error})"),

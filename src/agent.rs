@@ -74,6 +74,17 @@ const UNRESUMABLE: &str = "session would not resume: ";
 /// Added to a turn retried in a fresh session, whose earlier context is gone.
 const FRESH: &str = "(This conversation moved to a fresh session, so earlier turns aren't shown. Read the chain with discord_read if you need them.)";
 const RETRY_AFTER: Duration = Duration::from_secs(20);
+const BUSY: &str = "Too many requests are going through me at once right now. Try again in a couple of minutes.";
+
+/// How long to wait before retrying a transient failure: the provider's Retry-After when it
+/// gives one (OpenRouter's in-flight limit asks for minutes), within reason, else RETRY_AFTER.
+pub fn retry_after(error: &str) -> Duration {
+    let seconds = error.split("Retry-After").nth(1).and_then(|rest| {
+        let digits: String = rest.chars().skip_while(|c| !c.is_ascii_digit()).take_while(char::is_ascii_digit).collect();
+        digits.parse::<u64>().ok()
+    });
+    seconds.map_or(RETRY_AFTER, |seconds| Duration::from_secs(seconds.clamp(5, 180)))
+}
 /// How long a turn runs before its message gets 👀.
 const EYES: Duration = Duration::from_secs(20);
 /// Failures in a row that end a schedule.
@@ -101,7 +112,9 @@ fn refused(error: &str) -> bool {
 fn failed_reply(error: &str) -> &'static str {
     if refused(error) {
         REFUSED
-    } else if (error.contains("HTTP 402") || error.contains("billing_error")) && !error.contains("in-flight requests") {
+    } else if error.contains("in-flight requests") {
+        BUSY
+    } else if error.contains("HTTP 402") || error.contains("billing_error") {
         NO_CREDITS
     } else {
         FAILED
@@ -409,7 +422,7 @@ impl Agents {
                 if let Some(open) = live.take() {
                     let _ = open.agent.shutdown().await;
                 }
-                nanocode_executor::sleep(RETRY_AFTER).await;
+                nanocode_executor::sleep(retry_after(error)).await;
                 outcome = self.run(&self.runtime, &session, &format!("{}.retry", turn.request_id), &turn, &mut live, &running).await;
             }
             if let Err(error) = &outcome
@@ -492,7 +505,7 @@ impl Agents {
 
     /// Runs a past turn again in a fresh session and returns the reply without posting it
     /// (replay.rs). The chain above it is shown first, since its own prompt may carry only what was new.
-    pub async fn replay(self: &Arc<Self>, turn: &PendingTurn) -> Result<String, String> {
+    pub async fn replay(self: &Arc<Self>, turn: &PendingTurn, attempt: u32) -> Result<String, String> {
         let channel: Id = turn.channel_id.parse().map_err(|_| "bad channel id")?;
         let thread = format!("replay{}", turn.request_id);
         let session = session_id(channel, &thread, self.app.config.model.id(), 0);
@@ -518,7 +531,7 @@ impl Agents {
         let replayed = PendingTurn { prompt: lines.join("\n"), ..turn.clone() };
         let running = Mutex::new(Running::default());
         let mut live = None;
-        let key = format!("{}.{}", turn.request_id, &session[session.len().saturating_sub(8)..]);
+        let key = format!("{}.{}.{attempt}", turn.request_id, &session[session.len().saturating_sub(8)..]);
         let outcome = self.run(&self.runtime, &session, &key, &replayed, &mut live, &running).await;
         if let Some(open) = live {
             let _ = open.agent.shutdown().await;
@@ -1180,7 +1193,9 @@ mod tests {
         assert_eq!(failed_reply(refusal), REFUSED);
         let busy = "Messages HTTP 402: {\"message\":\"This request would exceed your available credits given your current in-flight requests.\"}";
         assert!(transient(busy));
-        assert_eq!(failed_reply(busy), FAILED);
+        assert_eq!(failed_reply(busy), BUSY);
+        assert_eq!(retry_after(r#"HTTP 402: {"headers":{"Retry-After":"120"}}"#), Duration::from_secs(120));
+        assert_eq!(retry_after("HTTP 529: overloaded"), RETRY_AFTER);
         let broke = "Messages HTTP 402: {\"message\":\"This request's maximum cost exceeds your available credits.\"}";
         assert!(!transient(broke));
         assert_eq!(failed_reply(broke), NO_CREDITS);
