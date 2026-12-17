@@ -10,6 +10,8 @@ use serde_json::{Value, json};
 use crate::{agent::Agents, app::App, reader};
 
 pub struct Options {
+    /// Names this run in the kept results.
+    pub label: String,
     pub sample: usize,
     pub since_days: i64,
     pub instructions: Option<String>,
@@ -18,11 +20,12 @@ pub struct Options {
 impl Options {
     /// From the arguments after "replay": --sample N, --days N, --instructions PATH.
     pub fn parse(args: &[String]) -> Result<Self, String> {
-        let mut options = Self { sample: 20, since_days: 14, instructions: None };
+        let mut options = Self { label: crate::agent::now().to_string(), sample: 20, since_days: 14, instructions: None };
         let mut args = args.iter();
         while let Some(arg) = args.next() {
             let mut value = || args.next().cloned().ok_or(format!("{arg} needs a value"));
             match arg.as_str() {
+                "--label" => options.label = value()?,
                 "--sample" => options.sample = value()?.parse().map_err(|_| "--sample takes a number")?,
                 "--days" => options.since_days = value()?.parse().map_err(|_| "--days takes a number")?,
                 "--instructions" => options.instructions = Some(std::fs::read_to_string(value()?).map_err(|error| error.to_string())?),
@@ -64,7 +67,8 @@ pub async fn run(app: Arc<App>, agents: Arc<Agents>, options: Options) -> Result
     }
     let since = crate::agent::now() - options.since_days * 24 * 3_600_000;
     let sample = app.db().replay_sample(since, options.sample).await?;
-    crate::log(json!({ "event": "replay.start", "turns": sample.len() }));
+    let run = options.label.clone();
+    crate::log(json!({ "event": "replay.start", "run": run, "turns": sample.len() }));
     let (mut a, mut b, mut tie) = (0, 0, 0);
     let mut cost = 0.0;
     for turn in sample {
@@ -92,12 +96,12 @@ pub async fn run(app: Arc<App>, agents: Arc<Agents>, options: Options) -> Result
             Some("B") => b += 1,
             _ => tie += 1,
         }
-        println!(
-            "{}",
-            json!({ "replay": turn.pending.request_id, "asked": turn.asked.chars().take(200).collect::<String>(), "before": turn.reply.chars().take(400).collect::<String>(), "after": reply.chars().take(400).collect::<String>(), "verdict": verdict })
-        );
+        // Kept in imp.events, so results outlive the pod (scripts/debug.sh replay-results).
+        crate::log(json!({ "event": "replay.turn", "run": run, "request": turn.pending.request_id, "asked": turn.asked.chars().take(300).collect::<String>(), "before": turn.reply.chars().take(600).collect::<String>(), "after": reply.chars().take(600).collect::<String>(), "verdict": verdict }));
     }
-    println!("{}", json!({ "replay.summary": { "before_better": a, "after_better": b, "tie": tie, "judge_cost": cost } }));
+    crate::log(json!({ "event": "replay.summary", "run": run, "before_better": a, "after_better": b, "tie": tie, "judge_cost": cost }));
+    // Kept lines are saved in the background: give them a moment before the process exits.
+    nanocode_executor::sleep(Duration::from_secs(5)).await;
     Ok(())
 }
 
