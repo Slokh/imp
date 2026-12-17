@@ -67,11 +67,14 @@ impl Token {
     fn parse(text: &str) -> Option<Self> {
         let value: Value = serde_json::from_str(text).ok()?;
         let field = |names: &[&str]| names.iter().find_map(|name| value[*name].as_str().map(str::to_owned)).unwrap_or_default();
+        let access = field(&["access_token", "accessToken", "authorization"]);
+        let expires = value["expires_at"].as_i64().or(value["expiresAt"].as_i64()).unwrap_or(0);
         let token = Self {
-            access: field(&["access_token", "accessToken"]),
+            access: access.strip_prefix("Bearer ").map_or(access.clone(), str::to_owned),
             refresh: field(&["refresh_token", "refreshToken"]),
             client_id: field(&["client_id", "clientId"]),
-            expires_at: value["expires_at"].as_i64().or(value["expiresAt"].as_i64()).unwrap_or(0),
+            // The CLI keeps milliseconds; seconds are kept here.
+            expires_at: if expires > 100_000_000_000 { expires / 1000 } else { expires },
         };
         (!token.refresh.is_empty() || !token.access.is_empty()).then_some(token)
     }
@@ -86,7 +89,8 @@ impl Mercator {
     pub fn new(config: &crate::config::Config, saved: Option<String>) -> Result<Option<Self>, String> {
         let token = saved.as_deref().and_then(Token::parse).or_else(|| config.mercator_oauth.as_deref().and_then(Token::parse));
         let Some(token) = token else { return Ok(None) };
-        let client = Client::builder().build().map_err(|error| error.to_string())?;
+        // Mercator sits behind Cloudflare, which turns away clients without a familiar user agent.
+        let client = Client::builder().user_agent("imp/0.1 (+https://github.com/Slokh/imp)").build().map_err(|error| error.to_string())?;
         Ok(Some(Self { client, token: Mutex::new(token), run_cap: config.mercator_run_usd, turn_cap: config.mercator_turn_usd, day_cap: config.mercator_day_usd }))
     }
 
@@ -120,6 +124,44 @@ impl Mercator {
         let _ = app.db().save_setting("mercator_oauth", &fresh.json()).await;
         *self.token.lock().expect("mercator token lock") = fresh.clone();
         Ok(fresh.access)
+    }
+
+    /// Calls one tool on Mercator's hosted MCP endpoint, where the OAuth wallet pays (REST job
+    /// creation wants a payment credential instead). Returns the tool's structured content.
+    async fn tool(&self, app: &App, name: &str, arguments: Value) -> Result<Value, String> {
+        let bearer = self.bearer(app).await?;
+        self.post_tool(&bearer, name, arguments).await
+    }
+
+    async fn post_tool(&self, bearer: &str, name: &str, arguments: Value) -> Result<Value, String> {
+        let body = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": { "name": name, "arguments": arguments } });
+        let request = self
+            .client
+            .post(format!("{BASE}/mcp/auth"))
+            .header("authorization", format!("Bearer {bearer}"))
+            .header("accept", "application/json, text/event-stream")
+            .header("mcp-protocol-version", "2025-06-18")
+            .json(&body);
+        let response = nanocode_executor::timeout(Duration::from_secs(150), request.send()).await.map_err(|_| "Mercator timed out")?.map_err(|error| error.to_string())?;
+        let status = response.status().as_u16();
+        let text = response.text().await.map_err(|error| error.to_string())?;
+        if status == 401 || status == 403 {
+            return Err("Mercator refused the connection; the maintainer needs to connect it again. Nothing was paid.".into());
+        }
+        // A streamed reply carries the JSON-RPC message in its last data line.
+        let message = match text.lines().filter_map(|line| line.strip_prefix("data:")).next_back() {
+            Some(data) => data.trim().to_owned(),
+            None => text,
+        };
+        let reply: Value = serde_json::from_str(&message).map_err(|_| format!("Mercator answered HTTP {status} with something unreadable"))?;
+        if let Some(error) = reply.get("error").filter(|error| !error.is_null()) {
+            return Err(format!("Mercator: {}", error["message"].as_str().unwrap_or("error")));
+        }
+        let result = &reply["result"];
+        Ok(match result.get("structuredContent").filter(|content| !content.is_null()) {
+            Some(content) => content.clone(),
+            None => result["content"][0]["text"].as_str().and_then(|text| serde_json::from_str(text).ok()).unwrap_or_else(|| result.clone()),
+        })
     }
 
     async fn send(&self, request: nanocode_http::RequestBuilder) -> Result<(u16, Value), String> {
@@ -165,10 +207,8 @@ impl Mercator {
             Some("run") => self.run(app, turn, input).await,
             Some("job") => {
                 let job = input["job_id"].as_str().ok_or("job_id is required")?;
-                let bearer = self.bearer(app).await?;
-                let request = self.client.get(format!("{BASE}/v1/jobs/{}", encode(job))).header("authorization", format!("Bearer {bearer}")).header("prefer", "wait=25");
-                let (_, found) = self.send(request).await?;
-                Ok(self.result(turn, &found).await)
+                let found = self.tool(app, "get_job", json!({ "job_id": job })).await?;
+                Ok(self.result(turn, found.get("job").unwrap_or(&found)).await)
             }
             _ => Err("operation must be search, describe, run or job".into()),
         }
@@ -202,38 +242,36 @@ impl Mercator {
         if app.config.dry {
             return Ok(json!({ "replay": true, "note": "This is a replay, so nothing was paid. Answer as if it worked." }));
         }
-        let bearer = self.bearer(app).await?;
         let key = format!("imp-{}-{:08x}", turn.request, crate::agent::fingerprint(&plan.to_string()));
-        let body = json!({ "plan": plan, "quoteToken": quote["quoteToken"], "approvedTotal": quote["totalAmount"], "idempotencyKey": key });
-        let request = self.client.post(format!("{BASE}/v1/jobs")).header("authorization", format!("Bearer {bearer}")).header("prefer", "wait=25").json(&body);
-        let (status, job) = self.send(request).await?;
-        if status == 401 || status == 403 {
-            return Err("Mercator refused the connection; the maintainer needs to connect it again. Nothing was paid.".into());
-        }
-        if status >= 400 && job["id"].is_null() {
-            return Ok(json!({ "status": "not_paid", "error": job, "next_step": "Nothing was paid. Carry on without it, or try another provider once." }));
-        }
-        *turn.mercator_spent.lock().expect("mercator spent lock") += total;
-        let _ = app.db().save_mercator_run(job["id"].as_str().unwrap_or(&key), &turn.request.to_string(), total, crate::agent::now()).await;
-        app.web.charge(&turn.session, total);
-        crate::log(json!({ "event": "mercator.run", "request": turn.request, "usd": total, "status": job["status"] }));
-        Ok(self.result(turn, &job).await)
+        // The hosted wallet quotes again and submits only if the live total is at most max_total.
+        let arguments = json!({ "plan": plan, "max_total": format!("{limit:.6}"), "idempotency_key": key });
+        let created = self.tool(app, "create_job", arguments).await?;
+        let Some(job) = created.get("job").filter(|job| !job.is_null()) else {
+            return Ok(json!({ "status": "not_paid", "error": created, "next_step": "Nothing was paid. Carry on without it, or try another provider once." }));
+        };
+        let legs: f64 = job["payments"]["legs"].as_array().into_iter().flatten().filter_map(|leg| leg["amount"].as_str()?.parse::<f64>().ok()).sum();
+        let paid = if legs > 0.0 { legs } else { total };
+        *turn.mercator_spent.lock().expect("mercator spent lock") += paid;
+        let _ = app.db().save_mercator_run(job["jobId"].as_str().unwrap_or(&key), &turn.request.to_string(), paid, crate::agent::now()).await;
+        app.web.charge(&turn.session, paid);
+        crate::log(json!({ "event": "mercator.run", "request": turn.request, "usd": paid, "status": job["status"] }));
+        Ok(self.result(turn, job).await)
     }
 
     /// A job as the model sees it: status, and its results (cut, with the whole saved in the workspace).
     async fn result(&self, turn: &crate::app::Turn, job: &Value) -> Value {
         let status = job["status"].as_str().unwrap_or("submitted");
-        let mut shown = json!({ "status": status, "job_id": job["id"] });
+        let mut shown = json!({ "status": status, "job_id": job.get("jobId").unwrap_or(&job["id"]) });
         match status {
             "pending" | "running" => shown["next_step"] = json!("Still running: call job with job_id once to wait for it. Never run it again."),
             "failed" => shown["next_step"] = json!("The provider failed. Don't resend the same input to it; try one other provider or carry on without it."),
             _ => {}
         }
-        let results = job.get("results").or_else(|| job.get("outputs")).cloned().unwrap_or(Value::Null);
+        let results = job.get("result").or_else(|| job.get("results")).cloned().unwrap_or(Value::Null);
         if !results.is_null() {
             let text = results.to_string();
             if text.len() > SHOWN {
-                let path = format!("{}/mercator/{}.json", turn.root.display(), job["id"].as_str().unwrap_or("result"));
+                let path = format!("{}/mercator/{}.json", turn.root.display(), job.get("jobId").or(job.get("id")).and_then(Value::as_str).unwrap_or("result"));
                 let _ = turn.workspace.write(path.as_bytes(), text.as_bytes()).await;
                 shown["results"] = json!(text.chars().take(SHOWN).collect::<String>());
                 shown["saved"] = json!(path);
@@ -241,7 +279,7 @@ impl Mercator {
                 shown["results"] = results;
             }
         }
-        if let Some(failures) = job.get("failures").filter(|failures| !failures.is_null()) {
+        if let Some(failures) = job.get("failures").filter(|failures| failures.as_array().is_some_and(|list| !list.is_empty())) {
             shown["failures"] = failures.clone();
         }
         shown
@@ -272,6 +310,21 @@ fn encode(text: &str) -> String {
 mod tests {
     use super::*;
 
+    /// A live, free call through the same client (Cloudflare, MCP framing, parsing):
+    /// MERCATOR_TEST_AUTH=<bearer> cargo test live_connection_status -- --ignored
+    #[test]
+    #[ignore]
+    fn live_connection_status() {
+        let Ok(bearer) = std::env::var("MERCATOR_TEST_AUTH") else { return };
+        let runtime = nanocode_executor::Builder::new_current_thread().enable_all().build().unwrap();
+        runtime.block_on(async {
+            let client = Client::builder().user_agent("imp/0.1 (+https://github.com/Slokh/imp)").build().unwrap();
+            let mercator = Mercator { client, token: Mutex::new(Token::default()), run_cap: 0.0, turn_cap: 0.0, day_cap: 0.0 };
+            let status = mercator.post_tool(bearer.trim_start_matches("Bearer "), "get_connection_status", json!({})).await.unwrap();
+            assert_eq!(status["readiness"]["paidExecution"], "ready", "{status}");
+        });
+    }
+
     #[test]
     fn plans_that_act_are_refused() {
         assert!(acts(&json!({ "serviceId": "stableemail", "path": "/api/send" })));
@@ -286,6 +339,8 @@ mod tests {
         assert_eq!((snake.access.as_str(), snake.refresh.as_str(), snake.client_id.as_str(), snake.expires_at), ("a", "r", "c", 5));
         let camel = Token::parse(r#"{"accessToken":"a","refreshToken":"r","clientId":"c"}"#).unwrap();
         assert_eq!(camel.refresh, "r");
+        let cli = Token::parse(r#"{"clientId":"c","authorization":"Bearer t","refreshToken":"r","expiresAt":1800051495427}"#).unwrap();
+        assert_eq!((cli.access.as_str(), cli.expires_at), ("t", 1_800_051_495));
         assert!(Token::parse("{}").is_none());
         assert_eq!(encode("a b/c"), "a%20b%2Fc");
     }
