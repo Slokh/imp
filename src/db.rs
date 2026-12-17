@@ -670,9 +670,9 @@ impl Db {
     pub async fn replay_sample(&self, after: i64, limit: usize) -> Result<Vec<crate::replay::Sampled>> {
         const SQL: &str = "WITH replies AS (SELECT reply_to, string_agg(content, ' / ' ORDER BY created_at) AS reply FROM messages
                                            WHERE bot AND created_at > $1::bigint AND reply_to IS NOT NULL GROUP BY reply_to)
-            SELECT t.request_id, t.channel_id, t.prompt, coalesce(t.thread_id, t.request_id), m.author_name, m.content, r.reply
+            SELECT t.request_id, t.channel_id, coalesce(t.prompt, ''), coalesce(t.thread_id, t.request_id), m.author_name, m.content, r.reply
             FROM turns t JOIN messages m ON m.id = t.request_id JOIN replies r ON r.reply_to = t.request_id
-            WHERE t.created_at > $1::bigint AND t.status = 'delivered' AND t.error IS NULL AND t.request_id NOT LIKE 's%' AND t.prompt <> ''
+            WHERE t.created_at > $1::bigint AND t.status = 'delivered' AND t.error IS NULL AND t.request_id NOT LIKE 's%'
             ORDER BY random() LIMIT $2::bigint";
         let rows = self.query(SqlAccess::Read, "imp.replay_sample", SQL, &[&after.to_string(), &limit.to_string()]).await?;
         Ok(rows

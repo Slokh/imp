@@ -438,17 +438,21 @@ impl Agents {
         let thread = format!("replay{}", turn.request_id);
         let session = session_id(channel, &thread, self.app.config.model.id(), 0);
         self.app.place(&session, channel, &thread);
-        let ancestors = match self.app.db().message(&turn.request_id).await? {
-            Some(message) => match message.reply_to {
-                Some(parent) => self.app.db().ancestors(&parent).await.unwrap_or_default(),
-                None => Vec::new(),
-            },
+        // Delivered turns keep no prompt, so it's built again from the archive as a first turn
+        // would see it: the channel's recent messages and the chain above, then the message.
+        let db = self.app.db();
+        let message = db.message(&turn.request_id).await?.ok_or("the message is no longer archived")?;
+        let ancestors = match message.reply_to.as_deref() {
+            Some(parent) => db.ancestors(parent).await.unwrap_or_default(),
             None => Vec::new(),
         };
-        let mut chain: Vec<String> =
-            ancestors.iter().rev().filter(|entry| !turn.prompt.contains(&format!("message_id=\"{}\"", entry.id))).map(|entry| text::render(entry, "chat")).collect();
-        chain.push(turn.prompt.clone());
-        let replayed = PendingTurn { prompt: chain.join("\n"), ..turn.clone() };
+        let limit = self.app.config.context_messages;
+        let recent = db.recent(&turn.channel_id, None, Some(message.created_at), limit).await.unwrap_or_default();
+        let me = self.app.cache().me.map(|id| id.to_string()).unwrap_or_default();
+        let (mut lines, zone) = self.header(channel, &session, &message.author_id).await;
+        lines.extend(context(recent, &ancestors, None, &me, limit).iter().map(|entry| text::render(entry, "chat")));
+        lines.push(text::render_in(&message, "message", Some(&zone)));
+        let replayed = PendingTurn { prompt: lines.join("\n"), ..turn.clone() };
         let running = Mutex::new(Running::default());
         let mut live = None;
         let outcome = self.run(&self.runtime, &session, channel, &replayed, &mut live, &running).await;
