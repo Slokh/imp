@@ -240,7 +240,7 @@ SELECT 'next checkpoint: ' || coalesce(max(created_at), 0) FROM imp.turns WHERE 
   replay)
     # Reruns sampled real turns on an image (a commit's, from CI) with its own or a candidate
     # instructions.md, dry: nothing is posted or changed. Each turn costs about what a real one does
-    # (around \$0.20 on Opus), so keep samples small and run it only for an instructions change. It runs detached as a pod and keeps its
+    # (around $0.20 on Opus), so keep samples small and run it only for an instructions change. It runs detached as a pod and keeps its
     # verdicts in imp.events; read them with: scripts/debug.sh replay-results <label>
     #   scripts/debug.sh replay --image <commit> [--label NAME] [--sample 10] [--days 14] [--instructions FILE]
     shift
