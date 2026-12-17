@@ -232,6 +232,12 @@ impl Rest {
         }
     }
 
+    /// The direct-message channel with a user, for the maintainer's digest.
+    pub async fn dm_channel(&self, user: Id) -> Result<Id> {
+        let channel = self.call(Method::POST, "/users/@me/channels", Body::Json(&json!({ "recipient_id": user.to_string() }))).await?;
+        channel["id"].as_str().and_then(|id| id.parse().ok()).ok_or_else(|| Error("Discord returned no DM channel".to_owned()))
+    }
+
     pub async fn member(&self, guild: Id, user: Id) -> Result<Value> {
         self.get(&format!("/guilds/{guild}/members/{user}")).await
     }

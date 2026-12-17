@@ -183,6 +183,11 @@ impl Cache {
         }
     }
 
+    /// The servers imp is in.
+    pub fn guilds(&self) -> impl Iterator<Item = &Guild> {
+        self.guilds.values()
+    }
+
     pub fn guild_of(&self, channel_id: Id) -> Option<&Guild> {
         self.channel_guild.get(&channel_id).and_then(|guild| self.guilds.get(guild))
     }
@@ -520,6 +525,18 @@ impl Guild {
         self.channels.get(&id).is_some_and(|channel| {
             matches!(channel.kind, ChannelType::GuildText | ChannelType::GuildAnnouncement | ChannelType::GuildForum | ChannelType::GuildMedia)
         })
+    }
+
+    pub fn member_name(&self, id: Id) -> Option<&str> {
+        self.members.get(&id).map(|person| person.name.as_str())
+    }
+
+    pub fn members_ready(&self) -> bool {
+        self.members_ready
+    }
+
+    pub fn owner(&self) -> Id {
+        self.owner
     }
 
     pub fn channel_name(&self, id: Id) -> Option<&str> {

@@ -7,7 +7,7 @@ A Discord agent: one Rust binary on nanocode with one Postgres database, as in P
 | File | Owns |
 | --- | --- |
 | `src/main.rs` | Startup, the gateway event loop, archiving, routing addressed messages |
-| `src/agent.rs` | One nanocode session per reply chain (a top-level message starts one): prompts, steering, the turn loop, delivery, restart recovery |
+| `src/agent.rs` | One nanocode session per reply chain (a top-level message starts one): prompts, steering, the turn loop, delivery, restart recovery. A transient failure retries once; a refusal or a session that won't resume moves the chain to a fresh session (`generations`), and a refused turn reruns on `IMP_FALLBACK_MODEL`. Due schedules, post schedules and message triggers run here too |
 | `src/tools.rs` | The tools the model calls (search, read, discord_ask, react, poll, attach, server memory, schedules and watches, fetch, report_issue, imp_debug) |
 | `src/app.rs` | Shared state and the per-turn context tools read |
 | `src/workspace.rs` | Per-session virtual workspaces |
@@ -17,6 +17,8 @@ A Discord agent: one Rust binary on nanocode with one Postgres database, as in P
 | `src/image.rs` | `generate_image` on Gemini |
 | `src/render.rs` | SVG to PNG for `attach_file` (resvg, fonts in `assets/fonts/`) |
 | `src/reader.rs` | `discord_ask`: a cheap reader model answers a question over long stretches of history, in parallel chunks |
+| `src/review.rs` | The daily review: a reviewer model reads the day's turns by reply chain and files problems as feedback (author `review`); a weekly digest goes to the maintainer by DM (`IMP_MAINTAINER`, else the `maintainer` setting, else the server owner). `IMP_REVIEW=off` turns it off |
+| `src/replay.rs` | `imp replay`: reruns sampled real turns with the current or a candidate `instructions.md`, with changing tools dry, and a judge compares each reply with the one people saw (`scripts/debug.sh replay`) |
 | `src/watch.rs` | Watches: schedules that check a public URL without the model and run a turn only when the condition holds or they expire |
 | `src/fetch.rs` | `fetch_url`: public-IP-only downloads into the workspace |
 | `src/discord/` | Gateway, REST, and the guild cache with permission checks |
@@ -35,3 +37,4 @@ A Discord agent: one Rust binary on nanocode with one Postgres database, as in P
 - A reply never pings anyone but the person it answers (`allowed_mentions`).
 - Keep server names, member names and server content out of tracked files.
 - Run `cargo clippy --all-targets` and `cargo test` before a commit. `tests/smoke/run.sh` runs real turns end to end.
+- Before shipping an `instructions.md` change, replay it (`scripts/debug.sh replay --image <tag> --instructions <file>`) and ship only what doesn't lose to the replies people saw.

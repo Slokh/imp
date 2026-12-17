@@ -9,14 +9,14 @@ const CONNECTIONS: usize = 4;
 const SESSIONS: &str = "nanocode";
 const WORKSPACES: &str = "workspaces";
 
-pub async fn sessions(url: &str) -> Result<SessionStore, String> {
-    let mut store = SqlStore::new(sql(url, SESSIONS).await?.0);
+pub async fn sessions(url: &str, suffix: &str) -> Result<SessionStore, String> {
+    let mut store = SqlStore::new(sql(url, &format!("{SESSIONS}{suffix}")).await?.0);
     store.migrate().await.map_err(|error| error.to_string())?;
     nanocode::session_store(store).map_err(|error| error.to_string())
 }
 
-pub async fn workspaces(url: &str) -> Result<Arc<dyn Store>, String> {
-    let host: Arc<dyn Sql> = Arc::new(sql(url, WORKSPACES).await?.0);
+pub async fn workspaces(url: &str, suffix: &str) -> Result<Arc<dyn Store>, String> {
+    let host: Arc<dyn Sql> = Arc::new(sql(url, &format!("{WORKSPACES}{suffix}")).await?.0);
     let migrated = nanocode_workspace_fs::SqlStore::migrate(host.as_ref()).await.map_err(|error| format!("{error:?}"))?;
     Ok(Arc::new(nanocode_workspace_fs::SqlStore::open(host, &migrated)))
 }

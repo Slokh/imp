@@ -17,6 +17,7 @@ const LIMITS: Limits = Limits {
     file: 32 << 20,
     operations: u64::MAX,
     depth: nanocode_shell::DEFAULT_DEPTH,
+    memory: 256 << 20,
 };
 const DIRECTORY: u32 = 0o755;
 const PATH: &str = "/usr/local/bin:/usr/bin:/bin";

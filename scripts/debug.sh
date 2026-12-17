@@ -237,6 +237,57 @@ LEFT JOIN replies r ON r.reply_to = t.request_id LEFT JOIN imp.channels c ON c.i
 ORDER BY min(t.created_at) OVER (PARTITION BY coalesce(t.thread_id, t.request_id)), t.created_at;
 SELECT 'next checkpoint: ' || coalesce(max(created_at), 0) FROM imp.turns WHERE created_at > $cut;" | run
     ;;
+  replay)
+    # Reruns sampled real turns on an image (a commit's, from CI) with its own or a candidate
+    # instructions.md, dry: nothing is posted or changed. It runs detached as a pod and keeps its
+    # verdicts in imp.events; read them with: scripts/debug.sh replay-results <label>
+    #   scripts/debug.sh replay --image <commit> [--label NAME] [--sample 20] [--days 14] [--instructions FILE]
+    shift
+    image="" sample=20 days=14 candidate="" label="r$(date +%s)"
+    while [ $# -gt 0 ]; do
+      case "$1" in
+        --image) image=$2; shift 2 ;;
+        --label) label=$2; shift 2 ;;
+        --sample) sample=$2; shift 2 ;;
+        --days) days=$2; shift 2 ;;
+        --instructions) candidate=$2; shift 2 ;;
+        *) echo "unknown replay argument $1" >&2; exit 64 ;;
+      esac
+    done
+    [ -n "$image" ] || { echo "usage: debug.sh replay --image <commit> [--label NAME] [--sample N] [--days N] [--instructions FILE]" >&2; exit 64; }
+    registry=224638724342.dkr.ecr.us-east-1.amazonaws.com
+    target="$registry/mindcool:imp-$image"
+    # The cluster pulls from ECR: copy the commit's image there from GHCR first.
+    gh auth token | docker login ghcr.io -u "$(gh api user -q .login)" --password-stdin >/dev/null
+    aws ecr get-login-password --region us-east-1 | docker login "$registry" -u AWS --password-stdin >/dev/null
+    docker buildx imagetools create --tag "$target" "ghcr.io/slokh/imp:$image" >/dev/null 2>&1
+    instructions=""
+    [ -n "$candidate" ] && instructions=$(cat "$candidate")
+    run <<EOF
+name=imp-replay-\$(date +%s)
+cat > /tmp/\$name.md <<'CANDIDATE'
+$instructions
+CANDIDATE
+args='["imp","replay","--label","$label","--sample","$sample","--days","$days"]'
+[ -n "\$(tr -d '[:space:]' < /tmp/\$name.md)" ] && args='["imp","replay","--label","$label","--sample","$sample","--days","$days","--instructions","/candidate/instructions.md"]'
+env=\$(k get deploy imp -o json | jq -c '.spec.template.spec.containers[0].env')
+k create configmap \$name --from-file=instructions.md=/tmp/\$name.md >/dev/null
+overrides=\$(jq -n --arg name "\$name" --arg image "$target" --argjson args "\$args" --argjson env "\$env" '{spec: {restartPolicy: "Never", imagePullSecrets: [{name: "discord-ai-agent-ecr"}],
+  volumes: [{name: "candidate", configMap: {name: \$name}}],
+  containers: [{name: \$name, image: \$image, args: \$args, env: \$env, envFrom: [{secretRef: {name: "imp-env"}}],
+    volumeMounts: [{name: "candidate", mountPath: "/candidate"}], resources: {limits: {memory: "512Mi"}}}]}}')
+k run \$name --image="$target" --restart=Never --overrides="\$overrides" >/dev/null
+# The pod and its config map clean themselves up once it finishes.
+nohup sh -c "kubectl --kubeconfig \$KUBECONFIG -n mindcool wait --for=jsonpath='{.status.phase}'=Succeeded pod/\$name --timeout=3600s; kubectl --kubeconfig \$KUBECONFIG -n mindcool delete pod/\$name configmap/\$name --wait=false" >/dev/null 2>&1 &
+rm -f /tmp/\$name.md
+echo "started \$name as run $label"
+EOF
+    ;;
+  replay-results)
+    label=${2:?usage: debug.sh replay-results <label>}
+    sql "\\pset format unaligned
+SELECT line FROM imp.events WHERE event IN ('replay.start', 'replay.turn', 'replay.summary', 'replay.failed') AND line::jsonb ->> 'run' = '$label' ORDER BY at;" | run
+    ;;
   sql)
     sql "${2:?usage: debug.sh sql '<query>'}" | run
     ;;

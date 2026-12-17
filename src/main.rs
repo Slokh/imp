@@ -8,6 +8,8 @@ mod fetch;
 mod image;
 mod postgres;
 mod reader;
+mod replay;
+mod review;
 mod render;
 mod sql_guard;
 mod text;
@@ -58,9 +60,20 @@ async fn keep_events(app: Arc<App>, mut kept: mpsc::Receiver<(i64, String, Strin
 }
 
 fn main() -> std::process::ExitCode {
-    let backfill = std::env::args().any(|arg| arg == "--backfill");
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let backfill = args.iter().any(|arg| arg == "--backfill");
+    let replay = match args.first().map(String::as_str) {
+        Some("replay") => match replay::Options::parse(&args[1..]) {
+            Ok(options) => Some(options),
+            Err(error) => {
+                log(json!({ "event": "fatal", "error": error }));
+                return std::process::ExitCode::FAILURE;
+            }
+        },
+        _ => None,
+    };
     let runtime = nanocode_executor::Builder::new_multi_thread().worker_threads(2).enable_all().build();
-    let outcome = runtime.map_err(|error| error.to_string()).and_then(|runtime| runtime.block_on(run(backfill)));
+    let outcome = runtime.map_err(|error| error.to_string()).and_then(|runtime| runtime.block_on(run(backfill, replay)));
     match outcome {
         Ok(()) => std::process::ExitCode::SUCCESS,
         Err(error) => {
@@ -88,15 +101,23 @@ async fn save_channels(app: &App, event: &DispatchEvent, created: Option<discord
     }
 }
 
-async fn run(backfill: bool) -> Result<(), String> {
-    let config = Config::load(|name| std::env::var(name).ok())?;
+async fn run(backfill: bool, mut replay: Option<replay::Options>) -> Result<(), String> {
+    if let Some(text) = replay.as_mut().and_then(|options| options.instructions.take()) {
+        agent::use_instructions(text);
+    }
+    // A replay reads like production but changes nothing: no schedules, triggers, catch-up or answers.
+    let quiet = backfill || replay.is_some();
+    let mut config = Config::load(|name| std::env::var(name).ok())?;
+    config.dry = replay.is_some();
     let (sql, options) = postgres::app(&config.database_url).await?;
     let db = Db::open(sql, options).await?;
     let images = match config.images() {
         Some((backend, key, model)) => Some(image::Images::new(backend, key, model)?),
         None => None,
     };
-    let store = postgres::workspaces(&config.database_url).await?;
+    // A replay keeps its sessions and workspaces apart, so it never touches production's.
+    let suffix = if replay.is_some() { "_replay" } else { "" };
+    let store = postgres::workspaces(&config.database_url, suffix).await?;
     let web = web::Web::new(&config)?;
     let rest = Rest::new(&config.discord_token, &config.discord_api).map_err(|error| error.to_string())?;
     let token = config.discord_token.clone();
@@ -107,9 +128,14 @@ async fn run(backfill: bool) -> Result<(), String> {
     if EVENTS.set(keep).is_ok() {
         nanocode_executor::spawn(keep_events(Arc::clone(&app), kept));
     }
-    let agents = agent::Agents::new(Arc::clone(&app), agent::runtime(&app).await?);
-    if !backfill {
+    app.load_generations(app.db().generations().await?);
+    app.load_maintainer(app.db().setting("maintainer").await?);
+    let (runtime, sessions) = agent::runtime(&app, suffix).await?;
+    let fallback = agent::fallback(&app, &sessions).await?;
+    let agents = agent::Agents::new(Arc::clone(&app), (runtime, sessions), fallback);
+    if !quiet {
         agents.run_schedules();
+        review::run(Arc::clone(&app));
     }
 
     let (events, mut inbox) = unbounded::channel();
@@ -130,7 +156,8 @@ async fn run(backfill: bool) -> Result<(), String> {
                 caught_up.clear();
                 log(json!({ "event": "ready", "user": ready.user.name, "guilds": ready.guilds.len() }));
                 // A fresh session starts with Discord's default presence: set the saved one again.
-                if let Ok(Some(presence)) = app.db().setting("presence").await
+                if replay.is_none()
+                    && let Ok(Some(presence)) = app.db().setting("presence").await
                     && let Ok(presence) = serde_json::from_str::<Value>(&presence)
                 {
                     let _ = app.gateway.send(json!({ "op": 3, "d": presence }));
@@ -150,8 +177,12 @@ async fn run(backfill: bool) -> Result<(), String> {
                     (cache.convert(message), cache.addresses_me(message))
                 };
                 let _ = app.db().save_message(&stored).await;
-                if addressed && !backfill {
+                if addressed && !quiet {
                     agents.enqueue(message.0.clone());
+                }
+                if !quiet {
+                    let triggers = Arc::clone(&agents);
+                    nanocode_executor::spawn(async move { triggers.on_message(&stored).await });
                 }
             }
             DispatchEvent::MessageUpdate(message) if message.guild_id.is_some() => {
@@ -171,6 +202,20 @@ async fn run(backfill: bool) -> Result<(), String> {
 
         let Some(guild) = created else { continue };
         if !caught_up.insert(guild) {
+            continue;
+        }
+        if let Some(options) = replay.take() {
+            let (replay_app, replaying) = (Arc::clone(&app), Arc::clone(&agents));
+            nanocode_executor::spawn(async move {
+                let outcome = replay::run(replay_app, replaying, options).await;
+                if let Err(error) = &outcome {
+                    log(json!({ "event": "replay.failed", "error": error }));
+                }
+                std::process::exit(i32::from(outcome.is_err()));
+            });
+            continue;
+        }
+        if quiet && !backfill {
             continue;
         }
         if backfill {

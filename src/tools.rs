@@ -389,7 +389,20 @@ fn definitions() -> Vec<(&'static str, &'static str, Value)> {
                         },
                         "required": ["url", "op"],
                     },
-                    "expires_in_days": { "type": "integer", "minimum": 1, "maximum": crate::watch::MAX_DAYS, "description": "For a watch: give up after this many days (7 when left out); you get a turn when it does." },
+                    "expires_in_days": { "type": "integer", "minimum": 1, "maximum": crate::watch::MAX_DAYS, "description": "For a watch or on_message: give up after this many days (7 when left out). A watch gives you a turn when it does; on_message ends quietly." },
+                    "post": { "type": "boolean", "description": "For create: post the prompt exactly as written when it's due, with no turn of yours. Best for plain reminders (\"game night starts in 30 minutes\"); write any pings as <@user_id>." },
+                    "on_message": {
+                        "type": "object",
+                        "description": "For create: fire on a matching message instead of at a time, such as \"when Sam posts in #general\" or \"whenever someone mentions the trip\". It fires at most once per every_minutes (60 when left out) until it expires; your turn sees the message.",
+                        "properties": {
+                            "channel": { "type": "string", "description": "The channel to watch (name, #mention or id); this one when left out." },
+                            "from": { "type": "string", "description": "Only messages from this person (name, @mention or user id)." },
+                            "contains": { "type": "string", "description": "Only messages containing this text (case-insensitive)." },
+                        },
+                    },
+                    "before_poll_ends": { "type": "string", "description": "For create, instead of at: a poll's message id or link; runs when it closes, or before_minutes before." },
+                    "before_event": { "type": "string", "description": "For create, instead of at: a server event's id or link; runs when it starts, or before_minutes before." },
+                    "before_minutes": { "type": "integer", "minimum": 0, "maximum": 10080, "description": "With before_poll_ends or before_event: how long before." },
                     "prompt": { "type": "string", "maxLength": 1000, "description": "What to do when it runs, written to yourself: who asked, what to post, and whom to ping." },
                     "id": { "type": "string", "description": "The schedule's id, for cancel." },
                 },
@@ -425,9 +438,26 @@ fn definitions() -> Vec<(&'static str, &'static str, Value)> {
             }),
         ),
         (
+            "crop_image",
+            "Crop part of a workspace image and enlarge it, then Read the result to look closely: a small detail, text in a screenshot, or finding something in a busy picture. \
+             Give the part as fractions of the image: left and top are where it starts (0 to 1), width and height how much it covers. Crop quarters, then narrow in.",
+            json!({
+                "type": "object",
+                "properties": {
+                    "path": { "type": "string", "description": "The image, absolute or relative to the workspace." },
+                    "left": { "type": "number", "minimum": 0, "maximum": 1 },
+                    "top": { "type": "number", "minimum": 0, "maximum": 1 },
+                    "width": { "type": "number", "minimum": 0, "maximum": 1, "description": "0.5 when left out." },
+                    "height": { "type": "number", "minimum": 0, "maximum": 1, "description": "0.5 when left out." },
+                },
+                "required": ["path"],
+            }),
+        ),
+        (
             "attach_file",
             "Attach a workspace file (an image, chart, CSV or document you made) to your reply. Images from generate_image are attached already. \
-             An .svg file is drawn and attached as a PNG, so write charts, stat cards and recaps as SVG; it may link workspace images by path.",
+             An .svg file is drawn and attached as a PNG, so write charts, stat cards and recaps as SVG; it may link workspace images by path. \
+             An image too big for Discord is sent as a smaller JPEG.",
             json!({
                 "type": "object",
                 "properties": {
@@ -477,6 +507,9 @@ impl Tool for HostTool {
 }
 
 pub async fn call(app: &App, turn: &Turn, name: &str, input: &Value) -> Result<Value, String> {
+    if app.config.dry && crate::replay::changes(name, input) {
+        return Ok(json!({ "replay": true, "note": "This is a replay, so the action wasn't taken. Answer as if it worked." }));
+    }
     match name {
         "discord_search" => search(app, turn, input).await,
         "discord_read" => read(app, turn, input).await,
@@ -498,6 +531,7 @@ pub async fn call(app: &App, turn: &Turn, name: &str, input: &Value) -> Result<V
         "report_issue" => report_issue(app, turn, input).await,
         "imp_debug" => debug(app, turn, input).await,
         "attach_file" => attach(turn, input).await,
+        "crop_image" => crop_image(turn, input).await,
         _ => Err(format!("unknown tool {name}")),
     }
 }
@@ -1024,6 +1058,59 @@ async fn image_uri(turn: &Turn, path: &str, side: u32) -> Result<String, String>
     Ok(format!("data:{mime};base64,{}", text::base64(&bytes)))
 }
 
+/// The largest upload Discord takes from a bot in a server without boosts, less some room.
+const UPLOAD_BYTES: usize = 9 << 20;
+
+/// An image re-encoded as JPEG, shrinking its longer side until it fits in limit bytes.
+fn fit_jpeg(bytes: &[u8], limit: usize) -> Result<Vec<u8>, String> {
+    let decoded = image::load_from_memory(bytes).map_err(|error| format!("The image could not be read: {error}"))?;
+    let mut side = decoded.width().max(decoded.height());
+    loop {
+        let sized = if side < decoded.width().max(decoded.height()) { decoded.resize(side, side, image::imageops::FilterType::Lanczos3) } else { decoded.clone() };
+        let mut out = std::io::Cursor::new(Vec::new());
+        image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, 85).encode_image(&sized.to_rgb8()).map_err(|error| error.to_string())?;
+        let out = out.into_inner();
+        if out.len() <= limit || side <= 256 {
+            return Ok(out);
+        }
+        side = side * 3 / 4;
+    }
+}
+
+/// Crops part of a workspace image (as fractions of its width and height) and enlarges it,
+/// so a small detail can be looked at with Read.
+async fn crop_image(turn: &Turn, input: &Value) -> Result<Value, String> {
+    let path = string(input, "path").ok_or("path is required")?;
+    let bytes = workspace_file(turn, path).await?;
+    let part = |key: &str, default: f64| input[key].as_f64().unwrap_or(default).clamp(0.0, 1.0);
+    let (left, top, width, height) = (part("left", 0.0), part("top", 0.0), part("width", 0.5), part("height", 0.5));
+    let cropped = nanocode_executor::spawn_blocking(move || -> Result<Vec<u8>, String> {
+        let decoded = image::load_from_memory(&bytes).map_err(|error| format!("The image could not be read: {error}"))?;
+        let (full_width, full_height) = (f64::from(decoded.width()), f64::from(decoded.height()));
+        let x = ((left * full_width) as u32).min(decoded.width().saturating_sub(1));
+        let y = ((top * full_height) as u32).min(decoded.height().saturating_sub(1));
+        let w = ((width * full_width) as u32).clamp(1, decoded.width() - x);
+        let h = ((height * full_height) as u32).clamp(1, decoded.height() - y);
+        let mut part = decoded.crop_imm(x, y, w, h);
+        if part.width().max(part.height()) < CROP_SIDE {
+            part = part.resize(CROP_SIDE, CROP_SIDE, image::imageops::FilterType::Lanczos3);
+        }
+        let mut out = std::io::Cursor::new(Vec::new());
+        part.write_to(&mut out, image::ImageFormat::Png).map_err(|error| error.to_string())?;
+        Ok(out.into_inner())
+    })
+    .await
+    .map_err(|error| error.to_string())??;
+    let file = path.rsplit('/').next().unwrap_or("image");
+    let stem = file.rsplit_once('.').map_or(file, |(stem, _)| stem);
+    let out = format!("{}/crops/{stem}-{}-{}-{}-{}.png", turn.root.display(), (left * 100.0) as u32, (top * 100.0) as u32, (width * 100.0) as u32, (height * 100.0) as u32);
+    turn.workspace.write(out.as_bytes(), &cropped).await?;
+    Ok(json!({ "path": out, "bytes": cropped.len() }))
+}
+
+/// How large a crop is drawn, so a small detail becomes readable.
+const CROP_SIDE: u32 = 1024;
+
 fn shrink(bytes: &[u8], side: u32) -> Result<Vec<u8>, String> {
     let mut decoded = image::load_from_memory(bytes).map_err(|error| format!("The image could not be read: {error}"))?;
     if decoded.width() > side || decoded.height() > side {
@@ -1131,7 +1218,8 @@ async fn own_message(app: &App, turn: &Turn, input: &Value) -> Result<Value, Str
         Some("delete") => app.rest.delete(channel, message).await.map_err(|error| error.to_string())?,
         Some("edit") => {
             let content = string(input, "text").ok_or("text is required to edit")?;
-            app.rest.edit(channel, message, content).await.map_err(|error| error.to_string())?;
+            let content = crate::agent::fix_links(app, content).await;
+            app.rest.edit(channel, message, &content).await.map_err(|error| error.to_string())?;
         }
         _ => return Err("action must be edit or delete".into()),
     }
@@ -1284,6 +1372,54 @@ async fn fetch_url(turn: &Turn, input: &Value) -> Result<Value, String> {
 }
 
 const MIN_EVERY_MINUTES: i64 = 60;
+/// The shortest cooldown a message trigger may have.
+const TRIGGER_MIN_MINUTES: i64 = 10;
+
+/// A message trigger from the tool's on_message: the channel must be one everyone here can read,
+/// so what it passes on is safe to post here.
+fn message_trigger(app: &App, turn: &Turn, on: &Value) -> Result<crate::db::OnMessage, String> {
+    let readable = turn.searchable(app);
+    let channel_id = match on["channel"].as_str() {
+        Some(reference) => channel(app, turn, &readable, reference)?.to_string(),
+        None => turn.channel.to_string(),
+    };
+    let from = match on["from"].as_str() {
+        Some(reference) => {
+            let found = app.cache().guild_of(turn.channel).map(|guild| guild.find_members(reference)).unwrap_or_default();
+            match found.as_slice() {
+                [one] => Some(one.clone()),
+                [] => return Err(format!("No member matches {reference}")),
+                _ => return Err(format!("More than one member matches {reference}; give their user_id")),
+            }
+        }
+        None => None,
+    };
+    let contains = on["contains"].as_str().map(str::trim).filter(|text| !text.is_empty()).map(|text| text.chars().take(100).collect());
+    if from.is_none() && contains.is_none() {
+        return Err("on_message needs from or contains, or it would fire on every message".into());
+    }
+    Ok(crate::db::OnMessage { channel_id, from, contains })
+}
+
+/// The time a schedule anchored to a poll's end or an event's start runs, less before_minutes.
+async fn anchor(app: &App, turn: &Turn, input: &Value) -> Result<Option<i64>, String> {
+    let before = input["before_minutes"].as_i64().unwrap_or(0) * 60_000;
+    if let Some(poll) = string(input, "before_poll_ends") {
+        let (channel, message) = locate(app, turn, poll).await?;
+        let fresh = app.rest.message_json(channel, message).await.map_err(|error| error.to_string())?;
+        let ends = fresh["poll"]["expiry"].as_str().and_then(text::parse_time).ok_or("That message has no open poll")?;
+        return Ok(Some(ends - before));
+    }
+    if let Some(event) = string(input, "before_event") {
+        let id = event.trim().trim_end_matches('/').rsplit('/').next().unwrap_or_default();
+        let id: Id = id.parse().map_err(|_| format!("Not an event id or link: {event}"))?;
+        let guild = app.cache().guild_of(turn.channel).map(|guild| guild.id).ok_or("This channel is in no server")?;
+        let found = app.rest.event(guild, id).await.map_err(|error| error.to_string())?;
+        let starts = found["scheduled_start_time"].as_str().and_then(text::parse_time).ok_or("That event has no start time")?;
+        return Ok(Some(starts - before));
+    }
+    Ok(None)
+}
 const YEAR_MS: i64 = 366 * 24 * 3_600_000;
 
 async fn schedule(app: &App, turn: &Turn, input: &Value) -> Result<Value, String> {
@@ -1302,8 +1438,8 @@ async fn schedule(app: &App, turn: &Turn, input: &Value) -> Result<Value, String
                 if parent.follow_up {
                     return Err("A follow-up can't set another schedule".into());
                 }
-                if input.get("watch").is_some_and(|watch| !watch.is_null()) || input["every_minutes"].is_i64() {
-                    return Err("A scheduled turn can only set a one-off follow-up, without every_minutes or watch".into());
+                if input.get("watch").is_some_and(|watch| !watch.is_null()) || input["every_minutes"].is_i64() || input.get("on_message").is_some_and(|on| !on.is_null()) {
+                    return Err("A scheduled turn can only set a one-off follow-up, without every_minutes, watch or on_message".into());
                 }
             }
             let (author_id, author_name) = match (asker, &parent) {
@@ -1319,15 +1455,28 @@ async fn schedule(app: &App, turn: &Turn, input: &Value) -> Result<Value, String
             if let Some(watch) = &watch {
                 watch.validate()?;
             }
-            let due = match (time(input, "at")?, &watch) {
-                (Some(due), _) => due,
-                (None, Some(_)) => now,
-                (None, None) => return Err("at is required to create".into()),
+            let on_message = match input.get("on_message").filter(|on| !on.is_null()) {
+                Some(on) => Some(message_trigger(app, turn, on)?),
+                None => None,
+            };
+            if on_message.is_some() && watch.is_some() {
+                return Err("Use watch or on_message, not both".into());
+            }
+            let anchored = anchor(app, turn, input).await?;
+            let due = match (anchored.or(time(input, "at")?), &watch, &on_message) {
+                (_, _, Some(_)) => now,
+                (Some(due), _, None) => due,
+                (None, Some(_), None) => now,
+                (None, None, None) => return Err("at (or before_poll_ends or before_event) is required to create".into()),
             };
             if due < now - 60_000 || due > now + YEAR_MS {
                 return Err(format!("at must be between now ({}) and a year from now", text::timestamp(now)));
             }
-            let least = if watch.is_some() { crate::watch::MIN_EVERY_MINUTES } else { MIN_EVERY_MINUTES };
+            let least = match (&watch, &on_message) {
+                (Some(_), _) => crate::watch::MIN_EVERY_MINUTES,
+                (None, Some(_)) => TRIGGER_MIN_MINUTES,
+                (None, None) => MIN_EVERY_MINUTES,
+            };
             let every = match input["every_minutes"].as_i64() {
                 Some(minutes) if minutes < least => return Err(format!("every_minutes must be at least {least}")),
                 Some(minutes) => Some(minutes * 60_000),
@@ -1335,7 +1484,7 @@ async fn schedule(app: &App, turn: &Turn, input: &Value) -> Result<Value, String
                 None => None,
             };
             let days = input["expires_in_days"].as_i64().unwrap_or(crate::watch::DEFAULT_DAYS).clamp(1, crate::watch::MAX_DAYS);
-            let expires = watch.as_ref().map(|_| due.max(now) + days * 24 * 3_600_000);
+            let expires = (watch.is_some() || on_message.is_some()).then(|| due.max(now) + days * 24 * 3_600_000);
             let prompt = string(input, "prompt").ok_or("prompt is required to create")?;
             let target = target(app, turn, input).await?;
             let people = pings(app, turn, input)?;
@@ -1352,20 +1501,23 @@ async fn schedule(app: &App, turn: &Turn, input: &Value) -> Result<Value, String
                 channel: &channel,
                 author_id: &author_id,
                 author_name: &author_name,
-                due_at: due.max(now),
+                // A message trigger is due when it expires, so the tick can end it.
+                due_at: if on_message.is_some() { expires.unwrap_or(now) } else { due.max(now) },
                 every_ms: every,
                 prompt: &prompt.chars().take(1000).collect::<String>(),
                 watch: watch.as_ref(),
                 expires_at: expires,
                 pings: &joined,
                 follow_up: parent.is_some(),
+                post: input["post"].as_bool().unwrap_or(false),
+                on_message: on_message.as_ref(),
             };
             let id = app
                 .db()
                 .add_schedule(&new, now)
                 .await?
                 .ok_or(format!("This server already has {} schedules; cancel some first", crate::db::SCHEDULES))?;
-            crate::log(json!({ "event": "schedule.created", "schedule": id, "every_ms": every, "watch": watch.is_some(), "request": turn.request }));
+            crate::log(json!({ "event": "schedule.created", "schedule": id, "every_ms": every, "watch": watch.is_some(), "on_message": on_message.is_some(), "post": new.post, "request": turn.request }));
             let name = app.cache().guild_of(target).and_then(|guild| guild.channel_name(target).map(str::to_owned));
             Ok(json!({ "id": id, "due": text::timestamp(new.due_at), "expires": expires.map(text::timestamp), "channel": name, "ping": people }))
         }
@@ -1382,6 +1534,8 @@ async fn schedule(app: &App, turn: &Turn, input: &Value) -> Result<Value, String
                         "by": schedule.author_name,
                         "due": text::timestamp(schedule.due_at),
                         "every_minutes": schedule.every_ms.map(|every| every / 60_000),
+                        "post": schedule.post,
+                        "on_message": schedule.on_message,
                         "prompt": schedule.prompt,
                         "watch": schedule.watch,
                         "last_seen": schedule.watch.as_ref().filter(|watch| watch.path.is_some() || watch.op != crate::watch::Op::Changes).and(schedule.last_value.as_deref()),
@@ -1427,6 +1581,13 @@ async fn attach(turn: &Turn, input: &Value) -> Result<Value, String> {
     if path.to_ascii_lowercase().ends_with(".svg") {
         bytes = svg_png(turn, &full, bytes).await?;
         name = format!("{}.png", name.strip_suffix(".svg").or_else(|| name.strip_suffix(".SVG")).unwrap_or(&name));
+    }
+    // Discord refuses bot uploads over 10 MB: an image that big goes out as a smaller JPEG.
+    if bytes.len() > UPLOAD_BYTES && image_type(&bytes).is_some_and(|kind| kind != "image/gif") {
+        let original = bytes.len();
+        bytes = nanocode_executor::spawn_blocking(move || fit_jpeg(&bytes, UPLOAD_BYTES)).await.map_err(|error| error.to_string())??;
+        name = format!("{}.jpg", name.rsplit_once('.').map_or(name.as_str(), |(stem, _)| stem));
+        crate::log(json!({ "event": "attach.shrunk", "from": original, "to": bytes.len() }));
     }
     let size = bytes.len();
     let mut files = turn.files.lock().expect("files lock");
@@ -1509,6 +1670,22 @@ async fn point(db: &crate::db::Db, input: &Value, key: &str) -> Result<Option<i6
 
 fn limit(input: &Value, default: usize) -> usize {
     input["limit"].as_u64().map_or(default, |limit| limit.clamp(1, RESULT_LIMIT) as usize)
+}
+
+#[cfg(test)]
+mod image_tests {
+    #[test]
+    fn big_images_fit_discords_limit() {
+        let mut pixels = image::RgbImage::new(1200, 900);
+        for (x, y, pixel) in pixels.enumerate_pixels_mut() {
+            *pixel = image::Rgb([(x * 7 % 256) as u8, (y * 13 % 256) as u8, ((x ^ y) % 256) as u8]);
+        }
+        let mut png = std::io::Cursor::new(Vec::new());
+        image::DynamicImage::ImageRgb8(pixels).write_to(&mut png, image::ImageFormat::Png).unwrap();
+        let fitted = super::fit_jpeg(&png.into_inner(), 200_000).unwrap();
+        assert!(fitted.len() <= 200_000);
+        assert_eq!(super::image_type(&fitted), Some("image/jpeg"));
+    }
 }
 
 #[cfg(test)]

@@ -44,7 +44,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: docker/setup-buildx-action@v3
-      - if: github.event_name == 'push'
+      # Pull requests from this repository publish their image too (by commit only), so a change can be replayed before it merges.
+      - if: github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository
         uses: docker/login-action@v3
         with:
           registry: ghcr.io
@@ -53,10 +54,10 @@ jobs:
       - uses: docker/build-push-action@v6
         with:
           context: .
-          push: ${{ github.event_name == 'push' }}
+          push: ${{ github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository }}
           tags: |
-            ghcr.io/slokh/imp:latest
-            ghcr.io/slokh/imp:${{ github.sha }}
+            ${{ github.event_name == 'push' && 'ghcr.io/slokh/imp:latest' || '' }}
+            ghcr.io/slokh/imp:${{ github.event.pull_request.head.sha || github.sha }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
 

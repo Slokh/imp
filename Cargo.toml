@@ -8,16 +8,16 @@ description = "A small, cheap Discord agent on nanocode"
 publish = false
 
 [dependencies]
-nanocode = { git = "https://github.com/nanocodexyz/nanocode.git", rev = "2af2d26205e4596cfdc0fad2fb452957440a5a7e", default-features = false, features = ["code-mode", "local-cells"] }
-nanocode-executor = { git = "https://github.com/nanocodexyz/nanocode.git", rev = "2af2d26205e4596cfdc0fad2fb452957440a5a7e" }
-nanocode-http = { git = "https://github.com/nanocodexyz/nanocode.git", rev = "2af2d26205e4596cfdc0fad2fb452957440a5a7e" }
-nanocode-shell = { git = "https://github.com/nanocodexyz/nanocode.git", rev = "2af2d26205e4596cfdc0fad2fb452957440a5a7e" }
-nanocode-store-sql = { git = "https://github.com/nanocodexyz/nanocode.git", rev = "2af2d26205e4596cfdc0fad2fb452957440a5a7e" }
-nanocode-tls = { git = "https://github.com/nanocodexyz/nanocode.git", rev = "2af2d26205e4596cfdc0fad2fb452957440a5a7e" }
-nanocode-sync = { git = "https://github.com/nanocodexyz/nanocode.git", rev = "2af2d26205e4596cfdc0fad2fb452957440a5a7e" }
-nanocode-websocket = { git = "https://github.com/nanocodexyz/nanocode.git", rev = "2af2d26205e4596cfdc0fad2fb452957440a5a7e" }
-nanocode-workspace = { git = "https://github.com/nanocodexyz/nanocode.git", rev = "2af2d26205e4596cfdc0fad2fb452957440a5a7e" }
-nanocode-workspace-fs = { git = "https://github.com/nanocodexyz/nanocode.git", rev = "2af2d26205e4596cfdc0fad2fb452957440a5a7e" }
+nanocode = { git = "https://github.com/nanocodexyz/nanocode.git", rev = "19a57d3677e08781b19e47856f7f81ccc392cd3d", default-features = false, features = ["code-mode", "local-cells", "codex"] }
+nanocode-executor = { git = "https://github.com/nanocodexyz/nanocode.git", rev = "19a57d3677e08781b19e47856f7f81ccc392cd3d" }
+nanocode-http = { git = "https://github.com/nanocodexyz/nanocode.git", rev = "19a57d3677e08781b19e47856f7f81ccc392cd3d" }
+nanocode-shell = { git = "https://github.com/nanocodexyz/nanocode.git", rev = "19a57d3677e08781b19e47856f7f81ccc392cd3d" }
+nanocode-store-sql = { git = "https://github.com/nanocodexyz/nanocode.git", rev = "19a57d3677e08781b19e47856f7f81ccc392cd3d" }
+nanocode-tls = { git = "https://github.com/nanocodexyz/nanocode.git", rev = "19a57d3677e08781b19e47856f7f81ccc392cd3d" }
+nanocode-sync = { git = "https://github.com/nanocodexyz/nanocode.git", rev = "19a57d3677e08781b19e47856f7f81ccc392cd3d" }
+nanocode-websocket = { git = "https://github.com/nanocodexyz/nanocode.git", rev = "19a57d3677e08781b19e47856f7f81ccc392cd3d" }
+nanocode-workspace = { git = "https://github.com/nanocodexyz/nanocode.git", rev = "19a57d3677e08781b19e47856f7f81ccc392cd3d" }
+nanocode-workspace-fs = { git = "https://github.com/nanocodexyz/nanocode.git", rev = "19a57d3677e08781b19e47856f7f81ccc392cd3d" }
 image = { version = "0.25", default-features = false, features = ["gif", "jpeg", "png", "webp"] }
 resvg = { version = "0.45", default-features = false, features = ["text", "raster-images"] }
 serde = { version = "1", features = ["derive"] }
@@ -29,18 +29,18 @@ twilight-util = { version = "0.16", default-features = false, features = ["permi
 
 # nanocode builds its own forks of these crates; imp must build the same ones.
 [patch.crates-io]
-serde_derive = { git = "https://github.com/nanocodexyz/nanocode.git", rev = "2af2d26205e4596cfdc0fad2fb452957440a5a7e" }
-serde = { git = "https://github.com/nanocodexyz/nanocode.git", rev = "2af2d26205e4596cfdc0fad2fb452957440a5a7e" }
-serde_core = { git = "https://github.com/nanocodexyz/nanocode.git", rev = "2af2d26205e4596cfdc0fad2fb452957440a5a7e" }
-serde_json = { git = "https://github.com/nanocodexyz/nanocode.git", rev = "2af2d26205e4596cfdc0fad2fb452957440a5a7e" }
-rustls-platform-verifier = { git = "https://github.com/nanocodexyz/nanocode.git", rev = "2af2d26205e4596cfdc0fad2fb452957440a5a7e" }
-graviola = { git = "https://github.com/nanocodexyz/nanocode.git", rev = "2af2d26205e4596cfdc0fad2fb452957440a5a7e" }
-rustls = { git = "https://github.com/nanocodexyz/nanocode.git", rev = "2af2d26205e4596cfdc0fad2fb452957440a5a7e" }
-rustls-pki-types = { git = "https://github.com/nanocodexyz/nanocode.git", rev = "2af2d26205e4596cfdc0fad2fb452957440a5a7e" }
-rustls-webpki = { git = "https://github.com/nanocodexyz/nanocode.git", rev = "2af2d26205e4596cfdc0fad2fb452957440a5a7e" }
-itoa = { git = "https://github.com/nanocodexyz/nanocode.git", rev = "2af2d26205e4596cfdc0fad2fb452957440a5a7e" }
-memchr = { git = "https://github.com/nanocodexyz/nanocode.git", rev = "2af2d26205e4596cfdc0fad2fb452957440a5a7e" }
-unicode-normalization = { git = "https://github.com/nanocodexyz/nanocode.git", rev = "2af2d26205e4596cfdc0fad2fb452957440a5a7e" }
+serde_derive = { git = "https://github.com/nanocodexyz/nanocode.git", rev = "19a57d3677e08781b19e47856f7f81ccc392cd3d" }
+serde = { git = "https://github.com/nanocodexyz/nanocode.git", rev = "19a57d3677e08781b19e47856f7f81ccc392cd3d" }
+serde_core = { git = "https://github.com/nanocodexyz/nanocode.git", rev = "19a57d3677e08781b19e47856f7f81ccc392cd3d" }
+serde_json = { git = "https://github.com/nanocodexyz/nanocode.git", rev = "19a57d3677e08781b19e47856f7f81ccc392cd3d" }
+rustls-platform-verifier = { git = "https://github.com/nanocodexyz/nanocode.git", rev = "19a57d3677e08781b19e47856f7f81ccc392cd3d" }
+graviola = { git = "https://github.com/nanocodexyz/nanocode.git", rev = "19a57d3677e08781b19e47856f7f81ccc392cd3d" }
+rustls = { git = "https://github.com/nanocodexyz/nanocode.git", rev = "19a57d3677e08781b19e47856f7f81ccc392cd3d" }
+rustls-pki-types = { git = "https://github.com/nanocodexyz/nanocode.git", rev = "19a57d3677e08781b19e47856f7f81ccc392cd3d" }
+rustls-webpki = { git = "https://github.com/nanocodexyz/nanocode.git", rev = "19a57d3677e08781b19e47856f7f81ccc392cd3d" }
+itoa = { git = "https://github.com/nanocodexyz/nanocode.git", rev = "19a57d3677e08781b19e47856f7f81ccc392cd3d" }
+memchr = { git = "https://github.com/nanocodexyz/nanocode.git", rev = "19a57d3677e08781b19e47856f7f81ccc392cd3d" }
+unicode-normalization = { git = "https://github.com/nanocodexyz/nanocode.git", rev = "19a57d3677e08781b19e47856f7f81ccc392cd3d" }
 
 [profile.release]
 strip = true
