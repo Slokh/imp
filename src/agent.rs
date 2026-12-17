@@ -598,7 +598,8 @@ impl Agents {
     }
 
     async fn deliver(&self, channel: Id, request: &str, text: &str, files: Vec<crate::discord::rest::File>) {
-        let parts = text::split(text, text::REPLY_LIMIT);
+        let text = fix_links(&self.app, text).await;
+        let parts = text::split(&text, text::REPLY_LIMIT);
         let nonce = nonce(request);
         if !parts.is_empty() || !files.is_empty() {
             let first = parts.first().map_or("", String::as_str);
@@ -856,8 +857,9 @@ impl Agents {
             let maintainer = guild.map(|guild| self.app.config.maintainer.unwrap_or(guild.owner()));
             let maintainer_name = guild.zip(maintainer).and_then(|(guild, id)| guild.member_name(id)).unwrap_or_default();
             format!(
-                "<place server=\"{}\" channel=\"#{}\" you=\"{}\" maintainer=\"{}\" maintainer_id=\"{}\"/>",
+                "<place server=\"{}\" server_id=\"{}\" channel=\"#{}\" channel_id=\"{channel}\" you=\"{}\" maintainer=\"{}\" maintainer_id=\"{}\"/>",
                 text::escape(guild.map_or("", |guild| guild.name.as_str())),
+                guild.map_or(0, |guild| guild.id),
                 text::escape(guild.and_then(|guild| guild.channel_name(channel)).unwrap_or_default()),
                 text::escape(&cache.my_name),
                 text::escape(maintainer_name),
@@ -1044,6 +1046,37 @@ fn scheduled_mentions(request: &str) -> Vec<&str> {
         }
     }
     found
+}
+
+/// Rewrites every Discord link in a reply from the archive, so a link the model wrote with
+/// @me, a missing channel or the wrong server still opens the message (or channel) it meant.
+pub async fn fix_links(app: &App, text: &str) -> String {
+    let links = text::discord_links(text);
+    if links.is_empty() {
+        return text.to_owned();
+    }
+    let db = app.db();
+    let mut fixed = String::with_capacity(text.len());
+    let mut last = 0;
+    for (span, id) in links {
+        let canonical = match db.message(&id).await.ok().flatten() {
+            Some(message) => message.guild_id.map(|guild| format!("https://discord.com/channels/{guild}/{}/{id}", message.channel_id)),
+            None => id.parse::<Id>().ok().and_then(|channel| app.cache().guild_of(channel).map(|guild| format!("https://discord.com/channels/{}/{channel}", guild.id))),
+        };
+        fixed.push_str(&text[last..span.start]);
+        match canonical {
+            Some(canonical) => {
+                if canonical != text[span.clone()] {
+                    crate::log(json!({ "event": "link.fixed", "from": &text[span.clone()], "to": canonical }));
+                }
+                fixed.push_str(&canonical);
+            }
+            None => fixed.push_str(&text[span.clone()]),
+        }
+        last = span.end;
+    }
+    fixed.push_str(&text[last..]);
+    fixed
 }
 
 pub fn now() -> i64 {

@@ -2,6 +2,26 @@ use crate::db::Message;
 
 pub const REPLY_LIMIT: usize = 2000;
 
+/// The Discord links in a reply: each one's span in the text and the id it ends on (a message,
+/// or a channel when it has no message part), however the model wrote the rest of it.
+pub fn discord_links(text: &str) -> Vec<(std::ops::Range<usize>, String)> {
+    const PREFIX: &str = "https://discord.com/channels/";
+    let mut found = Vec::new();
+    let mut from = 0;
+    while let Some(at) = text[from..].find(PREFIX) {
+        let start = from + at;
+        let rest = &text[start + PREFIX.len()..];
+        let length = rest.find(|character: char| !(character.is_ascii_digit() || character == '/' || character == '@' || character.is_ascii_lowercase())).unwrap_or(rest.len());
+        let path = rest[..length].trim_end_matches('/');
+        let end = start + PREFIX.len() + path.len();
+        if let Some(id) = path.rsplit('/').next().filter(|id| id.len() >= 15 && id.bytes().all(|byte| byte.is_ascii_digit())) {
+            found.push((start..end, id.to_owned()));
+        }
+        from = end.max(start + PREFIX.len());
+    }
+    found
+}
+
 pub fn split(text: &str, limit: usize) -> Vec<String> {
     let mut parts = Vec::new();
     let mut rest = text.trim();
@@ -172,6 +192,17 @@ fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn discord_links_are_found_however_they_were_written() {
+        let text = "[a](https://discord.com/channels/@me/1583170083545420049), <https://discord.com/channels/1/22/1583169200472457430> and https://discord.com/channels/870030475316510721/";
+        let found = discord_links(text);
+        assert_eq!(found.len(), 3);
+        assert_eq!(&text[found[0].0.clone()], "https://discord.com/channels/@me/1583170083545420049");
+        assert_eq!(found[0].1, "1583170083545420049");
+        assert_eq!(found[1].1, "1583169200472457430");
+        assert_eq!(found[2].1, "870030475316510721");
+    }
 
     #[test]
     fn split_keeps_every_part_within_the_limit_and_breaks_on_whitespace() {
