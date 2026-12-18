@@ -50,11 +50,9 @@ pub fn about(config: &crate::config::Config, image_model: Option<&str>) -> Strin
         None => "image generation is off".to_owned(),
     };
     format!(
-        "# What you run on\n\nYour replies come from `{}`. `web_search` and `read_page` ask `{}`, `discord_ask` readers are `{}`, and {images}. \
+        "# What you run on\n\nYour replies come from `{}`, and so do `web_search`, `read_page` and `discord_ask` (each with your provider's own search and page fetch); {images}. \
          When someone asks which models you use or what you cost, say these names; for prices, look up each model's current price with `web_search` rather than recalling it.",
         config.model.id(),
-        config.search_model,
-        config.reader_model,
     )
 }
 const IMAGE_BYTES: u64 = 5 << 20;
@@ -204,6 +202,24 @@ async fn build(app: &Arc<App>, store: &SessionStore, model: &Model) -> Result<Na
     let thinking = app.config.thinking;
     match model {
         Model::Claude(model) => builder.for_backend::<Claude>().model(*model).thinking(thinking).build_async().await,
+        Model::Gemini(model) => {
+            use nanocode::antigravity::{AntigravityHarness, Auth, Endpoint, GoogleBuilder, Route};
+            let key = app.config.gemini_key.clone().ok_or("GEMINI_API_KEY is required for a Gemini model")?;
+            let harness = AntigravityHarness::new().endpoint(Endpoint {
+                base_url: "https://generativelanguage.googleapis.com".to_owned(),
+                auth: Auth::ApiKey(key),
+                user_agent: "imp".to_owned(),
+                route: Route::GeminiApi,
+                notice: None,
+            });
+            builder.google(harness).harness_model(AntigravityHarness::selection(model.clone())).thinking(thinking).build_async().await
+        }
+        Model::OpenAi(model) => {
+            let key = app.config.openai_key.clone().ok_or("OPENAI_API_KEY is required for a GPT model")?;
+            let model = nanocode::Model::Custom(nanocode::CustomModel::new(model));
+            let client = nanocode::OpenAi::builder(nanocode::oai::OpenAiAuth::api_key(key)).model(model).build().map_err(|error| error.to_string())?;
+            builder.openai(nanocode::CodexHarness::new(client)).for_backend::<nanocode::Codex>().model(model).thinking(thinking).build_async().await
+        }
         Model::OpenRouter(model) => {
             let key = app.config.openrouter_key.clone().ok_or("OPENROUTER_API_KEY is required for an OpenRouter model")?;
             let model = nanocode::Model::Custom(nanocode::CustomModel::new(model));

@@ -428,7 +428,7 @@ fn definitions() -> Vec<(&'static str, &'static str, Value)> {
         (
             "switch_model",
             "Say which model your replies come from, or switch it. Only your maintainer can switch: for anyone else it fails, so say only they can. \
-             `model` is a Claude id (such as claude-opus-5-5) or an OpenRouter id (such as google/gemini-helium); look up the exact id if unsure. \
+             `model` is a Claude id (claude-opus-5-5), a Gemini id (gemini-helium), a GPT id (gpt-6.3-astra) or any OpenRouter id (x-ai/grok-4.7); each runs on its own provider when imp has a key for it, else through OpenRouter. Look up the exact id if unsure. \
              `default` goes back to the deploy's model. After a switch you restart right after this reply, so say it takes a few seconds.",
             json!({
                 "type": "object",
@@ -1387,11 +1387,8 @@ async fn switch_model(app: &App, turn: &Turn, input: &Value) -> Result<Value, St
     let saved = if wanted == "default" {
         String::new()
     } else {
-        match crate::config::Model::parse(wanted)? {
+        match app.config.resolve(wanted)? {
             crate::config::Model::OpenRouter(id) => {
-                if app.config.openrouter_key.is_none() {
-                    return Err("OpenRouter models need OPENROUTER_API_KEY, which isn't set".into());
-                }
                 if !openrouter_has(&id).await? {
                     return Err(format!("OpenRouter has no model {id}; look up its exact id"));
                 }

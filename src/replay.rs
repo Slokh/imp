@@ -7,7 +7,7 @@ use std::{sync::Arc, time::Duration};
 
 use serde_json::{Value, json};
 
-use crate::{agent::Agents, app::App, reader};
+use crate::{agent::Agents, app::App};
 
 pub struct Options {
     /// Names this run in the kept results.
@@ -101,9 +101,10 @@ pub async fn run(app: Arc<App>, agents: Arc<Agents>, options: Options) -> Result
             crate::text::escape(&turn.reply),
             crate::text::escape(&reply)
         );
-        let verdict = match reader::complete(&app.config, &app.config.review_model, JUDGE, &user, 300).await {
-            Ok((text, spent)) => {
-                cost += spent;
+        let verdict = match crate::llm::ask(&app.config, crate::llm::Ask { system: JUDGE, user, max_tokens: 300, web: None }).await {
+            Ok(judged) => {
+                cost += judged.cost;
+                let text = judged.text;
                 serde_json::from_str::<Value>(text.trim()).unwrap_or_else(|_| json!({ "winner": "tie", "why": text }))
             }
             Err(error) => json!({ "winner": "tie", "why": format!("judge failed: {error}") }),

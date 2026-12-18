@@ -386,6 +386,7 @@ dependencies = [
  "nanocode-agent-config",
  "nanocode-agent-core",
  "nanocode-agent-host",
+ "nanocode-backend-antigravity",
  "nanocode-backend-claude",
  "nanocode-backend-codex",
  "nanocode-backend-codex-client",
@@ -506,6 +507,63 @@ dependencies = [
  "nanocode-sync",
  "nanocode-sys",
  "nanocode-trace",
+]
+
+[[package]]
+name = "nanocode-backend-antigravity"
+version = "1.0.0"
+source = "git+https://github.com/nanocodexyz/nanocode.git?rev=19a57d3677e08781b19e47856f7f81ccc392cd3d#19a57d3677e08781b19e47856f7f81ccc392cd3d"
+dependencies = [
+ "nanocode-agent-config",
+ "nanocode-agent-core",
+ "nanocode-backend-antigravity-client",
+ "nanocode-backend-antigravity-tools",
+ "nanocode-durability",
+ "nanocode-gatelog",
+ "nanocode-gates",
+ "nanocode-home",
+ "nanocode-http",
+ "nanocode-platform",
+ "nanocode-process-contracts",
+ "nanocode-sync",
+ "nanocode-tool-contracts",
+ "nanocode-tool-host",
+ "nanocode-tools",
+ "nanocode-trace",
+ "nanocode-types",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "nanocode-backend-antigravity-client"
+version = "1.0.0"
+source = "git+https://github.com/nanocodexyz/nanocode.git?rev=19a57d3677e08781b19e47856f7f81ccc392cd3d#19a57d3677e08781b19e47856f7f81ccc392cd3d"
+dependencies = [
+ "nanocode-bytes",
+ "nanocode-digest",
+ "nanocode-google-auth",
+ "nanocode-home",
+ "nanocode-http",
+ "nanocode-platform",
+ "nanocode-sync",
+ "nanocode-sys",
+ "nanocode-tempo",
+ "nanocode-tls",
+ "nanocode-url",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "nanocode-backend-antigravity-tools"
+version = "1.0.0"
+source = "git+https://github.com/nanocodexyz/nanocode.git?rev=19a57d3677e08781b19e47856f7f81ccc392cd3d#19a57d3677e08781b19e47856f7f81ccc392cd3d"
+dependencies = [
+ "nanocode-platform",
+ "nanocode-process-contracts",
+ "nanocode-sync",
+ "serde_json",
 ]
 
 [[package]]
@@ -849,6 +907,21 @@ dependencies = [
 name = "nanocode-gif"
 version = "1.0.0"
 source = "git+https://github.com/nanocodexyz/nanocode.git?rev=19a57d3677e08781b19e47856f7f81ccc392cd3d#19a57d3677e08781b19e47856f7f81ccc392cd3d"
+
+[[package]]
+name = "nanocode-google-auth"
+version = "1.0.0"
+source = "git+https://github.com/nanocodexyz/nanocode.git?rev=19a57d3677e08781b19e47856f7f81ccc392cd3d#19a57d3677e08781b19e47856f7f81ccc392cd3d"
+dependencies = [
+ "graviola",
+ "nanocode-digest",
+ "nanocode-http",
+ "nanocode-platform",
+ "nanocode-sync",
+ "nanocode-sys",
+ "nanocode-url",
+ "serde_json",
+]
 
 [[package]]
 name = "nanocode-hands"
@@ -1217,6 +1290,11 @@ source = "git+https://github.com/nanocodexyz/nanocode.git?rev=19a57d3677e08781b1
 dependencies = [
  "nanocode-djs-libm",
 ]
+
+[[package]]
+name = "nanocode-tempo"
+version = "1.0.0"
+source = "git+https://github.com/nanocodexyz/nanocode.git?rev=19a57d3677e08781b19e47856f7f81ccc392cd3d#19a57d3677e08781b19e47856f7f81ccc392cd3d"
 
 [[package]]
 name = "nanocode-tls"

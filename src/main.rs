@@ -6,6 +6,7 @@ mod db;
 mod discord;
 mod fetch;
 mod image;
+mod llm;
 mod mercator;
 mod postgres;
 mod reader;
@@ -113,8 +114,7 @@ async fn run(backfill: bool, mut replay: Option<replay::Options>) -> Result<(), 
     let db = Db::open(sql, options).await?;
     // The maintainer can switch the model from Discord (`switch_model`); it holds across restarts.
     if let Some(saved) = db.setting("model").await?.filter(|saved| !saved.trim().is_empty()) {
-        match config::Model::parse(&saved) {
-            Ok(config::Model::OpenRouter(_)) if config.openrouter_key.is_none() => log(json!({ "event": "model.unusable", "model": saved })),
+        match config.resolve(&saved) {
             Ok(model) => config.model = model,
             Err(error) => log(json!({ "event": "model.unusable", "model": saved, "error": error })),
         }
