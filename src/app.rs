@@ -16,6 +16,8 @@ use crate::{
 pub struct App {
     pub cache: Mutex<Cache>,
     pub config: Config,
+    /// Set when the maintainer switched the model: imp restarts after the turn's reply to load it.
+    pub restart: std::sync::atomic::AtomicBool,
     pub db: Db,
     pub rest: Rest,
     pub store: Arc<dyn Store>,
@@ -96,6 +98,7 @@ impl App {
             generations: Mutex::new(HashMap::new()),
             maintainer: Mutex::new(None),
             replay_times: Mutex::new(HashMap::new()),
+            restart: std::sync::atomic::AtomicBool::new(false),
         }
     }
 

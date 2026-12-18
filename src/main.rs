@@ -111,6 +111,14 @@ async fn run(backfill: bool, mut replay: Option<replay::Options>) -> Result<(), 
     config.dry = replay.is_some();
     let (sql, options) = postgres::app(&config.database_url).await?;
     let db = Db::open(sql, options).await?;
+    // The maintainer can switch the model from Discord (`switch_model`); it holds across restarts.
+    if let Some(saved) = db.setting("model").await?.filter(|saved| !saved.trim().is_empty()) {
+        match config::Model::parse(&saved) {
+            Ok(config::Model::OpenRouter(_)) if config.openrouter_key.is_none() => log(json!({ "event": "model.unusable", "model": saved })),
+            Ok(model) => config.model = model,
+            Err(error) => log(json!({ "event": "model.unusable", "model": saved, "error": error })),
+        }
+    }
     let images = match config.images() {
         Some((backend, key, model)) => Some(image::Images::new(backend, key, model)?),
         None => None,

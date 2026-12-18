@@ -17,7 +17,7 @@ impl Model {
         }
     }
 
-    fn parse(id: &str) -> Result<Self, String> {
+    pub fn parse(id: &str) -> Result<Self, String> {
         match id.trim() {
             id if id.contains('/') => Ok(Self::OpenRouter(id.to_owned())),
             id => id.parse().map(Self::Claude).map_err(|error| error.to_string()),
