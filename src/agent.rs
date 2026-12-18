@@ -1,5 +1,5 @@
 use std::{
-    collections::HashMap,
+    collections::{HashMap, VecDeque},
     sync::{Arc, Mutex},
     time::Duration,
 };
@@ -60,6 +60,8 @@ pub fn about(config: &crate::config::Config, image_model: Option<&str>) -> Strin
 const IMAGE_BYTES: u64 = 5 << 20;
 /// Images shown to the model with one message, its own first.
 const SHOWN_IMAGES: usize = 8;
+/// How many recent asks `Agents::asked` remembers.
+const ASKED_KEPT: usize = 500;
 const ATTACHMENT_BYTES: u64 = 25 << 20;
 const TYPING: Duration = Duration::from_secs(8);
 const EMOJIS: usize = 60;
@@ -130,6 +132,9 @@ pub struct Agents {
     store: SessionStore,
     sessions: Mutex<HashMap<String, Handle>>,
     intakes: Mutex<HashMap<Id, unbounded::Sender<DiscordMessage>>>,
+    /// Recent messages addressed to imp. Each gets its own turn, so a later turn's catch-up
+    /// on the channel leaves them out rather than answering them a second time.
+    asked: Mutex<VecDeque<String>>,
 }
 
 #[derive(Clone)]
@@ -285,7 +290,7 @@ pub fn fingerprint(text: &str) -> u32 {
 
 impl Agents {
     pub fn new(app: Arc<App>, (runtime, store): (Nanocode, SessionStore), fallback: Option<(Nanocode, String)>) -> Arc<Self> {
-        Arc::new(Self { app, runtime, fallback, sessions: Mutex::new(HashMap::new()), intakes: Mutex::new(HashMap::new()), store })
+        Arc::new(Self { app, runtime, fallback, sessions: Mutex::new(HashMap::new()), intakes: Mutex::new(HashMap::new()), asked: Mutex::default(), store })
     }
 
     /// The session a reply chain's turns run in now.
@@ -316,6 +321,13 @@ impl Agents {
         let channel = message.channel_id.get();
         let request = message.id.get();
         let stored = self.app.cache().convert(&message);
+        {
+            let mut asked = self.asked.lock().expect("asked lock");
+            asked.push_back(stored.id.clone());
+            if asked.len() > ASKED_KEPT {
+                asked.pop_front();
+            }
+        }
         let ancestors = match stored.reply_to.as_deref() {
             Some(parent) => self.app.db().ancestors(parent).await.unwrap_or_default(),
             None => Vec::new(),
@@ -1013,7 +1025,7 @@ impl Agents {
                 .await
                 .unwrap_or_default()
                 .into_iter()
-                .filter(|entry| entry.author_id != me)
+                .filter(|entry| entry.author_id != me && !self.asked.lock().expect("asked lock").contains(&entry.id))
                 .collect(),
         };
         let _ = db.save_seen_at(key, created).await;
