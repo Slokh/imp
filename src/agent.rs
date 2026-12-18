@@ -457,6 +457,11 @@ impl Agents {
                 }
             };
             self.deliver(channel, &turn.request_id, &text, files).await;
+            if self.app.restart.load(std::sync::atomic::Ordering::SeqCst) {
+                // Kubernetes starts imp again on the new model; turns cut short resume from the database.
+                nanocode_executor::sleep(Duration::from_secs(2)).await;
+                std::process::exit(0);
+            }
         }
 
         if let Some(open) = live {

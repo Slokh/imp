@@ -104,6 +104,7 @@ fn output_schema(name: &str) -> Value {
         "discord_message" => json!({ "type": "object", "properties": { "done": { "type": "boolean" } } }),
         "discord_emoji" => json!({ "type": "object", "properties": { "emoji": { "type": "string", "description": "Write this in replies, or give it to discord_react." } } }),
         "report_issue" => json!({ "type": "object", "properties": { "id": { "type": "string" } } }),
+        "switch_model" => json!({ "type": "object", "properties": { "model": { "type": "string" }, "switched": { "type": "boolean" } } }),
         "fetch_url" => json!({ "type": "object", "properties": { "path": { "type": "string" }, "bytes": { "type": "integer" }, "type": { "type": ["string", "null"] } } }),
         "schedule" => json!({ "type": "object", "properties": {
             "id": { "type": "string" },
@@ -424,6 +425,20 @@ fn definitions() -> Vec<(&'static str, &'static str, Value)> {
             }),
         ),
         (
+            "switch_model",
+            "Say which model your replies come from, or switch it. Only your maintainer can switch: for anyone else it fails, so say only they can. \
+             `model` is a Claude id (such as claude-opus-5-5) or an OpenRouter id (such as google/gemini-helium); look up the exact id if unsure. \
+             `default` goes back to the deploy's model. After a switch you restart right after this reply, so say it takes a few seconds.",
+            json!({
+                "type": "object",
+                "properties": {
+                    "action": { "type": "string", "enum": ["current", "switch"] },
+                    "model": { "type": "string", "description": "The model id to switch to, or default." },
+                },
+                "required": ["action"],
+            }),
+        ),
+        (
             "server_memory",
             "Keep a short note for later conversations in this server, or forget one. Remember only what someone asks you to remember, or a lasting fact, \
              preference, running joke or decision they clearly want kept. Notes appear in <server_notes> in every conversation in channels that can read \
@@ -547,6 +562,7 @@ async fn dispatch(app: &App, turn: &Turn, name: &str, input: &Value) -> Result<V
         "schedule" => schedule(app, turn, input).await,
         "fetch_url" => fetch_url(turn, input).await,
         "report_issue" => report_issue(app, turn, input).await,
+        "switch_model" => switch_model(app, turn, input).await,
         "imp_debug" => debug(app, turn, input).await,
         "attach_file" => attach(turn, input).await,
         "crop_image" => crop_image(turn, input).await,
@@ -1335,6 +1351,60 @@ async fn memory(app: &App, turn: &Turn, input: &Value) -> Result<Value, String> 
         }
         _ => Err("action must be remember or forget".into()),
     }
+}
+
+/// Says which model imp runs on, or switches it for the maintainer: the choice is saved and
+/// imp restarts after this turn's reply to load it.
+async fn switch_model(app: &App, turn: &Turn, input: &Value) -> Result<Value, String> {
+    let current = app.config.model.id().to_owned();
+    if string(input, "action") != Some("switch") {
+        return Ok(json!({ "model": current, "switched": false }));
+    }
+    let maintainer = {
+        let cache = app.cache();
+        cache.guild_of(turn.channel).map(|guild| app.maintainer_of(guild).to_string())
+    };
+    let asker = requester(app, turn).await.map(|message| message.author_id);
+    if maintainer.is_none() || asker != maintainer {
+        return Err("Only the maintainer can switch the model".into());
+    }
+    let wanted = string(input, "model").ok_or("model is required to switch")?.trim();
+    let saved = if wanted == "default" {
+        String::new()
+    } else {
+        match crate::config::Model::parse(wanted)? {
+            crate::config::Model::OpenRouter(id) => {
+                if app.config.openrouter_key.is_none() {
+                    return Err("OpenRouter models need OPENROUTER_API_KEY, which isn't set".into());
+                }
+                if !openrouter_has(&id).await? {
+                    return Err(format!("OpenRouter has no model {id}; look up its exact id"));
+                }
+                id
+            }
+            model => model.id().to_owned(),
+        }
+    };
+    if app.config.dry {
+        return Ok(json!({ "model": saved, "switched": false }));
+    }
+    app.db().save_setting("model", &saved).await?;
+    app.restart.store(true, std::sync::atomic::Ordering::SeqCst);
+    let model = if saved.is_empty() { "the deploy default".to_owned() } else { saved };
+    crate::log(json!({ "event": "model.switched", "from": current, "to": model, "request": turn.request }));
+    Ok(json!({ "model": model, "switched": true }))
+}
+
+/// Whether OpenRouter lists a model id, so a typo can't leave imp on a model that fails every turn.
+async fn openrouter_has(id: &str) -> Result<bool, String> {
+    let client = nanocode_http::Client::builder().build().map_err(|error| error.to_string())?;
+    let request = client.get("https://openrouter.ai/api/v1/models").send();
+    let response = nanocode_executor::timeout(std::time::Duration::from_secs(20), request)
+        .await
+        .map_err(|_| "OpenRouter's model list timed out")?
+        .map_err(|error| error.to_string())?;
+    let listed: Value = serde_json::from_str(&response.text().await.map_err(|error| error.to_string())?).map_err(|error| error.to_string())?;
+    Ok(listed["data"].as_array().is_some_and(|models| models.iter().any(|model| model["id"].as_str() == Some(id))))
 }
 
 async fn debug(app: &App, turn: &Turn, input: &Value) -> Result<Value, String> {
