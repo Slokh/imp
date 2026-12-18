@@ -427,7 +427,7 @@ fn definitions() -> Vec<(&'static str, &'static str, Value)> {
         (
             "switch_model",
             "Say which model your replies come from, or switch it. Only your maintainer can switch: for anyone else it fails, so say only they can. \
-             `model` is a Claude id (claude-opus-5-5), a Gemini id (gemini-helium) or any OpenRouter id (x-ai/grok-4.7); each runs on its own provider when imp has a key for it, else through OpenRouter. Look up the exact id if unsure. \
+             `model` is a Claude id (claude-opus-5-5), a Gemini id (gemini-helium), a GPT id (gpt-6.3-astra) or any OpenRouter id (x-ai/grok-4.7); each runs on its own provider when imp has a key for it, else through OpenRouter. Look up the exact id if unsure. \
              `default` goes back to the deploy's model. After a switch you restart right after this reply, so say it takes a few seconds.",
             json!({
                 "type": "object",

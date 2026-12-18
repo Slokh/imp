@@ -12,6 +12,7 @@ use crate::config::{Config, Model};
 
 const TIMEOUT: Duration = Duration::from_secs(180);
 const GEMINI: &str = "https://generativelanguage.googleapis.com/v1beta/models";
+const OPENAI_RESPONSES: &str = "https://api.openai.com/v1/responses";
 const OPENROUTER_CHAT: &str = "https://openrouter.ai/api/v1/chat/completions";
 const MAX_SEARCHES: u32 = 5;
 const MAX_FETCHES: u32 = 2;
@@ -53,6 +54,7 @@ pub async fn ask(config: &Config, ask: Ask<'_>) -> Result<Reply, String> {
     let (model, reply) = match &config.model {
         Model::Claude(model) => (model.as_str().to_owned(), claude(config, &client, model.as_str(), &ask).await?),
         Model::Gemini(model) => (model.clone(), gemini(config, &client, model, &ask).await?),
+        Model::OpenAi(model) => (model.clone(), openai(config, &client, model, &ask).await?),
         Model::OpenRouter(model) => (model.clone(), openrouter(config, &client, model, &ask).await?),
     };
     crate::log(json!({ "event": "llm.call", "model": model, "search": ask.web.as_ref().map(|web| matches!(web, Web::Search { .. })), "cost": reply.cost }));
@@ -177,6 +179,36 @@ async fn gemini(config: &Config, client: &Client, model: &str, ask: &Ask<'_>) ->
     Ok(out)
 }
 
+async fn openai(config: &Config, client: &Client, model: &str, ask: &Ask<'_>) -> Result<Reply, String> {
+    let key = config.openai_key.as_deref().ok_or("OPENAI_API_KEY is required for a GPT model")?;
+    let mut body = json!({
+        "model": model,
+        "instructions": ask.system,
+        "input": ask.user,
+        "max_output_tokens": ask.max_tokens,
+    });
+    match &ask.web {
+        Some(Web::Search { domains }) if !domains.is_empty() => {
+            body["tools"] = json!([{ "type": "web_search", "filters": { "allowed_domains": domains } }]);
+        }
+        Some(_) => body["tools"] = json!([{ "type": "web_search" }]),
+        None => {}
+    }
+    let request = client.post(OPENAI_RESPONSES).header("authorization", format!("Bearer {key}")).json(&body);
+    let reply = send(request).await?;
+    let mut out = Reply::default();
+    for item in reply["output"].as_array().into_iter().flatten().filter(|item| item["type"] == "message") {
+        for content in item["content"].as_array().into_iter().flatten().filter(|content| content["type"] == "output_text") {
+            out.text.push_str(content["text"].as_str().unwrap_or_default());
+            for note in content["annotations"].as_array().into_iter().flatten() {
+                out.source(note["url"].as_str(), note["title"].as_str());
+            }
+        }
+    }
+    crate::log(json!({ "event": "llm.usage", "model": model, "usage": reply["usage"] }));
+    Ok(out)
+}
+
 async fn openrouter(config: &Config, client: &Client, model: &str, ask: &Ask<'_>) -> Result<Reply, String> {
     let key = config.openrouter_key.as_deref().ok_or("OPENROUTER_API_KEY is required for an OpenRouter model")?;
     let mut user = ask.user.clone();
@@ -210,13 +242,16 @@ async fn openrouter(config: &Config, client: &Client, model: &str, ask: &Ask<'_>
     Ok(out)
 }
 
-/// Routes a model to where it runs: Claude on the Anthropic endpoint, Gemini on Google's API
-/// when there's a key for it, anything else on OpenRouter.
-pub fn route(model: Model, gemini_key: bool) -> Model {
+/// Routes a model to where it runs: Claude on the Anthropic endpoint, Gemini on Google's API and
+/// GPT on OpenAI's when there's a key for them, anything else on OpenRouter.
+pub fn route(model: Model, gemini_key: bool, openai_key: bool) -> Model {
     match model {
         Model::OpenRouter(id) => {
             if let Some(name) = id.strip_prefix("google/").filter(|name| gemini_key && name.starts_with("gemini-")) {
                 return Model::Gemini(name.to_owned());
+            }
+            if let Some(name) = id.strip_prefix("openai/").filter(|name| openai_key && name.starts_with("gpt-")) {
+                return Model::OpenAi(name.to_owned());
             }
             if let Some(Ok(claude)) = id.strip_prefix("anthropic/").map(|name| name.replace('.', "-").parse()) {
                 return Model::Claude(claude);
@@ -224,6 +259,7 @@ pub fn route(model: Model, gemini_key: bool) -> Model {
             Model::OpenRouter(id)
         }
         Model::Gemini(name) if !gemini_key => Model::OpenRouter(format!("google/{name}")),
+        Model::OpenAi(name) if !openai_key => Model::OpenRouter(format!("openai/{name}")),
         model => model,
     }
 }
@@ -235,10 +271,13 @@ mod tests {
     #[test]
     fn routes_each_model_to_its_own_provider() {
         let gemini = Model::OpenRouter("google/gemini-helium".into());
-        assert_eq!(route(gemini.clone(), true), Model::Gemini("gemini-helium".into()));
-        assert_eq!(route(gemini, false), Model::OpenRouter("google/gemini-helium".into()));
-        assert_eq!(route(Model::Gemini("gemini-helium".into()), false), Model::OpenRouter("google/gemini-helium".into()));
-        assert!(matches!(route(Model::OpenRouter("anthropic/claude-opus-5.5".into()), false), Model::Claude(_)));
-        assert_eq!(route(Model::OpenRouter("x-ai/grok-4.7".into()), true), Model::OpenRouter("x-ai/grok-4.7".into()));
+        assert_eq!(route(gemini.clone(), true, false), Model::Gemini("gemini-helium".into()));
+        assert_eq!(route(gemini, false, false), Model::OpenRouter("google/gemini-helium".into()));
+        assert_eq!(route(Model::Gemini("gemini-helium".into()), false, false), Model::OpenRouter("google/gemini-helium".into()));
+        let gpt = Model::OpenRouter("openai/gpt-6.3-astra".into());
+        assert_eq!(route(gpt.clone(), false, true), Model::OpenAi("gpt-6.3-astra".into()));
+        assert_eq!(route(gpt, false, false), Model::OpenRouter("openai/gpt-6.3-astra".into()));
+        assert!(matches!(route(Model::OpenRouter("anthropic/claude-opus-5.5".into()), false, false), Model::Claude(_)));
+        assert_eq!(route(Model::OpenRouter("x-ai/grok-4.7".into()), true, true), Model::OpenRouter("x-ai/grok-4.7".into()));
     }
 }

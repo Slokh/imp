@@ -1,12 +1,13 @@
 use nanocode::{ClaudeModel, Thinking};
 
 /// The model imp runs on, on its own provider: a Claude model through the Anthropic Messages
-/// API (or a compatible endpoint such as OpenRouter's), a Gemini model on Google's API, or any
-/// other model by its vendor/name id (such as x-ai/grok-4.7) through OpenRouter's chat API.
+/// API (or a compatible endpoint such as OpenRouter's), a Gemini model on Google's API, a GPT
+/// model on OpenAI's API, or any other model by its vendor/name id (such as x-ai/grok-4.7) through OpenRouter's chat API.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Model {
     Claude(ClaudeModel),
     Gemini(String),
+    OpenAi(String),
     OpenRouter(String),
 }
 
@@ -14,7 +15,7 @@ impl Model {
     pub fn id(&self) -> &str {
         match self {
             Self::Claude(model) => model.as_str(),
-            Self::Gemini(model) | Self::OpenRouter(model) => model,
+            Self::Gemini(model) | Self::OpenAi(model) | Self::OpenRouter(model) => model,
         }
     }
 
@@ -22,6 +23,7 @@ impl Model {
         match id.trim() {
             id if id.contains('/') => Ok(Self::OpenRouter(id.to_owned())),
             id if id.starts_with("gemini-") => Ok(Self::Gemini(id.to_owned())),
+            id if id.starts_with("gpt-") => Ok(Self::OpenAi(id.to_owned())),
             id => id.parse().map(Self::Claude).map_err(|error| error.to_string()),
         }
     }
@@ -40,6 +42,7 @@ pub struct Config {
     pub discord_token: String,
     pub endpoint: String,
     pub gemini_key: Option<String>,
+    pub openai_key: Option<String>,
     pub image_model: Option<String>,
     pub openrouter_key: Option<String>,
     pub idle: std::time::Duration,
@@ -64,7 +67,7 @@ pub struct Config {
 impl Config {
     /// A model id as imp will run it: parsed, then routed to its own provider (llm::route).
     pub fn resolve(&self, id: &str) -> Result<Model, String> {
-        let model = crate::llm::route(Model::parse(id)?, self.gemini_key.is_some());
+        let model = crate::llm::route(Model::parse(id)?, self.gemini_key.is_some(), self.openai_key.is_some());
         if matches!(model, Model::OpenRouter(_)) && self.openrouter_key.is_none() {
             return Err(format!("{} needs OPENROUTER_API_KEY", model.id()));
         }
@@ -103,6 +106,7 @@ impl Config {
             discord_token: required("DISCORD_TOKEN")?,
             endpoint: env("IMP_ANTHROPIC_URL").unwrap_or_else(|| "https://api.anthropic.com/v1/messages".to_owned()),
             gemini_key: env("GEMINI_API_KEY").filter(|key| !key.is_empty()),
+            openai_key: env("OPENAI_API_KEY").filter(|key| !key.is_empty()),
             image_model: env("IMP_IMAGE_MODEL").filter(|model| !model.is_empty()),
             openrouter_key: env("OPENROUTER_API_KEY").filter(|key| !key.is_empty()),
             idle: std::time::Duration::from_secs(number("IMP_IDLE_MINUTES", 10)? * 60),
@@ -126,8 +130,9 @@ impl Config {
                 .parse()
                 .map_err(|error| format!("IMP_THINKING: {error}"))?,
         };
-        config.model = crate::llm::route(config.model, config.gemini_key.is_some());
-        config.fallback_model = config.fallback_model.map(|model| crate::llm::route(model, config.gemini_key.is_some()));
+        let (gemini, openai) = (config.gemini_key.is_some(), config.openai_key.is_some());
+        config.model = crate::llm::route(config.model, gemini, openai);
+        config.fallback_model = config.fallback_model.map(|model| crate::llm::route(model, gemini, openai));
         if matches!(config.fallback_model, Some(Model::OpenRouter(_))) && config.openrouter_key.is_none() {
             return Err("IMP_FALLBACK_MODEL needs OPENROUTER_API_KEY".to_owned());
         }

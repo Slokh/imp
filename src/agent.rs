@@ -214,6 +214,12 @@ async fn build(app: &Arc<App>, store: &SessionStore, model: &Model) -> Result<Na
             });
             builder.google(harness).harness_model(AntigravityHarness::selection(model.clone())).thinking(thinking).build_async().await
         }
+        Model::OpenAi(model) => {
+            let key = app.config.openai_key.clone().ok_or("OPENAI_API_KEY is required for a GPT model")?;
+            let model = nanocode::Model::Custom(nanocode::CustomModel::new(model));
+            let client = nanocode::OpenAi::builder(nanocode::oai::OpenAiAuth::api_key(key)).model(model).build().map_err(|error| error.to_string())?;
+            builder.openai(nanocode::CodexHarness::new(client)).for_backend::<nanocode::Codex>().model(model).thinking(thinking).build_async().await
+        }
         Model::OpenRouter(model) => {
             let key = app.config.openrouter_key.clone().ok_or("OPENROUTER_API_KEY is required for an OpenRouter model")?;
             let model = nanocode::Model::Custom(nanocode::CustomModel::new(model));
