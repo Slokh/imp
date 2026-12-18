@@ -8,7 +8,7 @@ description = "A small, cheap Discord agent on nanocode"
 publish = false
 
 [dependencies]
-nanocode = { git = "https://github.com/nanocodexyz/nanocode.git", rev = "19a57d3677e08781b19e47856f7f81ccc392cd3d", default-features = false, features = ["code-mode", "local-cells", "codex"] }
+nanocode = { git = "https://github.com/nanocodexyz/nanocode.git", rev = "19a57d3677e08781b19e47856f7f81ccc392cd3d", default-features = false, features = ["antigravity", "code-mode", "local-cells", "codex"] }
 nanocode-executor = { git = "https://github.com/nanocodexyz/nanocode.git", rev = "19a57d3677e08781b19e47856f7f81ccc392cd3d" }
 nanocode-http = { git = "https://github.com/nanocodexyz/nanocode.git", rev = "19a57d3677e08781b19e47856f7f81ccc392cd3d" }
 nanocode-shell = { git = "https://github.com/nanocodexyz/nanocode.git", rev = "19a57d3677e08781b19e47856f7f81ccc392cd3d" }
