@@ -79,7 +79,7 @@ fn output_schema(name: &str) -> Value {
         "discord_sql" => json!({ "type": "object", "properties": { "rows": { "type": "array", "items": { "type": "object" } }, "truncated": { "type": "boolean" } } }),
         "discord_attachment" => json!({ "type": "object", "properties": { "saved": { "type": "array", "items": { "type": "string" } }, "error": { "type": "string" } } }),
         "discord_avatar" => json!({ "type": "object", "properties": { "path": { "type": "string" }, "user_id": { "type": "string" } } }),
-        "generate_image" => json!({ "type": "object", "properties": { "path": { "type": "string" }, "attached": { "type": "string" }, "cost_usd": { "type": "number", "description": "What the image cost, when the provider says." } } }),
+        "generate_image" => json!({ "type": "object", "properties": { "path": { "type": "string" }, "attached": { "type": "string" }, "replaced": { "type": "string", "description": "The earlier image this one took the place of in the reply." }, "cost_usd": { "type": "number", "description": "What the image cost, when the provider says." } } }),
         "discord_react" => json!({ "type": "object", "properties": { "reacted": { "type": "boolean" } } }),
         "discord_poll" => json!({ "type": "object", "properties": {
             "message_id": { "type": "string" },
@@ -216,6 +216,7 @@ fn definitions() -> Vec<(&'static str, &'static str, Value)> {
         (
             "generate_image",
             "Generate an image from a text prompt, or edit or combine images you give it, and attach the result to your reply (no attach_file needed). \
+             Each new image replaces the one this tool attached before, so a redo posts only the final image; to post several, attach_file the earlier ones by path. \
              Write the prompt as a described scene in full sentences, not a list of keywords: subject and action, place, composition, then style. \
              For photos, name the camera details (lens such as 35mm or 85mm, aperture, angle), the light (source, direction, color temperature) and a film stock or medium; \
              say what you want rather than what you don't (an empty street, not no cars); put any text that should appear in quotes with its font or style. \
@@ -810,8 +811,22 @@ async fn image(app: &App, turn: &Turn, input: &Value) -> Result<Value, String> {
     let name = format!("{stem}.{}", made.extension);
     let path = format!("{}/images/{name}", turn.root.display());
     turn.workspace.write(path.as_bytes(), &made.bytes).await?;
-    turn.files.lock().expect("files lock").push(File { bytes: made.bytes, name: name.clone() });
+    let replaced = {
+        let mut files = turn.files.lock().expect("files lock");
+        let mut generated = turn.generated.lock().expect("generated lock");
+        let replaced = generated.take().filter(|earlier| {
+            let before = files.len();
+            files.retain(|file| &file.name != earlier);
+            files.len() < before
+        });
+        files.push(File { bytes: made.bytes, name: name.clone() });
+        *generated = Some(name.clone());
+        replaced
+    };
     let mut result = json!({ "attached": name, "path": path });
+    if let Some(earlier) = replaced {
+        result["replaced"] = json!(earlier);
+    }
     if made.cost > 0.0 {
         result["cost_usd"] = json!((made.cost * 10_000.0).round() / 10_000.0);
     }

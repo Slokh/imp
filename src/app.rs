@@ -68,6 +68,8 @@ pub struct Turn {
     pub failures: Mutex<HashMap<u32, u32>>,
     /// What Mercator runs spent this turn, in USD.
     pub mercator_spent: Mutex<f64>,
+    /// The file generate_image attached last: a newer image replaces it, so a redo doesn't post both.
+    pub generated: Mutex<Option<String>>,
 }
 
 impl App {
@@ -198,6 +200,7 @@ impl App {
         let turn = Arc::new(Turn {
             channel,
             files: Mutex::new(Vec::new()),
+            generated: Mutex::default(),
             request,
             root,
             session: session.to_owned(),
