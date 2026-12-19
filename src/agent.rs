@@ -196,14 +196,15 @@ async fn build(app: &Arc<App>, store: &SessionStore, model: &Model) -> Result<Na
         Model::Gemini(model) => {
             use nanocode::antigravity::{AntigravityHarness, Auth, Endpoint, GoogleBuilder, Route};
             let key = app.config.gemini_key.clone().ok_or("GEMINI_API_KEY is required for a Gemini model")?;
-            let harness = AntigravityHarness::new().endpoint(Endpoint {
-                base_url: "https://generativelanguage.googleapis.com".to_owned(),
-                auth: Auth::ApiKey(key),
-                user_agent: "imp".to_owned(),
-                route: Route::GeminiApi,
-                notice: None,
-            })
-            .sender(Arc::new(GeminiSender(nanocode_http::Client::builder().build().map_err(|error| error.to_string())?)));
+            let harness = AntigravityHarness::new()
+                .endpoint(Endpoint {
+                    base_url: "https://generativelanguage.googleapis.com".to_owned(),
+                    auth: Auth::ApiKey(key),
+                    user_agent: "imp".to_owned(),
+                    route: Route::GeminiApi,
+                    notice: None,
+                })
+                .sender(Arc::new(GeminiSender(nanocode_http::Client::builder().build().map_err(|error| error.to_string())?)));
             builder.google(harness).harness_model(AntigravityHarness::selection(model.clone())).thinking(thinking).build_async().await
         }
         Model::OpenAi(model) => {
@@ -231,7 +232,10 @@ async fn build(app: &Arc<App>, store: &SessionStore, model: &Model) -> Result<Na
 struct GeminiSender(nanocode_http::Client);
 
 impl nanocode_http::layer::Sender for GeminiSender {
-    fn send(&self, request: nanocode_http::layer::Request) -> nanocode_http::layer::BoxFuture<'_, Result<nanocode_http::layer::Response, nanocode_http::layer::Error>> {
+    fn send(
+        &self,
+        request: nanocode_http::layer::Request,
+    ) -> nanocode_http::layer::BoxFuture<'_, Result<nanocode_http::layer::Response, nanocode_http::layer::Error>> {
         Box::pin(async move {
             let url = request.url.split('?').next().unwrap_or_default().to_owned();
             let body = match std::env::var("IMP_GEMINI_DEBUG") {
