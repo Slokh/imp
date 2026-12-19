@@ -122,9 +122,8 @@ impl App {
             return Ok(found.clone());
         }
         let place = self.places.lock().expect("places lock").get(session).cloned();
-        let (channel, thread) = place.unwrap_or_else(|| {
-            (crate::agent::channel_of(session).unwrap_or_default(), crate::agent::thread_of(session).unwrap_or_default().to_owned())
-        });
+        let (channel, thread) =
+            place.unwrap_or_else(|| (crate::agent::channel_of(session).unwrap_or_default(), crate::agent::thread_of(session).unwrap_or_default().to_owned()));
         let root = crate::workspace::root(channel, &thread);
         let workspace = crate::workspace::start(Arc::clone(&self.store), &root)?;
         workspaces.insert(session.to_owned(), (root.clone(), workspace.clone()));

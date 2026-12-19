@@ -4,21 +4,9 @@ use nanocode_shell::{Commands, FileSystem, HostInfo, Identity, Limits, Machine, 
 use nanocode_workspace::{Config, Platform, Workspace};
 use nanocode_workspace_fs::{Caps, Store, WorkspaceFs};
 
-const CAPS: Caps = Caps {
-    file_bytes: 32 << 20,
-    workspace_bytes: 256 << 20,
-    paths: 1 << 16,
-    ops: 1 << 14,
-    path_bytes: 1024,
-};
-const LIMITS: Limits = Limits {
-    fuel: u64::MAX,
-    output: 1 << 20,
-    file: 32 << 20,
-    operations: u64::MAX,
-    depth: nanocode_shell::DEFAULT_DEPTH,
-    memory: 256 << 20,
-};
+const CAPS: Caps = Caps { file_bytes: 32 << 20, workspace_bytes: 256 << 20, paths: 1 << 16, ops: 1 << 14, path_bytes: 1024 };
+const LIMITS: Limits =
+    Limits { fuel: u64::MAX, output: 1 << 20, file: 32 << 20, operations: u64::MAX, depth: nanocode_shell::DEFAULT_DEPTH, memory: 256 << 20 };
 const DIRECTORY: u32 = 0o755;
 const PATH: &str = "/usr/local/bin:/usr/bin:/bin";
 
@@ -39,20 +27,9 @@ pub fn start(store: Arc<dyn Store>, root: &std::path::Path) -> io::Result<Worksp
         fetch: None,
         credentials: None,
         commands: Arc::new(|| -> Rc<dyn Commands> { Rc::new(NoCommands) }),
-        identity: Identity {
-            info: HostInfo::default(),
-            pid: 1,
-            user: b"imp".to_vec(),
-            group: b"imp".to_vec(),
-            home: home.clone(),
-        },
+        identity: Identity { info: HostInfo::default(), pid: 1, user: b"imp".to_vec(), group: b"imp".to_vec(), home: home.clone() },
         limits: LIMITS,
-        env: vec![
-            (b"HOME".to_vec(), home.clone()),
-            (b"PWD".to_vec(), home),
-            (b"USER".to_vec(), b"imp".to_vec()),
-            (b"PATH".to_vec(), PATH.as_bytes().to_vec()),
-        ],
+        env: vec![(b"HOME".to_vec(), home.clone()), (b"PWD".to_vec(), home), (b"USER".to_vec(), b"imp".to_vec()), (b"PATH".to_vec(), PATH.as_bytes().to_vec())],
         without: Vec::new(),
         strict: false,
         git: false,

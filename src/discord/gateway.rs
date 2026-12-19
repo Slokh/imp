@@ -62,9 +62,8 @@ async fn connect(
     let base = resume.as_ref().map_or(gateway, |resume| resume.url.as_str());
     let url = format!("{}/?v=10&encoding=json", base.trim_end_matches('/'));
     let tls = nanocode_tls::native_client_config().await.map_err(|error| Failure::Retry(error.to_string()))?;
-    let (mut socket, _) = connect_async_tls_with_config(url.as_str(), None, true, Connector::Rustls(tls))
-        .await
-        .map_err(|error| Failure::Retry(error.to_string()))?;
+    let (mut socket, _) =
+        connect_async_tls_with_config(url.as_str(), None, true, Connector::Rustls(tls)).await.map_err(|error| Failure::Retry(error.to_string()))?;
 
     let interval = match next_event(&mut socket, &mut Vec::new()).await? {
         Some(GatewayEvent::Hello(hello)) => Duration::from_millis(hello.heartbeat_interval),

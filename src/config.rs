@@ -128,10 +128,7 @@ impl Config {
             mercator_day_usd: dollars("IMP_MERCATOR_DAY_USD", 5.00)?,
             model: Model::parse(&env("IMP_MODEL").unwrap_or_else(|| "claude-haiku-5-5".to_owned())).map_err(|error| format!("IMP_MODEL: {error}"))?,
             time_zone: env("IMP_TIME_ZONE").filter(|zone| !zone.is_empty()).unwrap_or_else(|| "America/New_York".to_owned()),
-            thinking: env("IMP_THINKING")
-                .unwrap_or_else(|| "low".to_owned())
-                .parse()
-                .map_err(|error| format!("IMP_THINKING: {error}"))?,
+            thinking: env("IMP_THINKING").unwrap_or_else(|| "low".to_owned()).parse().map_err(|error| format!("IMP_THINKING: {error}"))?,
         };
         let (gemini, openai) = (config.gemini_key.is_some(), config.openai_key.is_some());
         config.model = crate::llm::route(config.model, gemini, openai);

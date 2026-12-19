@@ -277,10 +277,7 @@ const SAVE: &str = "INSERT INTO messages (id, guild_id, channel_id, author_id, a
 
 macro_rules! select {
     ($rest:literal) => {
-        concat!(
-            "SELECT id, guild_id, channel_id, author_id, author_name, bot::text, content, attachments::text, reply_to, created_at::text ",
-            $rest
-        )
+        concat!("SELECT id, guild_id, channel_id, author_id, author_name, bot::text, content, attachments::text, reply_to, created_at::text ", $rest)
     };
 }
 
@@ -452,21 +449,15 @@ impl Db {
         let query = filter.query.map(search_query).filter(|query| !query.is_empty());
 
         let rows = match &query {
-            Some(query) => {
-                self.query(SqlAccess::Read, "imp.search", MATCHING, &[&channels, &authors, &after, &before, &limit, query]).await?
-            }
+            Some(query) => self.query(SqlAccess::Read, "imp.search", MATCHING, &[&channels, &authors, &after, &before, &limit, query]).await?,
             None => self.query(SqlAccess::Read, "imp.latest", LATEST, &[&channels, &authors, &after, &before, &limit]).await?,
         };
-        rows.iter()
-            .map(|row| Ok((to_message(row)?, row.get(10).cloned().flatten().unwrap_or_default())))
-            .collect()
+        rows.iter().map(|row| Ok((to_message(row)?, row.get(10).cloned().flatten().unwrap_or_default()))).collect()
     }
 
     /// When a session last built a prompt (the sessions table is keyed by session ID).
     pub async fn seen_at(&self, session: &str) -> Result<Option<i64>> {
-        let rows = self
-            .query(SqlAccess::Read, "imp.seen_at", "SELECT seen_at::text FROM sessions WHERE channel_id = $1", &[session])
-            .await?;
+        let rows = self.query(SqlAccess::Read, "imp.seen_at", "SELECT seen_at::text FROM sessions WHERE channel_id = $1", &[session]).await?;
         Ok(rows.first().and_then(|row| number(row, 0)))
     }
 
@@ -686,7 +677,14 @@ impl Db {
     }
 
     pub async fn mercator_spent_since(&self, after: i64) -> Result<f64> {
-        let rows = self.query(SqlAccess::Read, "imp.mercator_spent", "SELECT coalesce(sum(usd), 0)::text FROM mercator_runs WHERE created_at > $1::bigint", &[&after.to_string()]).await?;
+        let rows = self
+            .query(
+                SqlAccess::Read,
+                "imp.mercator_spent",
+                "SELECT coalesce(sum(usd), 0)::text FROM mercator_runs WHERE created_at > $1::bigint",
+                &[&after.to_string()],
+            )
+            .await?;
         Ok(rows.first().map(|row| text(row, 0)).and_then(|total| total.parse().ok()).unwrap_or(0.0))
     }
 
@@ -807,13 +805,20 @@ impl Db {
     /// Counts a schedule's failure in a row: how many now, who set it and what it does.
     pub async fn schedule_failed(&self, id: &str) -> Result<Option<(i64, String, String)>> {
         let rows = self
-            .query(SqlAccess::Write, "imp.schedule_failed", "UPDATE schedules SET failures = failures + 1 WHERE id::text = $1 RETURNING failures::text, author_id, left(prompt, 120)", &[id])
+            .query(
+                SqlAccess::Write,
+                "imp.schedule_failed",
+                "UPDATE schedules SET failures = failures + 1 WHERE id::text = $1 RETURNING failures::text, author_id, left(prompt, 120)",
+                &[id],
+            )
             .await?;
         Ok(rows.first().map(|row| (number(row, 0).unwrap_or(0), text(row, 1), text(row, 2))))
     }
 
     pub async fn schedule_ok(&self, id: &str) -> Result<()> {
-        self.query(SqlAccess::Write, "imp.schedule_ok", "UPDATE schedules SET failures = 0 WHERE id::text = $1 AND failures > 0 RETURNING id::text", &[id]).await.map(drop)
+        self.query(SqlAccess::Write, "imp.schedule_ok", "UPDATE schedules SET failures = 0 WHERE id::text = $1 AND failures > 0 RETURNING id::text", &[id])
+            .await
+            .map(drop)
     }
 
     /// Drops a schedule that ended (a watch that fired or expired); false when it was already gone.
@@ -862,18 +867,12 @@ impl Db {
     /// Keeps why a turn failed beside it, so it outlives the pod's logs.
     pub async fn fail_turn(&self, request_id: &str, error: &str) -> Result<()> {
         let error: String = error.chars().take(ROW_CHARS).collect();
-        self.query(SqlAccess::Write, "imp.fail_turn", "UPDATE turns SET error = $2 WHERE request_id = $1", &[request_id, &error])
-            .await
-            .map(drop)
+        self.query(SqlAccess::Write, "imp.fail_turn", "UPDATE turns SET error = $2 WHERE request_id = $1", &[request_id, &error]).await.map(drop)
     }
 
     /// Keeps one log line; a line over ROW_CHARS is kept as its start, in a JSON string.
     pub async fn save_event(&self, at: i64, event: &str, line: &str) -> Result<()> {
-        let line = if line.chars().count() > ROW_CHARS {
-            Value::String(line.chars().take(ROW_CHARS).collect()).to_string()
-        } else {
-            line.to_owned()
-        };
+        let line = if line.chars().count() > ROW_CHARS { Value::String(line.chars().take(ROW_CHARS).collect()).to_string() } else { line.to_owned() };
         self.query(
             SqlAccess::Write,
             "imp.save_event",
@@ -884,7 +883,7 @@ impl Db {
         .map(drop)
     }
 
-/// What imp did for one request, for imp_debug: its turn, the replies it posted, the
+    /// What imp did for one request, for imp_debug: its turn, the replies it posted, the
     /// session transcript from that request's prompt on, and the log lines that name it.
     pub async fn trace(&self, request: &str, session_prefix: &str) -> Result<Value> {
         let turn = self
@@ -908,7 +907,8 @@ impl Db {
             session = self.query(SqlAccess::Read, "imp.trace_holder", TRACE_HOLDER, &[request]).await?;
         }
         let session = session.first().map(|row| text(row, 0)).unwrap_or_default();
-        let transcript = if session.is_empty() { Vec::new() } else { self.query(SqlAccess::Read, "imp.trace_transcript", TRACE_TRANSCRIPT, &[&session, request]).await? };
+        let transcript =
+            if session.is_empty() { Vec::new() } else { self.query(SqlAccess::Read, "imp.trace_transcript", TRACE_TRANSCRIPT, &[&session, request]).await? };
         let events = self
             .query(
                 SqlAccess::Read,
@@ -1100,7 +1100,8 @@ mod trigger_tests {
             id: "9".into(),
             reply_to: None,
         };
-        let on = |from: Option<&str>, contains: Option<&str>| OnMessage { channel_id: "1".into(), from: from.map(Into::into), contains: contains.map(Into::into) };
+        let on =
+            |from: Option<&str>, contains: Option<&str>| OnMessage { channel_id: "1".into(), from: from.map(Into::into), contains: contains.map(Into::into) };
         assert!(on(Some("7"), None).matches(&message));
         assert!(on(None, Some("game night")).matches(&message));
         assert!(!on(Some("8"), None).matches(&message));
@@ -1144,10 +1145,8 @@ mod tests {
         let url = std::env::var("IMP_TEST_DATABASE_URL").ok()?;
         let (sql, options) = crate::postgres::sql(&url, "imp_test").await.expect("test database");
         let sql: Arc<dyn Sql> = Arc::new(sql);
-        let reset = [
-            SqlStatement { params: Vec::new(), sql: "DROP SCHEMA imp_test CASCADE" },
-            SqlStatement { params: Vec::new(), sql: "CREATE SCHEMA imp_test" },
-        ];
+        let reset =
+            [SqlStatement { params: Vec::new(), sql: "DROP SCHEMA imp_test CASCADE" }, SqlStatement { params: Vec::new(), sql: "CREATE SCHEMA imp_test" }];
         sql.run(SqlAccess::Schema, "imp.test_reset", &reset).await.expect("reset");
         Some(Db::open(sql, options).await.expect("schema"))
     }
@@ -1181,7 +1180,8 @@ mod tests {
             db.delete_message("1").await.unwrap();
             assert!(db.search(&filter("friday")).await.unwrap().is_empty());
 
-            let turn = PendingTurn { channel_id: "c".into(), images: vec!["data:x".into()], prompt: "hi".into(), request_id: "r".into(), thread_id: "t".into() };
+            let turn =
+                PendingTurn { channel_id: "c".into(), images: vec!["data:x".into()], prompt: "hi".into(), request_id: "r".into(), thread_id: "t".into() };
             db.start_turn(&turn, 1).await.unwrap();
 
             let winter = 1_765_216_620_000; // 2025-12-08T17:57:00Z
@@ -1240,10 +1240,8 @@ mod tests {
 
             db.save_event(5, "turn.failed", r#"{"event":"turn.failed","error":"402"}"#).await.unwrap();
             db.save_event(6, "turn.failed", &"x".repeat(ROW_CHARS + 10)).await.unwrap();
-            let events = db
-                .query(SqlAccess::Read, "imp.test_events", "SELECT line->>'error', length(line #>> '{}') FROM events ORDER BY at", &[])
-                .await
-                .unwrap();
+            let events =
+                db.query(SqlAccess::Read, "imp.test_events", "SELECT line->>'error', length(line #>> '{}') FROM events ORDER BY at", &[]).await.unwrap();
             assert_eq!(events[0][0].as_deref(), Some("402"));
             assert_eq!(events[1][1].as_deref(), Some(ROW_CHARS.to_string().as_str()));
             assert!(db.read_only(&allowed, "SELECT count(*) FROM imp.events", None).await.is_err());
@@ -1258,7 +1256,21 @@ mod tests {
             db.save_notes_seen("s", "a").await.unwrap();
             assert_eq!(db.notes_seen("s").await.unwrap(), "a");
 
-            let new = NewSchedule { guild: "g1", channel: "1001", author_id: "u1", author_name: "sam", due_at: 100, every_ms: Some(50), prompt: "standup", watch: None, expires_at: None, pings: "7 8", follow_up: false, post: false, on_message: None };
+            let new = NewSchedule {
+                guild: "g1",
+                channel: "1001",
+                author_id: "u1",
+                author_name: "sam",
+                due_at: 100,
+                every_ms: Some(50),
+                prompt: "standup",
+                watch: None,
+                expires_at: None,
+                pings: "7 8",
+                follow_up: false,
+                post: false,
+                on_message: None,
+            };
             let id = db.add_schedule(&new, 1).await.unwrap().unwrap();
             db.add_schedule(&NewSchedule { channel: "1002", due_at: 300, every_ms: None, ..new }, 1).await.unwrap().unwrap();
             assert_eq!(db.schedules(&allowed).await.unwrap().len(), 1);
@@ -1274,7 +1286,8 @@ mod tests {
             assert!(!db.cancel_schedule(&id, &["1002".to_owned()]).await.unwrap());
             assert!(db.cancel_schedule(&id, &allowed).await.unwrap());
             assert!(db.due_schedules(i64::MAX).await.unwrap().is_empty());
-            let watch = crate::watch::Watch { url: "https://example.com/p".into(), path: Some("a.b".into()), op: crate::watch::Op::Above, value: Some("5".into()) };
+            let watch =
+                crate::watch::Watch { url: "https://example.com/p".into(), path: Some("a.b".into()), op: crate::watch::Op::Above, value: Some("5".into()) };
             let id = db.add_schedule(&NewSchedule { watch: Some(&watch), expires_at: Some(900), ..new }, 1).await.unwrap().unwrap();
             db.watched(&id, "4").await.unwrap();
             let saved = db.due_schedules(150).await.unwrap().remove(0);

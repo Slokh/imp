@@ -44,7 +44,8 @@ pub fn schema() -> Value {
 }
 
 /// Words in an endpoint's path or name that mean it acts on the world rather than reading it.
-const ACTIONS: [&str; 14] = ["send", "email", "sms", "text-message", "tweet", "post-to", "publish", "purchase", "buy", "order", "transfer", "payment", "call-phone", "message"];
+const ACTIONS: [&str; 14] =
+    ["send", "email", "sms", "text-message", "tweet", "post-to", "publish", "purchase", "buy", "order", "transfer", "payment", "call-phone", "message"];
 
 pub struct Mercator {
     client: Client,
@@ -91,7 +92,13 @@ impl Mercator {
         let Some(token) = token else { return Ok(None) };
         // Mercator sits behind Cloudflare, which turns away clients without a familiar user agent.
         let client = Client::builder().user_agent("imp/0.1 (+https://github.com/Slokh/imp)").build().map_err(|error| error.to_string())?;
-        Ok(Some(Self { client, token: Mutex::new(token), run_cap: config.mercator_run_usd, turn_cap: config.mercator_turn_usd, day_cap: config.mercator_day_usd }))
+        Ok(Some(Self {
+            client,
+            token: Mutex::new(token),
+            run_cap: config.mercator_run_usd,
+            turn_cap: config.mercator_turn_usd,
+            day_cap: config.mercator_day_usd,
+        }))
     }
 
     async fn bearer(&self, app: &App) -> Result<String, String> {
@@ -142,7 +149,8 @@ impl Mercator {
             .header("accept", "application/json, text/event-stream")
             .header("mcp-protocol-version", "2025-06-18")
             .json(&body);
-        let response = nanocode_executor::timeout(Duration::from_secs(150), request.send()).await.map_err(|_| "Mercator timed out")?.map_err(|error| error.to_string())?;
+        let response =
+            nanocode_executor::timeout(Duration::from_secs(150), request.send()).await.map_err(|_| "Mercator timed out")?.map_err(|error| error.to_string())?;
         let status = response.status().as_u16();
         let text = response.text().await.map_err(|error| error.to_string())?;
         if status == 401 || status == 403 {
@@ -223,7 +231,9 @@ impl Mercator {
         let plan = json!({ "nodes": nodes });
         let (status, quote) = self.send(self.client.post(format!("{BASE}/v1/quote")).json(&plan)).await?;
         if status >= 400 {
-            return Ok(json!({ "status": "quote_failed", "error": quote, "next_step": "Nothing was paid. Fix the inputs (check describe) or try another provider." }));
+            return Ok(
+                json!({ "status": "quote_failed", "error": quote, "next_step": "Nothing was paid. Fix the inputs (check describe) or try another provider." }),
+            );
         }
         let total: f64 = quote["totalAmount"].as_str().and_then(|total| total.parse().ok()).ok_or("Mercator's quote had no total")?;
         let spent_turn = *turn.mercator_spent.lock().expect("mercator spent lock");
@@ -237,7 +247,9 @@ impl Mercator {
             } else {
                 format!("it costs {total} USD and only {:.2} is left for this reply or today", limit.max(0.0))
             };
-            return Ok(json!({ "status": "over_budget", "quote_usd": total, "next_step": format!("Nothing was paid: {why}. Try a cheaper provider or a smaller input, or say you couldn't get it.") }));
+            return Ok(
+                json!({ "status": "over_budget", "quote_usd": total, "next_step": format!("Nothing was paid: {why}. Try a cheaper provider or a smaller input, or say you couldn't get it.") }),
+            );
         }
         if app.config.dry {
             return Ok(json!({ "replay": true, "note": "This is a replay, so nothing was paid. Answer as if it worked." }));
@@ -345,4 +357,3 @@ mod tests {
         assert_eq!(encode("a b/c"), "a%20b%2Fc");
     }
 }
-

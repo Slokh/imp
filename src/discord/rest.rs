@@ -44,10 +44,7 @@ enum Body<'a> {
 
 impl Rest {
     pub fn new(token: &str, api: &str) -> Result<Self> {
-        let client = Client::builder()
-            .user_agent("DiscordBot (https://github.com/Slokh/imp, 0.1)")
-            .build()
-            .map_err(|error| Error(error.to_string()))?;
+        let client = Client::builder().user_agent("DiscordBot (https://github.com/Slokh/imp, 0.1)").build().map_err(|error| Error(error.to_string()))?;
         Ok(Self { api: api.trim_end_matches('/').to_owned(), client, token: token.to_owned() })
     }
 
@@ -69,18 +66,13 @@ impl Rest {
                 }
                 nanocode_executor::sleep(Duration::from_millis(500 << attempt)).await;
             }
-            let mut request = self
-                .client
-                .request(method.clone(), format!("{}{path}", self.api))
-                .header("authorization", format!("Bot {}", self.token));
+            let mut request = self.client.request(method.clone(), format!("{}{path}", self.api)).header("authorization", format!("Bot {}", self.token));
             request = match &body {
                 Body::Empty => request,
                 Body::Json(value) => request.json(value),
                 Body::Multipart(payload, files) => {
                     let (boundary, bytes) = multipart(payload, files);
-                    request
-                        .header("content-type", format!("multipart/form-data; boundary={boundary}"))
-                        .body(bytes)
+                    request.header("content-type", format!("multipart/form-data; boundary={boundary}")).body(bytes)
                 }
             };
 
@@ -105,10 +97,7 @@ impl Rest {
             }
             failure.clear();
             if status == StatusCode::TOO_MANY_REQUESTS {
-                let wait = serde_json::from_str::<Value>(&text)
-                    .ok()
-                    .and_then(|value| value["retry_after"].as_f64())
-                    .unwrap_or(1.0);
+                let wait = serde_json::from_str::<Value>(&text).ok().and_then(|value| value["retry_after"].as_f64()).unwrap_or(1.0);
                 nanocode_executor::sleep(Duration::from_secs_f64(wait.max(0.05))).await;
                 continue;
             }
@@ -195,9 +184,7 @@ impl Rest {
     }
 
     pub async fn create_application_emoji(&self, application: Id, name: &str, data_uri: &str) -> Result<String> {
-        let created = self
-            .call(Method::POST, &format!("/applications/{application}/emojis"), Body::Json(&json!({ "image": data_uri, "name": name })))
-            .await?;
+        let created = self.call(Method::POST, &format!("/applications/{application}/emojis"), Body::Json(&json!({ "image": data_uri, "name": name }))).await?;
         emoji_mention(&created).ok_or_else(|| Error("Discord returned no emoji".to_owned()))
     }
 
@@ -273,7 +260,11 @@ impl Rest {
         loop {
             let value: Value = self.get(&format!("/channels/{channel}/threads/archived/public?limit=100{before}")).await?;
             let threads: Vec<Channel> = serde_json::from_value(value["threads"].clone()).map_err(|error| Error(error.to_string()))?;
-            let last = value["threads"].as_array().and_then(|threads| threads.last()).and_then(|thread| thread["thread_metadata"]["archive_timestamp"].as_str()).map(str::to_owned);
+            let last = value["threads"]
+                .as_array()
+                .and_then(|threads| threads.last())
+                .and_then(|thread| thread["thread_metadata"]["archive_timestamp"].as_str())
+                .map(str::to_owned);
             let more = value["has_more"].as_bool().unwrap_or(false);
             found.extend(threads);
             match last {
@@ -309,14 +300,12 @@ impl Rest {
 fn multipart(payload: &Value, files: &[File]) -> (String, Vec<u8>) {
     let boundary = format!("imp{:016x}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |time| time.as_nanos()));
     let mut payload = payload.clone();
-    payload["attachments"] = files
-        .iter()
-        .enumerate()
-        .map(|(index, file)| json!({ "filename": file.name, "id": index }))
-        .collect();
+    payload["attachments"] = files.iter().enumerate().map(|(index, file)| json!({ "filename": file.name, "id": index })).collect();
 
     let mut body = Vec::new();
-    body.extend_from_slice(format!("--{boundary}\r\nContent-Disposition: form-data; name=\"payload_json\"\r\nContent-Type: application/json\r\n\r\n").as_bytes());
+    body.extend_from_slice(
+        format!("--{boundary}\r\nContent-Disposition: form-data; name=\"payload_json\"\r\nContent-Type: application/json\r\n\r\n").as_bytes(),
+    );
     body.extend_from_slice(payload.to_string().as_bytes());
     for (index, file) in files.iter().enumerate() {
         let name = file.name.replace(['"', '\r', '\n'], "_");

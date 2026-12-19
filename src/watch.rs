@@ -47,7 +47,9 @@ impl Watch {
         match self.op {
             Op::Changes => Ok(()),
             Op::Above | Op::Below => self.value.as_deref().and_then(number).map(drop).ok_or("watch.value must be a number for above and below".into()),
-            Op::Equals | Op::Contains => self.value.as_deref().filter(|value| !value.trim().is_empty()).map(drop).ok_or("watch.value is required for equals and contains".into()),
+            Op::Equals | Op::Contains => {
+                self.value.as_deref().filter(|value| !value.trim().is_empty()).map(drop).ok_or("watch.value is required for equals and contains".into())
+            }
         }
     }
 
