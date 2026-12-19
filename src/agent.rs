@@ -228,7 +228,7 @@ async fn build(app: &Arc<App>, store: &SessionStore, model: &Model) -> Result<Na
 }
 
 /// Sends Gemini's requests, logging any that fail with the endpoint and Google's answer, so an
-/// error such as a 403 says which call it was. IMP_GEMINI_DEBUG names a folder to keep failed bodies in.
+/// error such as a 403 says which call it was.
 struct GeminiSender(nanocode_http::Client);
 
 impl nanocode_http::layer::Sender for GeminiSender {
@@ -238,10 +238,6 @@ impl nanocode_http::layer::Sender for GeminiSender {
     ) -> nanocode_http::layer::BoxFuture<'_, Result<nanocode_http::layer::Response, nanocode_http::layer::Error>> {
         Box::pin(async move {
             let url = request.url.split('?').next().unwrap_or_default().to_owned();
-            let body = match std::env::var("IMP_GEMINI_DEBUG") {
-                Ok(_) => request.body.collect().await.ok(),
-                Err(_) => None,
-            };
             let mut response = nanocode_http::ClientSender::new(&self.0).send(request).await?;
             if response.status.is_success() {
                 return Ok(response);
@@ -257,9 +253,6 @@ impl nanocode_http::layer::Sender for GeminiSender {
                 "status": response.status.as_u16(),
                 "answer": String::from_utf8_lossy(&answer).chars().take(2000).collect::<String>(),
             }));
-            if let (Ok(folder), Some(body)) = (std::env::var("IMP_GEMINI_DEBUG"), body) {
-                let _ = std::fs::write(format!("{folder}/request-{}.json", now()), &body[..]);
-            }
             let body: nanocode_http::layer::Body = Box::pin(nanocode_sync::stream::iter(vec![Ok(answer)]));
             Ok(nanocode_http::layer::Response::new(response.status, response.headers, body))
         })
