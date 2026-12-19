@@ -11,7 +11,9 @@ pub fn discord_links(text: &str) -> Vec<(std::ops::Range<usize>, String)> {
     while let Some(at) = text[from..].find(PREFIX) {
         let start = from + at;
         let rest = &text[start + PREFIX.len()..];
-        let length = rest.find(|character: char| !(character.is_ascii_digit() || character == '/' || character == '@' || character.is_ascii_lowercase())).unwrap_or(rest.len());
+        let length = rest
+            .find(|character: char| !(character.is_ascii_digit() || character == '/' || character == '@' || character.is_ascii_lowercase()))
+            .unwrap_or(rest.len());
         let path = rest[..length].trim_end_matches('/');
         let end = start + PREFIX.len() + path.len();
         if let Some(id) = path.rsplit('/').next().filter(|id| id.len() >= 15 && id.bytes().all(|byte| byte.is_ascii_digit())) {
@@ -29,11 +31,7 @@ pub fn split(text: &str, limit: usize) -> Vec<String> {
     while rest.chars().count() > limit {
         let window_end = rest.char_indices().nth(limit).map_or(rest.len(), |(index, _)| index);
         let window = &rest[..window_end];
-        let cut = ["\n\n", "\n", " "]
-            .iter()
-            .filter_map(|separator| window.rfind(separator))
-            .find(|index| *index > window.len() / 2)
-            .unwrap_or(window_end);
+        let cut = ["\n\n", "\n", " "].iter().filter_map(|separator| window.rfind(separator)).find(|index| *index > window.len() / 2).unwrap_or(window_end);
         parts.push(rest[..cut].trim_end().to_owned());
         rest = rest[cut..].trim_start();
     }
@@ -52,12 +50,8 @@ pub fn render(message: &Message, tag: &str) -> String {
 pub fn render_in(message: &Message, tag: &str, zone: Option<&str>) -> String {
     let sent = timestamp(message.created_at);
     let sent = format!("{}Z", &sent[..16]);
-    let mut attributes = vec![
-        ("from", message.author_name.as_str()),
-        ("user_id", message.author_id.as_str()),
-        ("message_id", message.id.as_str()),
-        ("sent", sent.as_str()),
-    ];
+    let mut attributes =
+        vec![("from", message.author_name.as_str()), ("user_id", message.author_id.as_str()), ("message_id", message.id.as_str()), ("sent", sent.as_str())];
     if let Some(reply_to) = &message.reply_to {
         attributes.push(("reply_to", reply_to));
     }
@@ -68,11 +62,7 @@ pub fn render_in(message: &Message, tag: &str, zone: Option<&str>) -> String {
         attributes.push(("tz", zone));
     }
 
-    let head = attributes
-        .iter()
-        .map(|(key, value)| format!("{key}=\"{}\"", escape(value)))
-        .collect::<Vec<_>>()
-        .join(" ");
+    let head = attributes.iter().map(|(key, value)| format!("{key}=\"{}\"", escape(value))).collect::<Vec<_>>().join(" ");
     let mut body = vec![escape(&message.content)];
     body.extend(message.attachments.iter().map(|file| {
         let kind = file.kind.as_deref().map(|kind| format!(", {kind}")).unwrap_or_default();
@@ -124,12 +114,7 @@ pub fn timestamp(millis: i64) -> String {
     let days = seconds.div_euclid(86_400);
     let time = seconds.rem_euclid(86_400);
     let (year, month, day) = civil(days);
-    format!(
-        "{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}Z",
-        time / 3600,
-        time % 3600 / 60,
-        time % 60
-    )
+    format!("{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}Z", time / 3600, time % 3600 / 60, time % 60)
 }
 
 pub fn parse_time(text: &str) -> Option<i64> {

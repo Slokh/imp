@@ -6,10 +6,7 @@ use twilight_model::{
         message::sticker::StickerFormatType,
         permission_overwrite::{PermissionOverwrite, PermissionOverwriteType},
     },
-    gateway::{
-        event::DispatchEvent,
-        payload::incoming::GuildCreate,
-    },
+    gateway::{event::DispatchEvent, payload::incoming::GuildCreate},
     guild::{Member, Permissions, Role},
     id::{
         Id as TwilightId,
@@ -230,12 +227,7 @@ impl Cache {
             attachments: message
                 .attachments
                 .iter()
-                .map(|file| db::Attachment {
-                    kind: file.content_type.clone(),
-                    name: file.filename.clone(),
-                    size: file.size,
-                    url: file.url.clone(),
-                })
+                .map(|file| db::Attachment { kind: file.content_type.clone(), name: file.filename.clone(), size: file.size, url: file.url.clone() })
                 .collect(),
             author_id: message.author.id.to_string(),
             author_name,
@@ -306,29 +298,16 @@ impl Cache {
     fn allows(&self, guild: &Guild, channel_id: Id, user_id: Id, wanted: Permissions) -> bool {
         let Some(channel) = guild.channels.get(&channel_id) else { return false };
         let Some(person) = guild.members.get(&user_id) else { return false };
-        let base = channel
-            .parent_id
-            .filter(|_| is_thread(channel.kind))
-            .and_then(|parent| guild.channels.get(&parent.get()))
-            .unwrap_or(channel);
+        let base = channel.parent_id.filter(|_| is_thread(channel.kind)).and_then(|parent| guild.channels.get(&parent.get())).unwrap_or(channel);
 
         let everyone = guild.roles.get(&guild.id).map_or(Permissions::empty(), |role| role.permissions);
-        let roles: Vec<(TwilightId<RoleMarker>, Permissions)> = person
-            .roles
-            .iter()
-            .filter_map(|role| guild.roles.get(role))
-            .map(|role| (role.id, role.permissions))
-            .collect();
+        let roles: Vec<(TwilightId<RoleMarker>, Permissions)> =
+            person.roles.iter().filter_map(|role| guild.roles.get(role)).map(|role| (role.id, role.permissions)).collect();
         let overwrites: &[PermissionOverwrite] = base.permission_overwrites.as_deref().unwrap_or(&[]);
-        PermissionCalculator::new(
-            TwilightId::<GuildMarker>::new(guild.id),
-            TwilightId::<UserMarker>::new(user_id),
-            everyone,
-            &roles,
-        )
-        .owner_id(TwilightId::new(guild.owner))
-        .in_channel(base.kind, overwrites)
-        .contains(wanted)
+        PermissionCalculator::new(TwilightId::<GuildMarker>::new(guild.id), TwilightId::<UserMarker>::new(user_id), everyone, &roles)
+            .owner_id(TwilightId::new(guild.owner))
+            .in_channel(base.kind, overwrites)
+            .contains(wanted)
     }
 
     /// The channels everyone who can read `from` can also read, or None while the
@@ -436,10 +415,7 @@ fn kind_name(kind: ChannelType) -> &'static str {
 }
 
 fn emojis(list: &[twilight_model::guild::Emoji]) -> Vec<String> {
-    list.iter()
-        .filter(|emoji| emoji.available)
-        .map(|emoji| format!("<{}:{}:{}>", if emoji.animated { "a" } else { "" }, emoji.name, emoji.id))
-        .collect()
+    list.iter().filter(|emoji| emoji.available).map(|emoji| format!("<{}:{}:{}>", if emoji.animated { "a" } else { "" }, emoji.name, emoji.id)).collect()
 }
 
 /// A file a message carries: an attachment (its own or one in a message it forwards),
@@ -560,11 +536,7 @@ impl Guild {
         let wanted = reference.trim().trim_start_matches("<@").trim_start_matches('!').trim_end_matches('>').trim_start_matches('@').to_lowercase();
         self.members
             .iter()
-            .filter(|(id, person)| {
-                id.to_string() == wanted
-                    || person.username.to_lowercase() == wanted
-                    || person.name.to_lowercase().contains(&wanted)
-            })
+            .filter(|(id, person)| id.to_string() == wanted || person.username.to_lowercase() == wanted || person.name.to_lowercase().contains(&wanted))
             .map(|(id, _)| id.to_string())
             .collect()
     }
@@ -612,7 +584,6 @@ fn user_name(user: &User) -> String {
     user.global_name.clone().unwrap_or_else(|| user.name.clone())
 }
 
-
 #[cfg(test)]
 mod tests {
     use serde_json::{Value, json};
@@ -640,7 +611,8 @@ mod tests {
                 { "id": role.to_string(), "type": 0, "allow": Permissions::VIEW_CHANNEL.bits().to_string(), "deny": "0" },
             ]),
         };
-        serde_json::from_value(json!({ "id": id.to_string(), "type": 0, "name": name, "guild_id": GUILD.to_string(), "permission_overwrites": overwrites })).unwrap()
+        serde_json::from_value(json!({ "id": id.to_string(), "type": 0, "name": name, "guild_id": GUILD.to_string(), "permission_overwrites": overwrites }))
+            .unwrap()
     }
 
     fn cache(members_ready: bool) -> Cache {
@@ -696,9 +668,15 @@ mod tests {
     #[test]
     fn avatars_prefer_the_server_one_then_the_users_then_the_default() {
         let member = |server: Value, own: Value| json!({ "avatar": server, "user": { "id": "1000000000000000000", "avatar": own } });
-        assert_eq!(avatar_url(9, &member(json!("s"), json!("u"))).unwrap(), "https://cdn.discordapp.com/guilds/9/users/1000000000000000000/avatars/s.png?size=1024");
+        assert_eq!(
+            avatar_url(9, &member(json!("s"), json!("u"))).unwrap(),
+            "https://cdn.discordapp.com/guilds/9/users/1000000000000000000/avatars/s.png?size=1024"
+        );
         assert_eq!(avatar_url(9, &member(Value::Null, json!("u"))).unwrap(), "https://cdn.discordapp.com/avatars/1000000000000000000/u.png?size=1024");
-        assert_eq!(avatar_url(9, &member(Value::Null, Value::Null)).unwrap(), format!("https://cdn.discordapp.com/embed/avatars/{}.png", (1000000000000000000u64 >> 22) % 6));
+        assert_eq!(
+            avatar_url(9, &member(Value::Null, Value::Null)).unwrap(),
+            format!("https://cdn.discordapp.com/embed/avatars/{}.png", (1000000000000000000u64 >> 22) % 6)
+        );
     }
 
     #[test]
@@ -726,4 +704,3 @@ mod tests {
         assert_eq!(sorted(cache.searchable(MODS)), Some(vec![GENERAL.to_string(), MODS.to_string()]));
     }
 }
-

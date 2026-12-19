@@ -94,12 +94,7 @@ struct ReadArgs {
 impl Web {
     pub fn new(config: &Config) -> Result<Arc<Self>, String> {
         let client = Client::builder().build().map_err(|error| error.to_string())?;
-        Ok(Arc::new(Self {
-            reader: crate::reader::Reader::new(config)?,
-            spent: Mutex::new(HashMap::new()),
-            client,
-            config: config.clone(),
-        }))
+        Ok(Arc::new(Self { reader: crate::reader::Reader::new(config)?, spent: Mutex::new(HashMap::new()), client, config: config.clone() }))
     }
 
     pub fn tools(self: &Arc<Self>) -> [WebTool; 2] {
@@ -149,10 +144,8 @@ impl Web {
 
     async fn x_post(&self, id: &str) -> Result<String, String> {
         let request = self.client.get(format!("https://api.fxtwitter.com/status/{id}")).header("user-agent", "imp").send();
-        let response = nanocode_executor::timeout(Duration::from_secs(20), request)
-            .await
-            .map_err(|_| "timed out".to_owned())?
-            .map_err(|error| error.to_string())?;
+        let response =
+            nanocode_executor::timeout(Duration::from_secs(20), request).await.map_err(|_| "timed out".to_owned())?.map_err(|error| error.to_string())?;
         let status = response.status();
         let text = response.text().await.map_err(|error| error.to_string())?;
         if !status.is_success() {
@@ -264,11 +257,7 @@ fn output(found: Found, page: Option<String>) -> ToolOutput {
 fn domain(value: &str) -> Option<String> {
     let value = value.trim().trim_start_matches("https://").trim_start_matches("http://");
     let host = value.split('/').next().unwrap_or_default().to_ascii_lowercase();
-    (!host.is_empty()
-        && host.len() <= 253
-        && host.contains('.')
-        && host.chars().all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-'))
-    .then_some(host)
+    (!host.is_empty() && host.len() <= 253 && host.contains('.') && host.chars().all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-')).then_some(host)
 }
 
 pub fn page_url(value: &str) -> Option<(String, String)> {
@@ -322,18 +311,25 @@ X article: {}
         ));
     }
     if let Some(quote) = tweet.get("quote").filter(|quote| quote.is_object()).and_then(x_text) {
-        out.push_str(&format!("
+        out.push_str(&format!(
+            "
 It quotes:
-{quote}"));
+{quote}"
+        ));
     }
     for media in tweet["media"]["all"].as_array().into_iter().flatten() {
         if let Some(url) = media["url"].as_str() {
-            out.push_str(&format!("
-[{}] {url}", media["type"].as_str().unwrap_or("media")));
+            out.push_str(&format!(
+                "
+[{}] {url}",
+                media["type"].as_str().unwrap_or("media")
+            ));
         }
     }
-    out.push_str("
-(Read a link in the post with read_page to see what it says.)");
+    out.push_str(
+        "
+(Read a link in the post with read_page to see what it says.)",
+    );
     Some(out)
 }
 
@@ -367,10 +363,12 @@ mod tests {
         assert_eq!(x_post("https://example.com/a/status/12"), None);
         let text = x_text(&json!({ "id": "1", "text": "hi https://a.com", "author": { "name": "A", "screen_name": "a" }, "created_at": "now",
             "quote": { "id": "2", "text": "q", "author": { "name": "B", "screen_name": "b" } }, "media": { "all": [{ "type": "photo", "url": "https://p" }] } })).unwrap();
-        assert!(text.starts_with("Post 1 by A (@a) on now:
+        assert!(text.starts_with(
+            "Post 1 by A (@a) on now:
 hi https://a.com
 It quotes:
-Post 2 by B (@b)"));
+Post 2 by B (@b)"
+        ));
         assert!(text.contains("[photo] https://p"));
     }
 }

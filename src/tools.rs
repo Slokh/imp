@@ -60,7 +60,9 @@ fn output_schema(name: &str) -> Value {
     });
     match name {
         "discord_search" => json!({ "type": "object", "properties": { "error": { "type": "string" }, "results": { "type": "array", "items": message } } }),
-        "discord_read" => json!({ "type": "object", "properties": { "channel": { "type": ["string", "null"] }, "error": { "type": "string" }, "messages": { "type": "array", "items": message } } }),
+        "discord_read" => {
+            json!({ "type": "object", "properties": { "channel": { "type": ["string", "null"] }, "error": { "type": "string" }, "messages": { "type": "array", "items": message } } })
+        }
         "discord_ask" => json!({ "type": "object", "properties": {
             "messages_read": { "type": "integer" },
             "from": { "type": ["string", "null"] },
@@ -76,10 +78,16 @@ fn output_schema(name: &str) -> Value {
             "request": { "type": "string" }, "turn": { "type": ["object", "null"] }, "replies": { "type": "array" },
             "session": { "type": ["string", "null"] }, "transcript": { "type": "array" }, "log": { "type": "array" },
         } }),
-        "discord_sql" => json!({ "type": "object", "properties": { "rows": { "type": "array", "items": { "type": "object" } }, "truncated": { "type": "boolean" } } }),
-        "discord_attachment" => json!({ "type": "object", "properties": { "saved": { "type": "array", "items": { "type": "string" } }, "error": { "type": "string" } } }),
+        "discord_sql" => {
+            json!({ "type": "object", "properties": { "rows": { "type": "array", "items": { "type": "object" } }, "truncated": { "type": "boolean" } } })
+        }
+        "discord_attachment" => {
+            json!({ "type": "object", "properties": { "saved": { "type": "array", "items": { "type": "string" } }, "error": { "type": "string" } } })
+        }
         "discord_avatar" => json!({ "type": "object", "properties": { "path": { "type": "string" }, "user_id": { "type": "string" } } }),
-        "generate_image" => json!({ "type": "object", "properties": { "path": { "type": "string" }, "attached": { "type": "string" }, "replaced": { "type": "string", "description": "The earlier image this one took the place of in the reply." }, "cost_usd": { "type": "number", "description": "What the image cost, when the provider says." } } }),
+        "generate_image" => {
+            json!({ "type": "object", "properties": { "path": { "type": "string" }, "attached": { "type": "string" }, "replaced": { "type": "string", "description": "The earlier image this one took the place of in the reply." }, "cost_usd": { "type": "number", "description": "What the image cost, when the provider says." } } })
+        }
         "discord_react" => json!({ "type": "object", "properties": { "reacted": { "type": "boolean" } } }),
         "discord_poll" => json!({ "type": "object", "properties": {
             "message_id": { "type": "string" },
@@ -100,12 +108,18 @@ fn output_schema(name: &str) -> Value {
             "interested": { "type": "array", "items": { "type": "object", "properties": { "user_id": { "type": "string" }, "name": { "type": "string" } } } },
             "cancelled": { "type": "boolean" },
         } }),
-        "discord_profile" => json!({ "type": "object", "properties": { "changed": { "type": "array", "items": { "type": "string" } }, "errors": { "type": "array", "items": { "type": "string" } } } }),
+        "discord_profile" => {
+            json!({ "type": "object", "properties": { "changed": { "type": "array", "items": { "type": "string" } }, "errors": { "type": "array", "items": { "type": "string" } } } })
+        }
         "discord_message" => json!({ "type": "object", "properties": { "done": { "type": "boolean" } } }),
-        "discord_emoji" => json!({ "type": "object", "properties": { "emoji": { "type": "string", "description": "Write this in replies, or give it to discord_react." } } }),
+        "discord_emoji" => {
+            json!({ "type": "object", "properties": { "emoji": { "type": "string", "description": "Write this in replies, or give it to discord_react." } } })
+        }
         "report_issue" => json!({ "type": "object", "properties": { "id": { "type": "string" } } }),
         "switch_model" => json!({ "type": "object", "properties": { "model": { "type": "string" }, "switched": { "type": "boolean" } } }),
-        "fetch_url" => json!({ "type": "object", "properties": { "path": { "type": "string" }, "bytes": { "type": "integer" }, "type": { "type": ["string", "null"] } } }),
+        "fetch_url" => {
+            json!({ "type": "object", "properties": { "path": { "type": "string" }, "bytes": { "type": "integer" }, "type": { "type": ["string", "null"] } } })
+        }
         "schedule" => json!({ "type": "object", "properties": {
             "id": { "type": "string" },
             "due": { "type": "string" },
@@ -114,7 +128,9 @@ fn output_schema(name: &str) -> Value {
             "schedules": { "type": "array", "items": { "type": "object" } },
             "cancelled": { "type": "boolean" },
         } }),
-        "server_memory" => json!({ "type": "object", "properties": { "id": { "type": "string" }, "remembered": { "type": "boolean" }, "forgot": { "type": "boolean" } } }),
+        "server_memory" => {
+            json!({ "type": "object", "properties": { "id": { "type": "string" }, "remembered": { "type": "boolean" }, "forgot": { "type": "boolean" } } })
+        }
         "time_zone" => json!({ "type": "object", "properties": {
             "user_id": { "type": "string" },
             "zone": { "type": "string" },
@@ -1011,17 +1027,13 @@ async fn event(app: &App, turn: &Turn, input: &Value) -> Result<Value, String> {
                 {
                     let location = match string(input, "location") {
                         Some(location) => location.chars().take(100).collect::<String>(),
-                        None => found
-                            .as_ref()
-                            .and_then(|found| found["entity_metadata"]["location"].as_str().map(str::to_owned))
-                            .unwrap_or_else(|| {
-                                let name = app.cache().guild_of(turn.channel).and_then(|server| server.channel_info(turn.channel)).map(|(_, name)| name);
-                                format!("#{}", name.unwrap_or_default())
-                            }),
+                        None => found.as_ref().and_then(|found| found["entity_metadata"]["location"].as_str().map(str::to_owned)).unwrap_or_else(|| {
+                            let name = app.cache().guild_of(turn.channel).and_then(|server| server.channel_info(turn.channel)).map(|(_, name)| name);
+                            format!("#{}", name.unwrap_or_default())
+                        }),
                     };
-                    let begins = start
-                        .or_else(|| found.as_ref().and_then(|found| found["scheduled_start_time"].as_str().and_then(text::parse_time)))
-                        .unwrap_or(now);
+                    let begins =
+                        start.or_else(|| found.as_ref().and_then(|found| found["scheduled_start_time"].as_str().and_then(text::parse_time))).unwrap_or(now);
                     let ends = time(input, "end")?.unwrap_or(begins + EVENT_HOURS * 3_600_000);
                     if ends <= begins {
                         return Err("end must be after start".into());
@@ -1046,7 +1058,9 @@ async fn event(app: &App, turn: &Turn, input: &Value) -> Result<Value, String> {
             }
             .map_err(|error| error.to_string())?;
             crate::log(json!({ "event": if action == "create" { "event.created" } else { "event.edited" }, "id": saved["id"], "request": turn.request }));
-            Ok(json!({ "id": saved["id"], "link": link(&saved["id"]), "name": saved["name"], "start": saved["scheduled_start_time"], "end": saved["scheduled_end_time"] }))
+            Ok(
+                json!({ "id": saved["id"], "link": link(&saved["id"]), "name": saved["name"], "start": saved["scheduled_start_time"], "end": saved["scheduled_end_time"] }),
+            )
         }
         _ => Err("action must be create, edit, cancel, list or interested".into()),
     }
@@ -1119,7 +1133,8 @@ fn fit_jpeg(bytes: &[u8], limit: usize) -> Result<Vec<u8>, String> {
     let decoded = image::load_from_memory(bytes).map_err(|error| format!("The image could not be read: {error}"))?;
     let mut side = decoded.width().max(decoded.height());
     loop {
-        let sized = if side < decoded.width().max(decoded.height()) { decoded.resize(side, side, image::imageops::FilterType::Lanczos3) } else { decoded.clone() };
+        let sized =
+            if side < decoded.width().max(decoded.height()) { decoded.resize(side, side, image::imageops::FilterType::Lanczos3) } else { decoded.clone() };
         let mut out = std::io::Cursor::new(Vec::new());
         image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, 85).encode_image(&sized.to_rgb8()).map_err(|error| error.to_string())?;
         let out = out.into_inner();
@@ -1156,7 +1171,14 @@ async fn crop_image(turn: &Turn, input: &Value) -> Result<Value, String> {
     .map_err(|error| error.to_string())??;
     let file = path.rsplit('/').next().unwrap_or("image");
     let stem = file.rsplit_once('.').map_or(file, |(stem, _)| stem);
-    let out = format!("{}/crops/{stem}-{}-{}-{}-{}.png", turn.root.display(), (left * 100.0) as u32, (top * 100.0) as u32, (width * 100.0) as u32, (height * 100.0) as u32);
+    let out = format!(
+        "{}/crops/{stem}-{}-{}-{}-{}.png",
+        turn.root.display(),
+        (left * 100.0) as u32,
+        (top * 100.0) as u32,
+        (width * 100.0) as u32,
+        (height * 100.0) as u32
+    );
     turn.workspace.write(out.as_bytes(), &cropped).await?;
     Ok(json!({ "path": out, "bytes": cropped.len() }))
 }
@@ -1427,7 +1449,12 @@ async fn debug(app: &App, turn: &Turn, input: &Value) -> Result<Value, String> {
     }
     let mut allowed = turn.searchable(app);
     allowed.push(turn.channel.to_string());
-    let message = app.db().message(id).await?.filter(|message| allowed.contains(&message.channel_id)).ok_or(format!("No message {id} in a channel readable from here"))?;
+    let message = app
+        .db()
+        .message(id)
+        .await?
+        .filter(|message| allowed.contains(&message.channel_id))
+        .ok_or(format!("No message {id} in a channel readable from here"))?;
     // Your reply belongs to the turn of the message it answered.
     let request = match &message.reply_to {
         Some(answered) if message.bot => answered.clone(),
@@ -1542,7 +1569,10 @@ async fn schedule(app: &App, turn: &Turn, input: &Value) -> Result<Value, String
                 if parent.follow_up {
                     return Err("A follow-up can't set another schedule".into());
                 }
-                if input.get("watch").is_some_and(|watch| !watch.is_null()) || input["every_minutes"].is_i64() || input.get("on_message").is_some_and(|on| !on.is_null()) {
+                if input.get("watch").is_some_and(|watch| !watch.is_null())
+                    || input["every_minutes"].is_i64()
+                    || input.get("on_message").is_some_and(|on| !on.is_null())
+                {
                     return Err("A scheduled turn can only set a one-off follow-up, without every_minutes, watch or on_message".into());
                 }
             }
@@ -1616,12 +1646,10 @@ async fn schedule(app: &App, turn: &Turn, input: &Value) -> Result<Value, String
                 post: input["post"].as_bool().unwrap_or(false),
                 on_message: on_message.as_ref(),
             };
-            let id = app
-                .db()
-                .add_schedule(&new, now)
-                .await?
-                .ok_or(format!("This server already has {} schedules; cancel some first", crate::db::SCHEDULES))?;
-            crate::log(json!({ "event": "schedule.created", "schedule": id, "every_ms": every, "watch": watch.is_some(), "on_message": on_message.is_some(), "post": new.post, "request": turn.request }));
+            let id = app.db().add_schedule(&new, now).await?.ok_or(format!("This server already has {} schedules; cancel some first", crate::db::SCHEDULES))?;
+            crate::log(
+                json!({ "event": "schedule.created", "schedule": id, "every_ms": every, "watch": watch.is_some(), "on_message": on_message.is_some(), "post": new.post, "request": turn.request }),
+            );
             let name = app.cache().guild_of(target).and_then(|guild| guild.channel_name(target).map(str::to_owned));
             Ok(json!({ "id": id, "due": text::timestamp(new.due_at), "expires": expires.map(text::timestamp), "channel": name, "ping": people }))
         }
@@ -1739,11 +1767,8 @@ fn view(app: &App, message: &Message, text: &str) -> Value {
         .filter(|guild| !guild.is_empty())
         .or_else(|| app.cache().guild_of(channel_id).map(|guild| guild.id.to_string()))
         .unwrap_or_default();
-    let channel = app
-        .cache()
-        .guild_of(channel_id)
-        .and_then(|guild| guild.channel_name(channel_id).map(str::to_owned))
-        .unwrap_or_else(|| message.channel_id.clone());
+    let channel =
+        app.cache().guild_of(channel_id).and_then(|guild| guild.channel_name(channel_id).map(str::to_owned)).unwrap_or_else(|| message.channel_id.clone());
     json!({
         "at": text::timestamp(message.created_at),
         "attachments": message.attachments.iter().map(|file| file.name.as_str()).collect::<Vec<_>>(),

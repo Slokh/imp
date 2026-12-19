@@ -35,12 +35,7 @@ async fn follow(start: &str) -> Result<Fetched, String> {
         if addresses.is_empty() || !addresses.iter().all(|address| public(address.ip())) {
             return Err(format!("{host} is not a public address"));
         }
-        let client = Client::builder()
-            .redirect(Policy::none())
-            .no_proxy()
-            .resolve_to_addrs(&host, &addresses)
-            .build()
-            .map_err(|error| error.to_string())?;
+        let client = Client::builder().redirect(Policy::none()).no_proxy().resolve_to_addrs(&host, &addresses).build().map_err(|error| error.to_string())?;
         let mut response = client.get(checked.as_str()).header("user-agent", AGENT).send().await.map_err(|error| error.to_string())?;
         let status = response.status();
         if status.is_redirection() {
@@ -54,7 +49,8 @@ async fn follow(start: &str) -> Result<Fetched, String> {
         if response.content_length().is_some_and(|length| length > MAX_BYTES as u64) {
             return Err("The file is larger than 20 MB".into());
         }
-        let kind = response.headers().get("content-type").and_then(|value| value.to_str().ok()).map(|kind| kind.split(';').next().unwrap_or(kind).trim().to_owned());
+        let kind =
+            response.headers().get("content-type").and_then(|value| value.to_str().ok()).map(|kind| kind.split(';').next().unwrap_or(kind).trim().to_owned());
         let mut bytes = Vec::new();
         while let Some(chunk) = response.chunk().await.map_err(|error| error.to_string())? {
             bytes.extend_from_slice(&chunk);
@@ -128,8 +124,22 @@ mod tests {
         let ok = |text: &str| public(text.parse().unwrap());
         assert!(ok("93.184.215.14") && ok("1.1.1.1") && ok("2606:4700::1111"));
         for blocked in [
-            "127.0.0.1", "10.43.0.1", "172.20.1.1", "192.168.1.1", "169.254.169.254", "100.100.1.1", "0.0.0.0", "224.0.0.1",
-            "::1", "::", "::ffff:127.0.0.1", "::ffff:169.254.169.254", "fd00::1", "fe80::1", "ff02::1", "64:ff9b::a9fe:a9fe",
+            "127.0.0.1",
+            "10.43.0.1",
+            "172.20.1.1",
+            "192.168.1.1",
+            "169.254.169.254",
+            "100.100.1.1",
+            "0.0.0.0",
+            "224.0.0.1",
+            "::1",
+            "::",
+            "::ffff:127.0.0.1",
+            "::ffff:169.254.169.254",
+            "fd00::1",
+            "fe80::1",
+            "ff02::1",
+            "64:ff9b::a9fe:a9fe",
         ] {
             assert!(!ok(blocked), "{blocked}");
         }

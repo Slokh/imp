@@ -56,17 +56,15 @@ impl Images {
                     "contents": [{ "parts": parts, "role": "user" }],
                     "generationConfig": { "responseModalities": ["IMAGE", "TEXT"], "imageConfig": { "aspectRatio": aspect, "imageSize": SIZE } },
                 });
-                self.client
-                    .post(format!("{GEMINI}/{}:generateContent", self.model))
-                    .header("x-goog-api-key", self.key.as_str())
-                    .json(&body)
-                    .send()
+                self.client.post(format!("{GEMINI}/{}:generateContent", self.model)).header("x-goog-api-key", self.key.as_str()).json(&body).send()
             }
             Backend::OpenRouter => {
                 let mut content = vec![json!({ "type": "text", "text": prompt })];
-                content.extend(references.iter().map(|(mime, bytes)| {
-                    json!({ "type": "image_url", "image_url": { "url": format!("data:{mime};base64,{}", text::base64(bytes)) } })
-                }));
+                content.extend(
+                    references
+                        .iter()
+                        .map(|(mime, bytes)| json!({ "type": "image_url", "image_url": { "url": format!("data:{mime};base64,{}", text::base64(bytes)) } })),
+                );
                 let body = json!({
                     "model": self.model,
                     "modalities": ["image", "text"],

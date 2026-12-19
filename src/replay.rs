@@ -115,7 +115,9 @@ pub async fn run(app: Arc<App>, agents: Arc<Agents>, options: Options) -> Result
             _ => tie += 1,
         }
         // Kept in imp.events, so results outlive the pod (scripts/debug.sh replay-results).
-        crate::log(json!({ "event": "replay.turn", "run": run, "request": turn.pending.request_id, "asked": turn.asked.chars().take(300).collect::<String>(), "before": turn.reply.chars().take(600).collect::<String>(), "after": reply.chars().take(600).collect::<String>(), "verdict": verdict }));
+        crate::log(
+            json!({ "event": "replay.turn", "run": run, "request": turn.pending.request_id, "asked": turn.asked.chars().take(300).collect::<String>(), "before": turn.reply.chars().take(600).collect::<String>(), "after": reply.chars().take(600).collect::<String>(), "verdict": verdict }),
+        );
     }
     crate::log(json!({ "event": "replay.summary", "run": run, "before_better": a, "after_better": b, "tie": tie, "judge_cost": cost }));
     // Kept lines are saved in the background: give them a moment before the process exits.
@@ -130,4 +132,3 @@ pub struct Sampled {
     pub asked: String,
     pub reply: String,
 }
-

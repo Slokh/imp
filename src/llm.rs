@@ -1,5 +1,6 @@
 //! One-off calls to the model imp runs on, on that model's own provider: Anthropic's Messages
-//! API for Claude, Gemini's API for Gemini, OpenRouter's chat API for any other model. Web
+//! API for Claude, Gemini's API for Gemini, OpenAI's Responses API for GPT and OpenRouter's chat
+//! API for any other model. Web
 //! search, page reads, the archive readers and replay's judge all go through here, so a turn
 //! never pays a second model and switching models switches all of them.
 

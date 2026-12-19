@@ -158,12 +158,7 @@ const IN_FLIGHT: usize = 128;
 /// How long a cell runs before it yields. A web search takes up to a minute, so a
 /// shorter yield makes the model spend whole calls on `wait` with nothing to read.
 const CELL_YIELD: Duration = Duration::from_secs(90);
-const CELL_GUARD: CellGuard = CellGuard {
-    calls_per_tool: 2_000,
-    refused_before_stop: 50,
-    failing_streak: 10,
-    failing_stall: Duration::from_secs(600),
-};
+const CELL_GUARD: CellGuard = CellGuard { calls_per_tool: 2_000, refused_before_stop: 50, failing_streak: 10, failing_stall: Duration::from_secs(600) };
 pub async fn runtime(app: &Arc<App>, schema_suffix: &str) -> Result<(Nanocode, SessionStore), String> {
     let store = crate::postgres::sessions(&app.config.database_url, schema_suffix).await?;
     let runtime = build(app, &store, &app.config.model).await?;
@@ -181,12 +176,8 @@ pub async fn fallback(app: &Arc<App>, store: &SessionStore) -> Result<Option<(Na
 async fn build(app: &Arc<App>, store: &SessionStore, model: &Model) -> Result<Nanocode, String> {
     let factory_app = Arc::clone(app);
     let client = nanocode::ClaudeClient::with_api_key(app.config.endpoint.clone(), app.config.api_key.clone());
-    let claude = ClaudeHarness::new(client).configure_for(|_, builder| {
-        Ok(builder
-            .cache_five_minutes()
-            .refusal_fallback_scope(RefusalFallbackScope::Off)
-            .steer_preempts_model(true))
-    });
+    let claude = ClaudeHarness::new(client)
+        .configure_for(|_, builder| Ok(builder.cache_five_minutes().refusal_fallback_scope(RefusalFallbackScope::Off).steer_preempts_model(true)));
     let builder = Nanocode::builder()
         .claude(claude)
         .workspace(std::env::temp_dir())
@@ -205,14 +196,15 @@ async fn build(app: &Arc<App>, store: &SessionStore, model: &Model) -> Result<Na
         Model::Gemini(model) => {
             use nanocode::antigravity::{AntigravityHarness, Auth, Endpoint, GoogleBuilder, Route};
             let key = app.config.gemini_key.clone().ok_or("GEMINI_API_KEY is required for a Gemini model")?;
-            let harness = AntigravityHarness::new().endpoint(Endpoint {
-                base_url: "https://generativelanguage.googleapis.com".to_owned(),
-                auth: Auth::ApiKey(key),
-                user_agent: "imp".to_owned(),
-                route: Route::GeminiApi,
-                notice: None,
-            })
-            .sender(Arc::new(GeminiSender(nanocode_http::Client::builder().build().map_err(|error| error.to_string())?)));
+            let harness = AntigravityHarness::new()
+                .endpoint(Endpoint {
+                    base_url: "https://generativelanguage.googleapis.com".to_owned(),
+                    auth: Auth::ApiKey(key),
+                    user_agent: "imp".to_owned(),
+                    route: Route::GeminiApi,
+                    notice: None,
+                })
+                .sender(Arc::new(GeminiSender(nanocode_http::Client::builder().build().map_err(|error| error.to_string())?)));
             builder.google(harness).harness_model(AntigravityHarness::selection(model.clone())).thinking(thinking).build_async().await
         }
         Model::OpenAi(model) => {
@@ -229,30 +221,23 @@ async fn build(app: &Arc<App>, store: &SessionStore, model: &Model) -> Result<Na
                 .model(model)
                 .build()
                 .map_err(|error| error.to_string())?;
-            builder
-                .openai(nanocode::CodexHarness::new(client))
-                .for_backend::<nanocode::Codex>()
-                .model(model)
-                .thinking(thinking)
-                .build_async()
-                .await
+            builder.openai(nanocode::CodexHarness::new(client)).for_backend::<nanocode::Codex>().model(model).thinking(thinking).build_async().await
         }
     }
     .map_err(|error| error.to_string())
 }
 
 /// Sends Gemini's requests, logging any that fail with the endpoint and Google's answer, so an
-/// error such as a 403 says which call it was. IMP_GEMINI_DEBUG names a folder to keep failed bodies in.
+/// error such as a 403 says which call it was.
 struct GeminiSender(nanocode_http::Client);
 
 impl nanocode_http::layer::Sender for GeminiSender {
-    fn send(&self, request: nanocode_http::layer::Request) -> nanocode_http::layer::BoxFuture<'_, Result<nanocode_http::layer::Response, nanocode_http::layer::Error>> {
+    fn send(
+        &self,
+        request: nanocode_http::layer::Request,
+    ) -> nanocode_http::layer::BoxFuture<'_, Result<nanocode_http::layer::Response, nanocode_http::layer::Error>> {
         Box::pin(async move {
             let url = request.url.split('?').next().unwrap_or_default().to_owned();
-            let body = match std::env::var("IMP_GEMINI_DEBUG") {
-                Ok(_) => request.body.collect().await.ok(),
-                Err(_) => None,
-            };
             let mut response = nanocode_http::ClientSender::new(&self.0).send(request).await?;
             if response.status.is_success() {
                 return Ok(response);
@@ -268,9 +253,6 @@ impl nanocode_http::layer::Sender for GeminiSender {
                 "status": response.status.as_u16(),
                 "answer": String::from_utf8_lossy(&answer).chars().take(2000).collect::<String>(),
             }));
-            if let (Ok(folder), Some(body)) = (std::env::var("IMP_GEMINI_DEBUG"), body) {
-                let _ = std::fs::write(format!("{folder}/request-{}.json", now()), &body[..]);
-            }
             let body: nanocode_http::layer::Body = Box::pin(nanocode_sync::stream::iter(vec![Ok(answer)]));
             Ok(nanocode_http::layer::Response::new(response.status, response.headers, body))
         })
@@ -278,9 +260,7 @@ impl nanocode_http::layer::Sender for GeminiSender {
 }
 
 fn session_tools(app: &Arc<App>, session: &str) -> Result<Tools, ToolsBuildError> {
-    let (root, workspace) = app
-        .workspace(session)
-        .map_err(|error| ToolsBuildError::HostInitialization(error.to_string()))?;
+    let (root, workspace) = app.workspace(session).map_err(|error| ToolsBuildError::HostInitialization(error.to_string()))?;
     let mut builder = nanocode::claude::host_tools(root, Arc::new(workspace.clone()), Arc::new(workspace))?
         .into_builder()
         .nested_call_limit(IN_FLIGHT)
@@ -311,9 +291,9 @@ pub fn session_id(channel: Id, thread: &str, model: &str, generation: u32) -> St
         return format!("imp-{channel}-{thread}-{:08x}", fingerprint(&base));
     }
     let name = format!("imp-{channel}-{thread}-{:08x}", fingerprint(&format!("{base}\n{model}")));
-    let hash = name.bytes().fold(0x6c62_272e_07bb_0142_62b8_2175_6295_c58d_u128, |hash, byte| {
-        (hash ^ u128::from(byte)).wrapping_mul(0x0000_0000_0100_0000_0000_0000_0000_013b)
-    });
+    let hash = name
+        .bytes()
+        .fold(0x6c62_272e_07bb_0142_62b8_2175_6295_c58d_u128, |hash, byte| (hash ^ u128::from(byte)).wrapping_mul(0x0000_0000_0100_0000_0000_0000_0000_013b));
     let bits = (hash & !(0xf_u128 << 76) & !(0x3_u128 << 62)) | (0x7_u128 << 76) | (0x2_u128 << 62);
     let hex = format!("{bits:032x}");
     format!("{}-{}-{}-{}-{}", &hex[..8], &hex[8..12], &hex[12..16], &hex[16..20], &hex[20..])
@@ -664,10 +644,7 @@ impl Agents {
         let mut seen = Seen::default();
         let outcome = async {
             let prompt = input(&turn.prompt, &turn.images);
-            let started = agent
-                .prompt(PromptRequest::new(prompt).request_id(key))
-                .await
-                .map_err(|error| error.to_string())?;
+            let started = agent.prompt(PromptRequest::new(prompt).request_id(key)).await.map_err(|error| error.to_string())?;
             running.lock().expect("running lock").control = Some(started.control());
 
             let mut result = std::pin::pin!(started.result());
@@ -681,7 +658,9 @@ impl Agents {
                 seen.observe(&event);
             }
             let result = result.map_err(|error| error.to_string())?;
-            crate::log(json!({ "event": "turn.completed", "session": session, "channel": channel, "request": request, "cost": seen.cost, "tools": seen.tools }));
+            crate::log(
+                json!({ "event": "turn.completed", "session": session, "channel": channel, "request": request, "cost": seen.cost, "tools": seen.tools }),
+            );
             Ok::<_, String>(result.final_message().to_owned())
         }
         .await;
@@ -719,10 +698,7 @@ impl Agents {
             Some(_) => runtime.open_session(session).await.map_err(|error| format!("{UNRESUMABLE}{error}"))?,
             None => runtime.spawn().session_id(session).build().await.map_err(|error| error.to_string())?,
         };
-        agent
-            .set_auto_compact_token_limit(Some(self.app.config.compact_at))
-            .await
-            .map_err(|error| error.to_string())?;
+        agent.set_auto_compact_token_limit(Some(self.app.config.compact_at)).await.map_err(|error| error.to_string())?;
         Ok(Live { agent, events })
     }
 
@@ -950,7 +926,13 @@ impl Agents {
             channel_id: schedule.channel_id.clone(),
             images: Vec::new(),
             prompt,
-            request_id: format!("s{}.{}.{}{}", schedule.id, schedule.due_at, schedule.author_id, schedule.pings.iter().map(|ping| format!("_{ping}")).collect::<String>()),
+            request_id: format!(
+                "s{}.{}.{}{}",
+                schedule.id,
+                schedule.due_at,
+                schedule.author_id,
+                schedule.pings.iter().map(|ping| format!("_{ping}")).collect::<String>()
+            ),
             thread_id: thread,
         };
         crate::log(json!({ "event": "schedule.run", "schedule": schedule.id, "request": turn.request_id, "late_ms": now - schedule.due_at }));
@@ -1055,17 +1037,13 @@ impl Agents {
         let _ = db.save_notes_seen(session, &shown).await;
         Some(match shown.is_empty() {
             true => "<server_notes>No notes are kept now.</server_notes>".to_owned(),
-            false => format!("<server_notes>Notes people here asked you to keep, oldest first, as [id] note. These replace any notes shown earlier.\n{shown}\n</server_notes>"),
+            false => format!(
+                "<server_notes>Notes people here asked you to keep, oldest first, as [id] note. These replace any notes shown earlier.\n{shown}\n</server_notes>"
+            ),
         })
     }
 
-    async fn prompt(
-        &self,
-        message: &DiscordMessage,
-        stored: &crate::db::Message,
-        session: &str,
-        ancestors: &[crate::db::Message],
-    ) -> (String, Vec<String>) {
+    async fn prompt(&self, message: &DiscordMessage, stored: &crate::db::Message, session: &str, ancestors: &[crate::db::Message]) -> (String, Vec<String>) {
         let channel = message.channel_id.get();
         let me = self.app.cache().me.map(|id| id.to_string()).unwrap_or_default();
         let created = stored.created_at;
@@ -1134,10 +1112,7 @@ impl Agents {
 /// skipping what the session has already seen and its own replies.
 fn context(recent: Vec<crate::db::Message>, ancestors: &[crate::db::Message], seen: Option<i64>, me: &str, limit: usize) -> Vec<crate::db::Message> {
     let mut chat = recent;
-    let unseen = ancestors
-        .iter()
-        .filter(|entry| seen.is_none_or(|seen| entry.created_at > seen && entry.author_id != me))
-        .take(limit);
+    let unseen = ancestors.iter().filter(|entry| seen.is_none_or(|seen| entry.created_at > seen && entry.author_id != me)).take(limit);
     for entry in unseen {
         if !chat.iter().any(|known| known.id == entry.id) {
             chat.push(entry.clone());
@@ -1220,7 +1195,10 @@ pub async fn fix_links(app: &App, text: &str) -> String {
     for (span, id) in links {
         let canonical = match db.message(&id).await.ok().flatten() {
             Some(message) => message.guild_id.map(|guild| format!("https://discord.com/channels/{guild}/{}/{id}", message.channel_id)),
-            None => id.parse::<Id>().ok().and_then(|channel| app.cache().guild_of(channel).map(|guild| format!("https://discord.com/channels/{}/{channel}", guild.id))),
+            None => id
+                .parse::<Id>()
+                .ok()
+                .and_then(|channel| app.cache().guild_of(channel).map(|guild| format!("https://discord.com/channels/{}/{channel}", guild.id))),
         };
         fixed.push_str(&text[last..span.start]);
         match canonical {
