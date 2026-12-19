@@ -1697,7 +1697,12 @@ async fn attach(turn: &Turn, input: &Value) -> Result<Value, String> {
     let mut files = turn.files.lock().expect("files lock");
     // generate_image attaches its result already; the same bytes go out once.
     if let Some(same) = files.iter().find(|file| file.bytes == bytes) {
-        return Ok(json!({ "attached": same.name, "bytes": size, "note": "Already attached to this reply" }));
+        // Attaching generate_image's latest result on purpose keeps it: a later redo won't replace it.
+        let mut generated = turn.generated.lock().expect("generated lock");
+        if generated.as_deref() == Some(same.name.as_str()) {
+            *generated = None;
+        }
+        return Ok(json!({ "attached": same.name, "bytes": size, "note": "Already attached to this reply; a later generate_image won't replace it" }));
     }
     files.push(File { bytes, name: name.clone() });
     Ok(json!({ "attached": name, "bytes": size }))

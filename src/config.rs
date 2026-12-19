@@ -86,6 +86,9 @@ impl Config {
     }
 
     pub fn load(env: impl Fn(&str) -> Option<String>) -> Result<Self, String> {
+        // A value pasted or piped into a secret often ends in a newline, which makes an API key
+        // an invalid header (Google answered 403 ACCESS_DENIED): every value is trimmed.
+        let env = |name: &str| env(name).map(|value| value.trim().to_owned());
         let required = |name: &str| env(name).filter(|value| !value.is_empty()).ok_or(format!("{name} is required"));
         let number = |name: &str, default: u64| match env(name).filter(|value| !value.is_empty()) {
             None => Ok(default),
@@ -140,5 +143,27 @@ impl Config {
             return Err(format!("IMP_MODEL {} needs OPENROUTER_API_KEY", config.model.id()));
         }
         Ok(config)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn trims_values_so_a_trailing_newline_cannot_break_a_key() {
+        let config = Config::load(|name| match name {
+            "ANTHROPIC_API_KEY" => Some("sk-ant-x\n".into()),
+            "GEMINI_API_KEY" => Some(" key\r\n".into()),
+            "DATABASE_URL" => Some("postgres://u@h/d".into()),
+            "DISCORD_TOKEN" => Some("t\n".into()),
+            "IMP_MODEL" => Some("gemini-helium\n".into()),
+            _ => None,
+        })
+        .unwrap();
+        assert_eq!(config.api_key, "sk-ant-x");
+        assert_eq!(config.gemini_key.as_deref(), Some("key"));
+        assert_eq!(config.discord_token, "t");
+        assert_eq!(config.model, Model::Gemini("gemini-helium".into()));
     }
 }
