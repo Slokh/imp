@@ -8,7 +8,7 @@
 #   scripts/debug.sh turns [n]              the latest n turns (default 20): status, session, message
 #   scripts/debug.sh message <link|id>      one message: its reply chain, turn, session, prompt and reply
 #   scripts/debug.sh session <id> [n]       a session's turns and last n log events (default 40); <id> may be a message ID
-#   scripts/debug.sh feedback [n]           the latest n issues people reported through report_issue (default 20)
+#   scripts/debug.sh feedback [n|all [n]]   open issues people reported through report_issue (default 20); all adds resolved ones
 #   scripts/debug.sh credits                the API key's balance, spend today, this week and month, and days left
 #   scripts/debug.sh costs [since]          what turns cost (default 1d): by day, channel and person, tool, and the costliest turns
 #   scripts/debug.sh review <ms|since>      every turn since a checkpoint (epoch ms) or span, by reply chain: replied-to, ask, reply, status, cost
@@ -168,16 +168,17 @@ $(session_sql "$req" 40 "$req")" | run
     sql "$(session_sql "$target" "$n" "")" | run
     ;;
   feedback)
-    n=${2:-20}
+    # Open reports by default; "all" includes resolved ones and how each was resolved.
+    n=${2:-20} where="WHERE resolved IS NULL"
+    [ "$n" = all ] && { n=${3:-50}; where=""; }
     [[ "$n" =~ ^[0-9]+$ ]] || exit 64
-    sql "SELECT id, to_timestamp(created_at / 1000.0) AS at, channel_id, author_id, request_id, text FROM imp.feedback ORDER BY id DESC LIMIT $n" | run
+    sql "SELECT id, to_timestamp(created_at / 1000.0) AS at, channel_id, author_id, request_id, text, resolved FROM imp.feedback $where ORDER BY id DESC LIMIT $n" | run
     ;;
   credits)
     # The key's balance and spend from OpenRouter; the key is read on the host and never printed.
     run <<'EOF'
-key=$(k exec deploy/imp -- printenv ANTHROPIC_API_KEY)
-url=$(k exec deploy/imp -- printenv IMP_ANTHROPIC_URL || true)
-case "$url" in *openrouter.ai*) ;; *) echo "imp is not on OpenRouter ($url): no balance to read"; exit 0 ;; esac
+key=$(k exec deploy/imp -- printenv OPENROUTER_API_KEY || true)
+[ -n "$key" ] || { echo "imp has no OPENROUTER_API_KEY: no balance to read"; exit 0; }
 credits=$(curl -sf -H "Authorization: Bearer $key" https://openrouter.ai/api/v1/credits)
 curl -sf -H "Authorization: Bearer $key" https://openrouter.ai/api/v1/key | jq -r --argjson c "$credits" '.data as $k | $c.data as $a |
   ($a.total_credits - $a.total_usage) as $left |

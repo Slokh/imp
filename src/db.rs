@@ -78,7 +78,7 @@ pub struct PendingTurn {
 
 pub type Result<T> = std::result::Result<T, String>;
 
-const SCHEMA: [&str; 45] = [
+const SCHEMA: [&str; 46] = [
     "CREATE TABLE IF NOT EXISTS messages (
        id TEXT PRIMARY KEY,
        guild_id TEXT,
@@ -192,6 +192,8 @@ const SCHEMA: [&str; 45] = [
        text TEXT NOT NULL,
        created_at BIGINT NOT NULL
      )",
+    // How a report was dealt with (a PR, or why nothing changed); open while null.
+    "ALTER TABLE feedback ADD COLUMN IF NOT EXISTS resolved TEXT",
     // A reply chain's session generation: bumped when its session can't go on (a model refusal
     // or a session that won't resume), so the chain's next turn starts a fresh session.
     "CREATE TABLE IF NOT EXISTS generations (thread TEXT PRIMARY KEY, generation BIGINT NOT NULL)",
