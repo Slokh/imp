@@ -1430,7 +1430,7 @@ async fn switch_model(app: &App, turn: &Turn, input: &Value) -> Result<Value, St
 }
 
 /// Whether OpenRouter lists a model id, so a typo can't leave imp on a model that fails every turn.
-async fn openrouter_has(id: &str) -> Result<bool, String> {
+pub(crate) async fn openrouter_has(id: &str) -> Result<bool, String> {
     let client = nanocode_http::Client::builder().build().map_err(|error| error.to_string())?;
     let request = client.get("https://openrouter.ai/api/v1/models").send();
     let response = nanocode_executor::timeout(std::time::Duration::from_secs(20), request)
