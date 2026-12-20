@@ -71,6 +71,8 @@ const REFUSED: &str = "The model I run on refused that one, so I couldn't answer
 const REFUSAL: &str = "the model refused";
 /// Starts the error of a saved session that no longer opens.
 const UNRESUMABLE: &str = "session would not resume: ";
+/// nanocode's refusal to start a turn while an earlier one in the session is unfinished.
+const BLOCKED: &str = "is blocked by unfinished operation";
 
 /// Why a turn moves to a fresh session (see Agents::fresh).
 enum Fresh {
@@ -540,7 +542,9 @@ impl Agents {
             }
             let why = match &outcome {
                 Err(error) if refused(error) => Some(Fresh::Refused),
-                Err(error) if error.starts_with(UNRESUMABLE) => Some(Fresh::Unresumable),
+                // A turn that failed mid-run leaves its durable operation unfinished, and nanocode then
+                // refuses every later turn in that session: the chain moves to a fresh one instead.
+                Err(error) if error.starts_with(UNRESUMABLE) || error.contains(BLOCKED) => Some(Fresh::Unresumable),
                 Err(error) if transient(error) && self.backup.is_some() => Some(Fresh::Overloaded),
                 _ => None,
             };
