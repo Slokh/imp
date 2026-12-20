@@ -530,27 +530,28 @@ impl Agents {
             let typing = self.typing(channel);
             let (eyes, eyed) = self.eyes(channel, &turn.request_id);
             let mut outcome = self.run(&self.runtime, &session, &turn.request_id, &turn, &mut live, &running).await;
-            if let Err(error) = &outcome
-                && transient(error)
-            {
-                crate::log(json!({ "event": "turn.retry", "request": turn.request_id, "error": error }));
-                if let Some(open) = live.take() {
-                    let _ = open.agent.shutdown().await;
-                }
-                nanocode_executor::sleep(retry_after(error)).await;
-                outcome = self.run(&self.runtime, &session, &format!("{}.retry", turn.request_id), &turn, &mut live, &running).await;
-            }
+            // A failed turn leaves its durable operation unfinished, and nanocode then refuses every
+            // later operation in that session, a retry of the same turn included. So a turn that
+            // can't finish where it is reruns once in a fresh session: on the fallback model when
+            // refused, on the same model through OpenRouter (or, without one, again on the main
+            // model after the provider's wait) when the provider is overloaded.
             let why = match &outcome {
                 Err(error) if refused(error) => Some(Fresh::Refused),
-                // A turn that failed mid-run leaves its durable operation unfinished, and nanocode then
-                // refuses every later turn in that session: the chain moves to a fresh one instead.
                 Err(error) if error.starts_with(UNRESUMABLE) || error.contains(BLOCKED) => Some(Fresh::Unresumable),
-                Err(error) if transient(error) && self.backup.is_some() => Some(Fresh::Overloaded),
+                Err(error) if transient(error) => Some(Fresh::Overloaded),
                 _ => None,
             };
             if let (Some(why), Err(error)) = (why, &outcome) {
                 if let Some(open) = live.take() {
                     let _ = open.agent.shutdown().await;
+                }
+                if matches!(why, Fresh::Overloaded) {
+                    crate::log(
+                        json!({ "event": "turn.retry", "request": turn.request_id, "error": error, "backup": self.backup.as_ref().map(|(_, model)| model) }),
+                    );
+                    if self.backup.is_none() {
+                        nanocode_executor::sleep(retry_after(error)).await;
+                    }
                 }
                 outcome = self.fresh(channel, &turn, &running, why).await.map_err(|again| format!("{error}; then {again}"));
             }
