@@ -176,7 +176,10 @@ async fn gemini(config: &Config, client: &Client, model: &str, ask: &Ask<'_>) ->
     for page in candidate["urlContextMetadata"]["urlMetadata"].as_array().into_iter().flatten() {
         out.source(page["retrievedUrl"].as_str(), None);
     }
-    crate::log(json!({ "event": "llm.usage", "model": model, "usage": reply["usageMetadata"] }));
+    let usage = &reply["usageMetadata"];
+    let output = usage["candidatesTokenCount"].as_u64().unwrap_or(0) + usage["thoughtsTokenCount"].as_u64().unwrap_or(0);
+    out.cost = list_price(model, usage["promptTokenCount"].as_u64().unwrap_or(0), output).unwrap_or_default();
+    crate::log(json!({ "event": "llm.usage", "model": model, "usage": usage }));
     Ok(out)
 }
 
@@ -243,6 +246,18 @@ async fn openrouter(config: &Config, client: &Client, model: &str, ask: &Ask<'_>
     Ok(out)
 }
 
+/// What a call cost at list price, in USD, for models whose provider reports tokens but no
+/// dollars. Input is counted at the uncached rate (an upper bound when part was cached), and
+/// output includes thinking tokens. None for a model without a known price.
+pub fn list_price(model: &str, input_tokens: u64, output_tokens: u64) -> Option<f64> {
+    // USD per million tokens (input, output), from the provider's pricing page.
+    let (input, output) = match model.trim_start_matches("models/") {
+        "gemini-helium" => (1.50, 7.50),
+        _ => return None,
+    };
+    Some((input_tokens as f64 * input + output_tokens as f64 * output) / 1_000_000.0)
+}
+
 /// Routes a model to where it runs: Claude on the Anthropic endpoint, Gemini on Google's API and
 /// GPT on OpenAI's when there's a key for them, anything else on OpenRouter.
 pub fn route(model: Model, gemini_key: bool, openai_key: bool) -> Model {
@@ -280,5 +295,12 @@ mod tests {
         assert_eq!(route(gpt, false, false), Model::OpenRouter("openai/gpt-6.3-astra".into()));
         assert!(matches!(route(Model::OpenRouter("anthropic/claude-opus-5.5".into()), false, false), Model::Claude(_)));
         assert_eq!(route(Model::OpenRouter("x-ai/grok-4.7".into()), true, true), Model::OpenRouter("x-ai/grok-4.7".into()));
+    }
+
+    #[test]
+    fn prices_gemini_calls_from_tokens() {
+        assert_eq!(list_price("gemini-helium", 1_000_000, 1_000_000), Some(9.0));
+        assert_eq!(list_price("models/gemini-helium", 2_000, 0), Some(0.003));
+        assert_eq!(list_price("some-model", 10, 10), None);
     }
 }

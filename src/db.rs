@@ -1004,8 +1004,10 @@ const TRACE_TRANSCRIPT: &str = r#"WITH entries AS (
   SELECT id, CASE body->>'type' WHEN 'message' THEN body->>'role' WHEN 'reasoning' THEN 'assistant' WHEN 'custom_tool_call' THEN 'assistant'
                                 WHEN 'function_call' THEN 'assistant' ELSE 'tool' END AS role,
     CASE body->>'type'
-      WHEN 'message' THEN (SELECT string_agg(c->>'text', E'\n') FROM jsonb_array_elements(body->'content') c)
-      WHEN 'reasoning' THEN '[thinking] ' || coalesce((SELECT string_agg(c->>'text', E'\n') FROM jsonb_array_elements(coalesce(body->'content', '[]')) c), '')
+      WHEN 'message' THEN CASE jsonb_typeof(body->'content') WHEN 'array' THEN (
+        SELECT string_agg(c->>'text', E'\n') FROM jsonb_array_elements(body->'content') c) ELSE body->>'content' END
+      WHEN 'reasoning' THEN '[thinking] ' || coalesce(CASE jsonb_typeof(body->'content') WHEN 'array' THEN (
+        SELECT string_agg(c->>'text', E'\n') FROM jsonb_array_elements(body->'content') c) ELSE body->>'content' END, '')
       WHEN 'custom_tool_call' THEN '[' || (body->>'name') || '] ' || (body->>'input')
       WHEN 'function_call' THEN '[' || (body->>'name') || '] ' || (body->>'arguments')
       ELSE '[result] ' || CASE jsonb_typeof(body->'output') WHEN 'array' THEN (

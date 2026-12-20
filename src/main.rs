@@ -33,7 +33,7 @@ use crate::{app::App, config::Config, db::Db, discord::Rest};
 /// Log lines worth keeping past the pod go here, to be saved in `imp.events`.
 static EVENTS: OnceLock<mpsc::Sender<(i64, String, String)>> = OnceLock::new();
 /// Lines too frequent and too ordinary to keep.
-const ROUTINE: [&str; 6] = ["crawl.channel", "catchup.done", "turn.completed", "web.call", "image.call", "backfill.guild"];
+const ROUTINE: [&str; 8] = ["crawl.channel", "catchup.done", "turn.completed", "web.call", "image.call", "backfill.guild", "llm.call", "llm.usage"];
 
 pub fn log(value: Value) {
     let now = agent::now();
@@ -143,7 +143,8 @@ async fn run(backfill: bool, mut replay: Option<replay::Options>) -> Result<(), 
     }
     let (runtime, sessions) = agent::runtime(&app, suffix).await?;
     let fallback = agent::fallback(&app, &sessions).await?;
-    let agents = agent::Agents::new(Arc::clone(&app), (runtime, sessions), fallback);
+    let backup = agent::backup(&app, &sessions).await?;
+    let agents = agent::Agents::new(Arc::clone(&app), (runtime, sessions), fallback, backup);
     if !quiet {
         agents.run_schedules();
     }

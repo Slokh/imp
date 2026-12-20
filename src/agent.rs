@@ -71,6 +71,13 @@ const REFUSED: &str = "The model I run on refused that one, so I couldn't answer
 const REFUSAL: &str = "the model refused";
 /// Starts the error of a saved session that no longer opens.
 const UNRESUMABLE: &str = "session would not resume: ";
+
+/// Why a turn moves to a fresh session (see Agents::fresh).
+enum Fresh {
+    Refused,
+    Unresumable,
+    Overloaded,
+}
 /// Added to a turn retried in a fresh session, whose earlier context is gone.
 const FRESH: &str = "(This conversation moved to a fresh session, so earlier turns aren't shown. Read the chain with discord_read if you need them.)";
 const RETRY_AFTER: Duration = Duration::from_secs(20);
@@ -101,7 +108,22 @@ const TRIGGER_COOLDOWN: i64 = 60 * 60_000;
 
 /// A failure that clears up on its own: credits held by requests still in flight, rate limits, overload.
 fn transient(error: &str) -> bool {
-    ["in-flight requests", "HTTP 429", "HTTP 500", "HTTP 502", "HTTP 503", "HTTP 504", "HTTP 529", "overloaded"].iter().any(|sign| error.contains(sign))
+    [
+        "in-flight requests",
+        "HTTP 429",
+        "HTTP 500",
+        "HTTP 502",
+        "HTTP 503",
+        "HTTP 504",
+        "HTTP 529",
+        "overloaded",
+        "returned 429",
+        "returned 500",
+        "returned 503",
+        "high demand",
+    ]
+    .iter()
+    .any(|sign| error.contains(sign))
 }
 
 /// The model declined the request (Claude's stop_reason=refusal), which a retry in the same session won't change.
@@ -127,6 +149,8 @@ pub struct Agents {
     runtime: Nanocode,
     /// Where a refused turn is retried, with its model id (see fallback).
     fallback: Option<(Nanocode, String)>,
+    /// The same model through OpenRouter, where a turn goes when its provider stays overloaded (see backup).
+    backup: Option<(Nanocode, String)>,
     store: SessionStore,
     sessions: Mutex<HashMap<String, Handle>>,
     intakes: Mutex<HashMap<Id, unbounded::Sender<DiscordMessage>>>,
@@ -167,6 +191,35 @@ pub async fn runtime(app: &Arc<App>, schema_suffix: &str) -> Result<(Nanocode, S
 
 /// The runtime a turn moves to when the main model refuses it: another model family, so the
 /// same request isn't refused again for the same reason. None when IMP_FALLBACK_MODEL is unset.
+/// The main model through OpenRouter, for a turn whose own provider stays overloaded after a
+/// retry (Google's 503 "high demand"): OpenRouter reaches the model on other capacity. None when
+/// the main model already runs there, there's no OpenRouter key, or OpenRouter doesn't list it.
+pub async fn backup(app: &Arc<App>, store: &SessionStore) -> Result<Option<(Nanocode, String)>, String> {
+    if app.config.openrouter_key.is_none() {
+        return Ok(None);
+    }
+    let id = match &app.config.model {
+        Model::Claude(model) => format!("anthropic/{}", dotted(model.as_str())),
+        Model::Gemini(model) => format!("google/{model}"),
+        Model::OpenAi(model) => format!("openai/{model}"),
+        Model::OpenRouter(_) => return Ok(None),
+    };
+    if !crate::tools::openrouter_has(&id).await.unwrap_or(false) {
+        crate::log(json!({ "event": "backup.unlisted", "model": id }));
+        return Ok(None);
+    }
+    let runtime = build(app, store, &Model::OpenRouter(id.clone())).await?;
+    Ok(Some((runtime, id)))
+}
+
+/// A Claude id as OpenRouter writes it: the version's last dash is a dot (claude-opus-5-5 is claude-opus-5.5).
+fn dotted(id: &str) -> String {
+    match id.rsplit_once('-') {
+        Some((head, tail)) if tail.bytes().all(|b| b.is_ascii_digit()) && head.ends_with(|c: char| c.is_ascii_digit()) => format!("{head}.{tail}"),
+        _ => id.to_owned(),
+    }
+}
+
 pub async fn fallback(app: &Arc<App>, store: &SessionStore) -> Result<Option<(Nanocode, String)>, String> {
     let Some(model) = app.config.fallback_model.clone() else { return Ok(None) };
     let runtime = build(app, store, &model).await?;
@@ -322,8 +375,22 @@ pub fn fingerprint(text: &str) -> u32 {
 }
 
 impl Agents {
-    pub fn new(app: Arc<App>, (runtime, store): (Nanocode, SessionStore), fallback: Option<(Nanocode, String)>) -> Arc<Self> {
-        Arc::new(Self { app, runtime, fallback, sessions: Mutex::new(HashMap::new()), intakes: Mutex::new(HashMap::new()), asked: Mutex::default(), store })
+    pub fn new(
+        app: Arc<App>,
+        (runtime, store): (Nanocode, SessionStore),
+        fallback: Option<(Nanocode, String)>,
+        backup: Option<(Nanocode, String)>,
+    ) -> Arc<Self> {
+        Arc::new(Self {
+            app,
+            runtime,
+            fallback,
+            backup,
+            sessions: Mutex::new(HashMap::new()),
+            intakes: Mutex::new(HashMap::new()),
+            asked: Mutex::default(),
+            store,
+        })
     }
 
     /// The session a reply chain's turns run in now.
@@ -471,13 +538,17 @@ impl Agents {
                 nanocode_executor::sleep(retry_after(error)).await;
                 outcome = self.run(&self.runtime, &session, &format!("{}.retry", turn.request_id), &turn, &mut live, &running).await;
             }
-            if let Err(error) = &outcome
-                && (refused(error) || error.starts_with(UNRESUMABLE))
-            {
+            let why = match &outcome {
+                Err(error) if refused(error) => Some(Fresh::Refused),
+                Err(error) if error.starts_with(UNRESUMABLE) => Some(Fresh::Unresumable),
+                Err(error) if transient(error) && self.backup.is_some() => Some(Fresh::Overloaded),
+                _ => None,
+            };
+            if let (Some(why), Err(error)) = (why, &outcome) {
                 if let Some(open) = live.take() {
                     let _ = open.agent.shutdown().await;
                 }
-                outcome = self.fresh(channel, &turn, &running, refused(error)).await.map_err(|again| format!("{error}; then {again}"));
+                outcome = self.fresh(channel, &turn, &running, why).await.map_err(|again| format!("{error}; then {again}"));
             }
             typing.abort();
             eyes.abort();
@@ -593,21 +664,24 @@ impl Agents {
     }
 
     /// Answers a turn in a fresh session after its own can't go on: the chain moves to a new
-    /// generation, so later turns start fresh too. A refused turn runs on the fallback model
-    /// when one is set; a session that won't resume runs again on the main one.
+    /// generation, so later turns start fresh too. A refused turn runs on the fallback model when
+    /// one is set, an overloaded one on the same model through OpenRouter, and a session that won't
+    /// resume runs again on the main one.
     async fn fresh(
         self: &Arc<Self>,
         channel: Id,
         turn: &PendingTurn,
         running: &Mutex<Running>,
-        refusal: bool,
+        why: Fresh,
     ) -> Result<(String, Vec<crate::discord::rest::File>), String> {
         let generation = self.app.next_generation(channel, &turn.thread_id).await;
-        let (runtime, model) = match (refusal, &self.fallback) {
-            (true, Some((runtime, model))) => (runtime, model.as_str()),
-            (true, None) => return Err(format!("{REFUSAL} and no fallback model is set")),
-            (false, _) => (&self.runtime, self.app.config.model.id()),
+        let (runtime, model) = match (&why, &self.fallback, &self.backup) {
+            (Fresh::Refused, Some((runtime, model)), _) => (runtime, model.as_str()),
+            (Fresh::Refused, None, _) => return Err(format!("{REFUSAL} and no fallback model is set")),
+            (Fresh::Overloaded, _, Some((runtime, model))) => (runtime, model.as_str()),
+            _ => (&self.runtime, self.app.config.model.id()),
         };
+        let refusal = matches!(why, Fresh::Refused);
         let session = session_id(channel, &turn.thread_id, model, generation);
         crate::log(json!({ "event": "turn.fresh", "request": turn.request_id, "session": session, "refusal": refusal, "model": model }));
         self.app.place(&session, channel, &turn.thread_id);
@@ -665,7 +739,7 @@ impl Agents {
         }
         .await;
         let spent = self.app.web.take_spent(session);
-        let cost = seen.cost.as_ref().and_then(Value::as_f64);
+        let cost = seen.cost.as_ref().and_then(Value::as_f64).or(seen.priced);
         // A replay reruns real turns: its cost must not overwrite theirs.
         if (cost.is_some() || spent > 0.0) && !self.app.config.dry {
             let tools = seen.tools.join(",");
@@ -1134,6 +1208,9 @@ fn input(prompt: &str, images: &[String]) -> Prompt {
 #[derive(Default)]
 struct Seen {
     cost: Option<Value>,
+    /// What the run's model calls cost by list price, for providers that report tokens but no
+    /// dollars (Gemini's API): used when the run reports no cost of its own.
+    priced: Option<f64>,
     steered: Vec<String>,
     tools: Vec<String>,
 }
@@ -1141,13 +1218,20 @@ struct Seen {
 impl Seen {
     fn observe(&mut self, event: &nanocode::agent::events::AgentEvent) {
         use nanocode::agent::events::AgentEventKind;
-        if !matches!(event.kind, AgentEventKind::RunCompleted | AgentEventKind::ToolCall | AgentEventKind::RunSteered) {
+        if !matches!(event.kind, AgentEventKind::RunCompleted | AgentEventKind::ToolCall | AgentEventKind::RunSteered | AgentEventKind::ModelCallCompleted) {
             return;
         }
         let payload: Value = serde_json::from_str(event.payload.get()).unwrap_or_default();
         match event.kind {
             AgentEventKind::RunCompleted => self.cost = payload.get("cost_usd").cloned(),
             AgentEventKind::RunSteered => self.steered.extend(payload["message_id"].as_str().map(str::to_owned)),
+            AgentEventKind::ModelCallCompleted => {
+                let usage = &payload["usage"];
+                let (input, output) = (usage["input_tokens"].as_u64().unwrap_or(0), usage["output_tokens"].as_u64().unwrap_or(0));
+                if let Some(cost) = payload["model"].as_str().and_then(|model| crate::llm::list_price(model, input, output)) {
+                    *self.priced.get_or_insert(0.0) += cost;
+                }
+            }
             _ => self.tools.extend(payload["tool"].as_str().map(str::to_owned)),
         }
     }
