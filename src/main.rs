@@ -1,4 +1,5 @@
 mod agent;
+mod ambient;
 mod app;
 mod archive;
 mod config;
@@ -139,6 +140,7 @@ async fn run(backfill: bool, mut replay: Option<replay::Options>) -> Result<(), 
     }
     app.load_generations(app.db().generations().await?);
     app.load_maintainer(app.db().setting("maintainer").await?);
+    app.load_ambient(app.db().setting("ambient").await?);
     if let Some(connected) = mercator::Mercator::new(&app.config, app.db().setting("mercator_oauth").await?)? {
         let _ = app.mercator.set(connected);
     }
@@ -194,7 +196,12 @@ async fn run(backfill: bool, mut replay: Option<replay::Options>) -> Result<(), 
                 }
                 if !quiet {
                     let triggers = Arc::clone(&agents);
-                    nanocode_executor::spawn(async move { triggers.on_message(&stored).await });
+                    nanocode_executor::spawn(async move {
+                        triggers.on_message(&stored).await;
+                        if !addressed {
+                            triggers.ambient(&stored).await;
+                        }
+                    });
                 }
             }
             DispatchEvent::MessageUpdate(message) if message.guild_id.is_some() => {

@@ -81,7 +81,7 @@ pub struct PendingTurn {
 
 pub type Result<T> = std::result::Result<T, String>;
 
-const SCHEMA: [&str; 51] = [
+const SCHEMA: [&str; 53] = [
     "CREATE TABLE IF NOT EXISTS messages (
        id TEXT PRIMARY KEY,
        guild_id TEXT,
@@ -225,6 +225,9 @@ const SCHEMA: [&str; 51] = [
        updated_by TEXT NOT NULL,
        PRIMARY KEY (guild_id, key)
      )",
+    // Ambient chime-ins imp made, for their rate limits (ambient.rs); each start drops those over two days old.
+    "CREATE TABLE IF NOT EXISTS chimes (guild_id TEXT NOT NULL, channel_id TEXT NOT NULL, at BIGINT NOT NULL)",
+    "DELETE FROM chimes WHERE at < (extract(epoch FROM now() - interval '2 days') * 1000)::bigint",
 ];
 
 /// Schedules one server may keep at once.
@@ -721,6 +724,43 @@ impl Db {
             )
             .await?;
         Ok(rows.iter().map(to_stored).collect())
+    }
+
+    pub async fn save_chime(&self, guild: &str, channel: &str, at: i64) -> Result<()> {
+        self.query(
+            SqlAccess::Write,
+            "imp.save_chime",
+            "INSERT INTO chimes (guild_id, channel_id, at) VALUES ($1, $2, $3::bigint)",
+            &[guild, channel, &at.to_string()],
+        )
+        .await
+        .map(drop)
+    }
+
+    /// A server's chimes since a time, as (channel, at).
+    pub async fn chimes_since(&self, guild: &str, after: i64) -> Result<Vec<(String, i64)>> {
+        let rows = self
+            .query(
+                SqlAccess::Read,
+                "imp.chimes",
+                "SELECT channel_id, at::text FROM chimes WHERE guild_id = $1 AND at > $2::bigint",
+                &[guild, &after.to_string()],
+            )
+            .await?;
+        Ok(rows.iter().map(|row| (text(row, 0), number(row, 1).unwrap_or_default())).collect())
+    }
+
+    /// How many messages people (not bots) posted in a channel after a time, counting up to 100.
+    pub async fn humans_since(&self, channel: &str, after: i64) -> Result<i64> {
+        let rows = self
+            .query(
+                SqlAccess::Read,
+                "imp.humans_since",
+                "SELECT count(*)::text FROM (SELECT 1 FROM messages WHERE channel_id = $1 AND NOT bot AND created_at > $2::bigint LIMIT 100) people",
+                &[channel, &after.to_string()],
+            )
+            .await?;
+        Ok(rows.first().and_then(|row| number(row, 0)).unwrap_or(0))
     }
 
     /// A person's zone and where it came from (set or guess), when known.
@@ -1466,6 +1506,15 @@ mod tests {
             .unwrap();
             assert_eq!(db.store_set("g2", "1001", &entry("one-more", "1", "u1", 1), &here).await.unwrap(), Err(Unset::Full));
             assert_eq!(db.store_set("g2", "1001", &entry("k1", "2", "u1", 1), &here).await.unwrap(), Ok(()));
+            db.save_chime("g1", "1001", 50).await.unwrap();
+            db.save_chime("g2", "1001", 60).await.unwrap();
+            assert_eq!(db.chimes_since("g1", 0).await.unwrap(), [("1001".to_owned(), 50)]);
+            assert!(db.chimes_since("g1", 50).await.unwrap().is_empty());
+            let mut robot = message("13", "1001", "beep", 13);
+            robot.bot = true;
+            db.save_message(&robot).await.unwrap();
+            assert_eq!(db.humans_since("1001", 0).await.unwrap(), 1);
+            assert_eq!(db.humans_since("1001", 10).await.unwrap(), 0);
             db.save_notes_seen("s", "a").await.unwrap();
             assert_eq!(db.notes_seen("s").await.unwrap(), "a");
 

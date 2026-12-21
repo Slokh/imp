@@ -176,6 +176,10 @@ pub struct Agents {
     /// Recent messages addressed to imp. Each gets its own turn, so a later turn's catch-up
     /// on the channel leaves them out rather than answering them a second time.
     asked: Mutex<VecDeque<String>>,
+    /// Servers with an ambient gate running, so two messages at once can't both chime in.
+    chiming: Mutex<std::collections::HashSet<String>>,
+    /// When the ambient gate last looked at each channel.
+    gated: Mutex<HashMap<String, i64>>,
 }
 
 #[derive(Clone)]
@@ -418,6 +422,8 @@ impl Agents {
             sessions: Mutex::new(HashMap::new()),
             intakes: Mutex::new(HashMap::new()),
             asked: Mutex::default(),
+            chiming: Mutex::default(),
+            gated: Mutex::default(),
             store,
         })
     }
@@ -961,6 +967,72 @@ impl Agents {
                 self.run_schedule(channel, &schedule, None, Some(seen), now).await;
             }
         }
+    }
+
+    /// Maybe chimes in on a message nobody addressed to imp (ambient.rs): only where the maintainer
+    /// turned it on, for a sample of people's messages, within the rate limits, and only when one
+    /// model call says the moment clearly calls for a reaction or a short reply.
+    pub async fn ambient(self: &Arc<Self>, message: &crate::db::Message) {
+        let Ok(channel) = message.channel_id.parse::<Id>() else { return };
+        let roll = crate::memory::Rng::from_clock().next();
+        if crate::ambient::considered(message.bot, self.app.ambient_on(channel), roll).is_err() {
+            return;
+        }
+        let Some(guild) = message.guild_id.clone() else { return };
+        if !self.chiming.lock().expect("chiming lock").insert(guild.clone()) {
+            return;
+        }
+        if let Err(error) = self.chime(channel, &guild, message).await {
+            crate::log(json!({ "event": "ambient.failed", "channel": message.channel_id, "message": message.id, "error": error }));
+        }
+        self.chiming.lock().expect("chiming lock").remove(&guild);
+    }
+
+    async fn chime(&self, channel: Id, guild: &str, message: &crate::db::Message) -> Result<(), String> {
+        let db = self.app.db();
+        let at = now();
+        let chimes = db.chimes_since(guild, at - crate::ambient::DAY_MS).await?;
+        let last = chimes.iter().filter(|(chimed, _)| *chimed == message.channel_id).map(|(_, at)| *at).max();
+        let humans = db.humans_since(&message.channel_id, last.unwrap_or(-1)).await?;
+        let gated = self.gated.lock().expect("gated lock").get(&message.channel_id).copied();
+        if let Err(skip) = crate::ambient::allowed(&message.channel_id, at, &chimes, humans, gated) {
+            crate::log(json!({ "event": "ambient.considered", "channel": message.channel_id, "message": message.id, "skip": skip.as_str() }));
+            return Ok(());
+        }
+        self.gated.lock().expect("gated lock").insert(message.channel_id.clone(), at);
+        let recent = db.recent(&message.channel_id, None, Some(message.created_at + 1), crate::ambient::SHOWN).await?;
+        let readable = self.app.cache().searchable(channel).unwrap_or_else(|| vec![channel.to_string()]);
+        let notes = db.notes_before(&readable, i64::MAX).await.unwrap_or_default();
+        let rules: Vec<String> = notes.iter().filter(|note| note.kind == crate::memory::Kind::Rule).map(|note| format!("- {}", note.text)).collect();
+        let name = self.app.cache().my_name.clone();
+        let system = crate::ambient::system(&name, &self.emojis(channel).await, &rules.join("\n"));
+        let user = recent.iter().map(|entry| text::render(entry, "chat")).collect::<Vec<_>>().join("\n");
+        let reply = crate::llm::ask(&self.app.config, crate::llm::Ask { system: &system, user, max_tokens: 200, web: None }).await?;
+        let gate = crate::ambient::parse(&reply.text);
+        let decided = match &gate {
+            crate::ambient::Gate::None => "none",
+            crate::ambient::Gate::React(_) => "react",
+            crate::ambient::Gate::Reply(_) => "reply",
+        };
+        crate::log(json!({ "event": "ambient.considered", "channel": message.channel_id, "message": message.id, "decided": decided, "cost": reply.cost }));
+        let request: Id = message.id.parse().map_err(|_| "bad message id")?;
+        match gate {
+            crate::ambient::Gate::None => return Ok(()),
+            crate::ambient::Gate::React(emoji) => self.app.rest.react(channel, request, &emoji).await.map_err(|error| error.to_string())?,
+            crate::ambient::Gate::Reply(line) => {
+                let payload = json!({
+                    "allowed_mentions": { "parse": [], "replied_user": false },
+                    "content": line,
+                    "enforce_nonce": true,
+                    "message_reference": { "fail_if_not_exists": false, "message_id": message.id },
+                    "nonce": format!("a{request}"),
+                });
+                self.app.rest.send(channel, &payload, &[]).await.map_err(|error| error.to_string())?;
+            }
+        }
+        db.save_chime(guild, &message.channel_id, at).await?;
+        crate::log(json!({ "event": "ambient.posted", "channel": message.channel_id, "message": message.id, "kind": decided }));
+        Ok(())
     }
 
     /// Sends a post schedule's text as written, with no model turn. It may ping whoever

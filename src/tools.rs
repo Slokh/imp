@@ -117,6 +117,11 @@ fn output_schema(name: &str) -> Value {
         }
         "report_issue" => json!({ "type": "object", "properties": { "id": { "type": "string" } } }),
         "switch_model" => json!({ "type": "object", "properties": { "model": { "type": "string" }, "switched": { "type": "boolean" } } }),
+        "ambient" => json!({ "type": "object", "properties": {
+            "channel": { "type": "string" },
+            "on": { "type": "boolean" },
+            "channels": { "type": "array", "items": { "type": "string" }, "description": "The channels in this server where ambient chime-ins are on." },
+        } }),
         "fetch_url" => {
             json!({ "type": "object", "properties": { "path": { "type": "string" }, "bytes": { "type": "integer" }, "type": { "type": ["string", "null"] } } })
         }
@@ -480,6 +485,20 @@ fn definitions() -> Vec<(&'static str, &'static str, Value)> {
             }),
         ),
         (
+            "ambient",
+            "Ambient chime-ins: in a channel where they're on, you now and then react to or briefly answer a message nobody addressed to you, when the moment \
+             clearly calls for it (at most once per channel every 2 hours and 6 times a day per server). They're off unless your maintainer turns them on. \
+             status says where they're on; on and off change a channel (this one when left out), and only your maintainer can: for anyone else it fails, so say only they can.",
+            json!({
+                "type": "object",
+                "properties": {
+                    "action": { "type": "string", "enum": ["status", "on", "off"] },
+                    "channel": { "type": "string", "description": "For on and off: a channel name, #mention or id; this channel when left out." },
+                },
+                "required": ["action"],
+            }),
+        ),
+        (
             "server_memory",
             "Keep a short note for later conversations in this server, list them all, or forget one. Remember only what someone asks you to remember, or a lasting fact, \
              preference, running joke or decision they clearly want kept, and pick its kind: rule for a boundary, preference or lasting fact that must always apply \
@@ -629,6 +648,7 @@ async fn dispatch(app: &App, turn: &Turn, name: &str, input: &Value) -> Result<V
         "fetch_url" => fetch_url(turn, input).await,
         "report_issue" => report_issue(app, turn, input).await,
         "switch_model" => switch_model(app, turn, input).await,
+        "ambient" => ambient(app, turn, input).await,
         "imp_debug" => debug(app, turn, input).await,
         "attach_file" => attach(turn, input).await,
         "crop_image" => crop_image(turn, input).await,
@@ -1556,12 +1576,7 @@ async fn switch_model(app: &App, turn: &Turn, input: &Value) -> Result<Value, St
     if string(input, "action") != Some("switch") {
         return Ok(json!({ "model": current, "switched": false }));
     }
-    let maintainer = {
-        let cache = app.cache();
-        cache.guild_of(turn.channel).map(|guild| app.maintainer_of(guild).to_string())
-    };
-    let asker = requester(app, turn).await.map(|message| message.author_id);
-    if maintainer.is_none() || asker != maintainer {
+    if !by_maintainer(app, turn).await {
         return Err("Only the maintainer can switch the model".into());
     }
     let wanted = string(input, "model").ok_or("model is required to switch")?.trim();
@@ -1586,6 +1601,42 @@ async fn switch_model(app: &App, turn: &Turn, input: &Value) -> Result<Value, St
     let model = if saved.is_empty() { "the deploy default".to_owned() } else { saved };
     crate::log(json!({ "event": "model.switched", "from": current, "to": model, "request": turn.request }));
     Ok(json!({ "model": model, "switched": true }))
+}
+
+/// Whether the person this turn answers is imp's maintainer.
+async fn by_maintainer(app: &App, turn: &Turn) -> bool {
+    let maintainer = {
+        let cache = app.cache();
+        cache.guild_of(turn.channel).map(|guild| app.maintainer_of(guild).to_string())
+    };
+    let asker = requester(app, turn).await.map(|message| message.author_id);
+    maintainer.is_some() && asker == maintainer
+}
+
+/// Says where ambient chime-ins are on in this server, or turns them on or off for a channel (the maintainer only).
+async fn ambient(app: &App, turn: &Turn, input: &Value) -> Result<Value, String> {
+    let names = |channels: Vec<Id>| -> Vec<String> {
+        let cache = app.cache();
+        let Some(guild) = cache.guild_of(turn.channel) else { return Vec::new() };
+        channels.into_iter().filter_map(|id| guild.channel_name(id).map(|name| format!("#{name}"))).collect()
+    };
+    let on = match string(input, "action") {
+        Some("status") => return Ok(json!({ "channels": names(app.ambient_channels()) })),
+        Some("on") => true,
+        Some("off") => false,
+        _ => return Err("action must be status, on or off".into()),
+    };
+    if !by_maintainer(app, turn).await {
+        return Err("Only the maintainer can turn ambient chime-ins on or off".into());
+    }
+    let target = match string(input, "channel") {
+        Some(reference) => app.cache().guild_of(turn.channel).and_then(|guild| guild.find_channel(reference)).ok_or(format!("No channel {reference} here"))?,
+        None => turn.channel,
+    };
+    let saved = app.set_ambient(target, on);
+    app.db().save_setting("ambient", &saved).await?;
+    crate::log(json!({ "event": "ambient.set", "channel": target, "on": on, "request": turn.request }));
+    Ok(json!({ "channel": names(vec![target]).pop().unwrap_or_else(|| target.to_string()), "on": on, "channels": names(app.ambient_channels()) }))
 }
 
 /// Whether OpenRouter lists a model id, so a typo can't leave imp on a model that fails every turn.

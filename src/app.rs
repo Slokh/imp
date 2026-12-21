@@ -41,6 +41,8 @@ pub struct App {
     maintainer: Mutex<Option<u64>>,
     /// Each reply chain's session generation ("channel:thread"), loaded on start.
     generations: Mutex<HashMap<String, u32>>,
+    /// The channels the maintainer turned ambient chime-ins on for (the ambient setting), loaded on start.
+    ambient: Mutex<std::collections::BTreeSet<u64>>,
 }
 
 /// Who a scheduled turn runs for: the schedule's author, who it may ping, and whether
@@ -99,6 +101,7 @@ impl App {
             scheduled: Mutex::new(HashMap::new()),
             generations: Mutex::new(HashMap::new()),
             maintainer: Mutex::new(None),
+            ambient: Mutex::default(),
             replay_times: Mutex::new(HashMap::new()),
             restart: std::sync::atomic::AtomicBool::new(false),
         }
@@ -156,6 +159,31 @@ impl App {
 
     pub fn load_maintainer(&self, saved: Option<String>) {
         *self.maintainer.lock().expect("maintainer lock") = saved.and_then(|id| id.trim().parse().ok());
+    }
+
+    /// The ambient setting: channel ids separated by spaces.
+    pub fn load_ambient(&self, saved: Option<String>) {
+        *self.ambient.lock().expect("ambient lock") = saved.unwrap_or_default().split_whitespace().filter_map(|id| id.parse().ok()).collect();
+    }
+
+    pub fn ambient_on(&self, channel: Id) -> bool {
+        self.ambient.lock().expect("ambient lock").contains(&channel)
+    }
+
+    /// The channels ambient is on for.
+    pub fn ambient_channels(&self) -> Vec<Id> {
+        self.ambient.lock().expect("ambient lock").iter().copied().collect()
+    }
+
+    /// Turns ambient on or off for a channel, returning the setting to save.
+    pub fn set_ambient(&self, channel: Id, on: bool) -> String {
+        let mut channels = self.ambient.lock().expect("ambient lock");
+        if on {
+            channels.insert(channel);
+        } else {
+            channels.remove(&channel);
+        }
+        channels.iter().map(Id::to_string).collect::<Vec<_>>().join(" ")
     }
 
     pub fn load_generations(&self, saved: Vec<(String, u32)>) {
