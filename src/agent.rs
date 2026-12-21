@@ -990,6 +990,9 @@ impl Agents {
     /// Checks a watch without the model: runs a turn and drops the watch when its condition holds
     /// or it expired, and otherwise keeps what it saw for the next check.
     async fn check_watch(self: &Arc<Self>, channel: Id, schedule: crate::db::Schedule, watch: &crate::watch::Watch, now: i64) {
+        if watch.op == crate::watch::Op::Live {
+            return self.check_live(channel, &schedule, watch, now).await;
+        }
         let result = if schedule.expires_at.is_some_and(|at| at <= now) {
             Some("watch=\"expired\"".to_owned())
         } else {
@@ -1015,6 +1018,65 @@ impl Agents {
             Ok(true) => self.run_schedule(channel, &schedule, None, Some(result), now).await,
             Ok(false) => {}
             Err(error) => crate::log(json!({ "event": "watch.unended", "schedule": schedule.id, "error": error })),
+        }
+    }
+
+    /// Keeps a live watch's message up to date without the model: posts it on the first check,
+    /// then edits it when the filled-in template changed, and marks it stopped when the watch expires.
+    async fn check_live(&self, channel: Id, schedule: &crate::db::Schedule, watch: &crate::watch::Watch, now: i64) {
+        let posted: Option<LivePost> = schedule.last_value.as_deref().and_then(|kept| serde_json::from_str(kept).ok());
+        if schedule.expires_at.is_some_and(|at| at <= now) {
+            if let Ok(true) = self.app.db().end_schedule(&schedule.id).await
+                && let Some(posted) = posted
+                && let Ok(message) = posted.message.parse::<Id>()
+            {
+                let ended = format!("{}\n-# Stopped updating.", posted.text);
+                let _ = self.app.rest.edit(channel, message, &ended.chars().take(2_000).collect::<String>()).await;
+            }
+            return crate::log(json!({ "event": "live.ended", "schedule": schedule.id }));
+        }
+        let outcome = match watch.live().await {
+            Ok(rendered) => match &posted {
+                Some(posted) if posted.text == rendered.text => Ok(None),
+                Some(posted) => {
+                    let message = posted.message.parse::<Id>().map_err(|_| "the live message id is unreadable".to_owned());
+                    match message {
+                        Ok(message) => self
+                            .app
+                            .rest
+                            .edit(channel, message, &rendered.text)
+                            .await
+                            .map(|()| Some((posted.message.clone(), rendered.text)))
+                            .map_err(|error| error.to_string()),
+                        Err(error) => Err(error),
+                    }
+                }
+                None => {
+                    let payload =
+                        json!({ "allowed_mentions": { "parse": [] }, "content": rendered.text, "enforce_nonce": true, "nonce": format!("l{}", schedule.id) });
+                    match self.app.rest.send(channel, &payload, &[]).await {
+                        Ok(sent) => Ok(Some((sent["id"].as_str().unwrap_or_default().to_owned(), rendered.text))),
+                        Err(error) => Err(error.to_string()),
+                    }
+                }
+            },
+            Err(error) => Err(error),
+        };
+        match outcome {
+            Ok(changed) => {
+                if let Some((message, text)) = changed {
+                    crate::log(json!({ "event": "live.updated", "schedule": schedule.id, "message": message }));
+                    let kept = serde_json::to_string(&LivePost { message, text }).unwrap_or_default();
+                    if let Err(error) = self.app.db().watched(&schedule.id, &kept).await {
+                        crate::log(json!({ "event": "watch.unsaved", "schedule": schedule.id, "error": error }));
+                    }
+                }
+                self.schedule_outcome(channel, &schedule.id, None).await;
+            }
+            Err(error) => {
+                crate::log(json!({ "event": "live.failed", "schedule": schedule.id, "error": error }));
+                self.schedule_outcome(channel, &schedule.id, Some(&error)).await;
+            }
         }
     }
 
@@ -1274,6 +1336,13 @@ fn taking_part(chat: &[crate::db::Message], message: &crate::db::Message) -> (Ve
         said.push('\n');
     }
     (people, said)
+}
+
+/// A live watch's message and the text it shows now, kept as the watch's last value.
+#[derive(serde::Deserialize, serde::Serialize)]
+struct LivePost {
+    message: String,
+    text: String,
 }
 
 /// What a session was last shown of the server notes: the rules, and the person notes and bits.

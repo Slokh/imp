@@ -1499,8 +1499,13 @@ mod tests {
             assert!(!db.cancel_schedule(&id, &["1002".to_owned()]).await.unwrap());
             assert!(db.cancel_schedule(&id, &allowed).await.unwrap());
             assert!(db.due_schedules(i64::MAX).await.unwrap().is_empty());
-            let watch =
-                crate::watch::Watch { url: "https://example.com/p".into(), path: Some("a.b".into()), op: crate::watch::Op::Above, value: Some("5".into()) };
+            let watch = crate::watch::Watch {
+                url: "https://example.com/p".into(),
+                path: Some("a.b".into()),
+                op: crate::watch::Op::Above,
+                value: Some("5".into()),
+                template: None,
+            };
             let id = db.add_schedule(&NewSchedule { watch: Some(&watch), expires_at: Some(900), ..new }, 1).await.unwrap().unwrap();
             db.watched(&id, "4").await.unwrap();
             let saved = db.due_schedules(150).await.unwrap().remove(0);

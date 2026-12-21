@@ -127,6 +127,7 @@ fn output_schema(name: &str) -> Value {
             "ping": { "type": "array", "items": { "type": "string" }, "description": "User ids the post may ping besides whoever scheduled it." },
             "schedules": { "type": "array", "items": { "type": "object" } },
             "cancelled": { "type": "boolean" },
+            "preview": { "type": ["string", "null"], "description": "For a live watch: the message as it would post now." },
         } }),
         "server_memory" => json!({ "type": "object", "properties": {
             "id": { "type": "string" },
@@ -407,7 +408,9 @@ fn definitions() -> Vec<(&'static str, &'static str, Value)> {
             "Schedule a turn of your own for later, in this channel or another one the asker can post in: a reminder, a recurring post (a daily question, a weekly recap) or something to check at a set time. \
              When it is due you get a turn with the prompt, and your reply is posted in that channel as a new message, which may ping whoever scheduled it and the people in ping. List or cancel the schedules in channels this one can read. \
              With watch, it instead checks a public URL every every_minutes without you and gives you a turn only once the condition holds (then it ends), \
-             or when it expires: for \"tell me when the price passes X\", \"when the game ends\" or \"when this page changes\".",
+             or when it expires: for \"tell me when the price passes X\", \"when the game ends\" or \"when this page changes\". \
+             A watch with op live is a live dashboard instead (a game score, a price, a status): it posts one message and edits it in place every every_minutes \
+             (1 to 60) with its template filled from the JSON reply, without you, for up to expires_in_hours (3 when left out, at most 12).",
             json!({
                 "type": "object",
                 "properties": {
@@ -415,19 +418,21 @@ fn definitions() -> Vec<(&'static str, &'static str, Value)> {
                     "channel": { "type": "string", "description": "For create: a channel name, #mention or id to post in; this channel when left out." },
                     "ping": { "type": "array", "items": { "type": "string" }, "maxItems": 25, "description": "For create: names, @mentions or user ids of the people the post may ping, besides whoever scheduled it." },
                     "at": { "type": "string", "description": "When it first runs, for create: an ISO time with its UTC offset, such as 2026-12-09T09:00:00-05:00. Now when left out for a watch." },
-                    "every_minutes": { "type": "integer", "minimum": crate::watch::MIN_EVERY_MINUTES, "maximum": 527_040, "description": "Repeat this often (1440 is daily, 10080 weekly), at least 60, or 5 for a watch; once when left out. Required for a watch." },
+                    "every_minutes": { "type": "integer", "minimum": 1, "maximum": 527_040, "description": "Repeat this often (1440 is daily, 10080 weekly), at least 60, or 5 for a watch, or 1 to 60 for a live watch; once when left out. Required for a watch." },
                     "watch": {
                         "type": "object",
                         "description": "For create: check a public URL each run and wake only when this holds. Find a JSON API for the data first (fetch_url or web_fetch) and test the path on its reply.",
                         "properties": {
                             "url": { "type": "string", "description": "A public http(s) URL, ideally a JSON API." },
                             "path": { "type": "string", "description": "Dotted path to the value in a JSON reply, such as bitcoin.usd or events.0.status.type.completed; the whole page when left out." },
-                            "op": { "type": "string", "enum": ["above", "below", "equals", "contains", "changes"] },
+                            "op": { "type": "string", "enum": ["above", "below", "equals", "contains", "changes", "live"] },
                             "value": { "type": "string", "description": "What to compare with: a number for above and below, text for equals and contains (case-insensitive); none for changes." },
+                            "template": { "type": "string", "maxLength": crate::watch::TEMPLATE_CHARS, "description": "For live: the message, with {{dotted.path}} placeholders filled from the JSON reply, such as \"**{{home.name}} {{home.score}} - {{away.score}} {{away.name}}** ({{clock}})\"." },
                         },
                         "required": ["url", "op"],
                     },
                     "expires_in_days": { "type": "integer", "minimum": 1, "maximum": crate::watch::MAX_DAYS, "description": "For a watch or on_message: give up after this many days (7 when left out). A watch gives you a turn when it does; on_message ends quietly." },
+                    "expires_in_hours": { "type": "integer", "minimum": 1, "maximum": crate::watch::LIVE_MAX_HOURS, "description": "For a live watch: stop updating after this many hours (3 when left out)." },
                     "post": { "type": "boolean", "description": "For create: post the prompt exactly as written when it's due, with no turn of yours. Best for plain reminders (\"game night starts in 30 minutes\"); write any pings as <@user_id>." },
                     "on_message": {
                         "type": "object",
@@ -1760,20 +1765,41 @@ async fn schedule(app: &App, turn: &Turn, input: &Value) -> Result<Value, String
             if due < now - 60_000 || due > now + YEAR_MS {
                 return Err(format!("at must be between now ({}) and a year from now", text::timestamp(now)));
             }
-            let least = match (&watch, &on_message) {
-                (Some(_), _) => crate::watch::MIN_EVERY_MINUTES,
-                (None, Some(_)) => TRIGGER_MIN_MINUTES,
-                (None, None) => MIN_EVERY_MINUTES,
+            let live = watch.as_ref().is_some_and(|watch| watch.op == crate::watch::Op::Live);
+            let (every, expires) = if live {
+                let (every, lasts) = crate::watch::live_timing(input["every_minutes"].as_i64(), input["expires_in_hours"].as_i64())?;
+                (Some(every), Some(due.max(now) + lasts))
+            } else {
+                let least = match (&watch, &on_message) {
+                    (Some(_), _) => crate::watch::MIN_EVERY_MINUTES,
+                    (None, Some(_)) => TRIGGER_MIN_MINUTES,
+                    (None, None) => MIN_EVERY_MINUTES,
+                };
+                let every = match input["every_minutes"].as_i64() {
+                    Some(minutes) if minutes < least => return Err(format!("every_minutes must be at least {least}")),
+                    Some(minutes) => Some(minutes * 60_000),
+                    None if watch.is_some() => return Err("every_minutes is required for a watch".into()),
+                    None => None,
+                };
+                let days = input["expires_in_days"].as_i64().unwrap_or(crate::watch::DEFAULT_DAYS).clamp(1, crate::watch::MAX_DAYS);
+                (every, (watch.is_some() || on_message.is_some()).then(|| due.max(now) + days * 24 * 3_600_000))
             };
-            let every = match input["every_minutes"].as_i64() {
-                Some(minutes) if minutes < least => return Err(format!("every_minutes must be at least {least}")),
-                Some(minutes) => Some(minutes * 60_000),
-                None if watch.is_some() => return Err("every_minutes is required for a watch".into()),
-                None => None,
+            // A live watch is checked once now, so a wrong path shows up before anything is posted.
+            let preview = match (&watch, live) {
+                (Some(watch), true) => {
+                    let rendered = watch.live().await?;
+                    if !rendered.missing.is_empty() {
+                        return Err(format!("nothing at {} in the reply; fix the template's paths", rendered.missing.join(", ")));
+                    }
+                    Some(rendered.text)
+                }
+                _ => None,
             };
-            let days = input["expires_in_days"].as_i64().unwrap_or(crate::watch::DEFAULT_DAYS).clamp(1, crate::watch::MAX_DAYS);
-            let expires = (watch.is_some() || on_message.is_some()).then(|| due.max(now) + days * 24 * 3_600_000);
-            let prompt = string(input, "prompt").ok_or("prompt is required to create")?;
+            let prompt = match string(input, "prompt") {
+                Some(prompt) => prompt,
+                None if live => "live dashboard",
+                None => return Err("prompt is required to create".into()),
+            };
             let target = target(app, turn, input).await?;
             let people = pings(app, turn, input)?;
             if let Some(parent) = &parent
@@ -1805,7 +1831,9 @@ async fn schedule(app: &App, turn: &Turn, input: &Value) -> Result<Value, String
                 json!({ "event": "schedule.created", "schedule": id, "every_ms": every, "watch": watch.is_some(), "on_message": on_message.is_some(), "post": new.post, "request": turn.request }),
             );
             let name = app.cache().guild_of(target).and_then(|guild| guild.channel_name(target).map(str::to_owned));
-            Ok(json!({ "id": id, "due": text::timestamp(new.due_at), "expires": expires.map(text::timestamp), "channel": name, "ping": people }))
+            Ok(
+                json!({ "id": id, "due": text::timestamp(new.due_at), "expires": expires.map(text::timestamp), "channel": name, "ping": people, "preview": preview }),
+            )
         }
         Some("list") => {
             let found = app.db().schedules(&channels).await?;
@@ -1824,7 +1852,11 @@ async fn schedule(app: &App, turn: &Turn, input: &Value) -> Result<Value, String
                         "on_message": schedule.on_message,
                         "prompt": schedule.prompt,
                         "watch": schedule.watch,
-                        "last_seen": schedule.watch.as_ref().filter(|watch| watch.path.is_some() || watch.op != crate::watch::Op::Changes).and(schedule.last_value.as_deref()),
+                        "last_seen": schedule
+                            .watch
+                            .as_ref()
+                            .filter(|watch| watch.op != crate::watch::Op::Live && (watch.path.is_some() || watch.op != crate::watch::Op::Changes))
+                            .and(schedule.last_value.as_deref()),
                         "expires": schedule.expires_at.map(text::timestamp),
                         "ping": schedule.pings,
                     })
