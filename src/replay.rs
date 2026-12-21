@@ -53,7 +53,9 @@ pub fn changes(name: &str, input: &Value) -> bool {
         "discord_poll" => action != "results",
         "discord_event" => matches!(action, "create" | "edit" | "cancel"),
         "schedule" => matches!(action, "create" | "cancel"),
-        "server_memory" => matches!(action, "remember" | "forget"),
+        "server_memory" => matches!(action, "remember" | "forget" | "nickname" | "boundary" | "lift"),
+        "server_store" => matches!(action, "set" | "delete"),
+        "ambient" => matches!(action, "on" | "off" | "pause"),
         "time_zone" => matches!(action, "set" | "clear"),
         _ => false,
     }

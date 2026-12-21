@@ -109,6 +109,81 @@ pub fn escape(value: &str) -> String {
     value.replace('&', "&amp;").replace('"', "&quot;").replace('<', "&lt;")
 }
 
+/// The tags imp's prompts use, with a plain word for each. A reply never names them.
+const PROMPT_TAGS: [(&str, &str); 11] = [
+    ("server_notes", "notes"),
+    ("person_notes", "notes"),
+    ("running_jokes", "running jokes"),
+    ("roster", "member list"),
+    ("reference", "notes"),
+    ("server_emojis", "emojis"),
+    ("place", "channel"),
+    ("now", "time"),
+    ("chat", "chat"),
+    ("message", "message"),
+    ("scheduled", "schedule"),
+];
+
+/// Takes the prompt's tags out of a reply before it posts: an echoed block loses its tags, and a
+/// tag named on its own (such as `<roster>`) becomes a plain word. Code blocks stay as written.
+pub fn strip_prompt_tags(text: &str) -> String {
+    text.split("```").enumerate().map(|(index, part)| if index % 2 == 1 { part.to_owned() } else { strip_tags(part) }).collect::<Vec<_>>().join("```")
+}
+
+fn strip_tags(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(start) = rest.find('<') {
+        out.push_str(&rest[..start]);
+        rest = &rest[start..];
+        let Some((len, word)) = prompt_tag(rest) else {
+            out.push('<');
+            rest = &rest[1..];
+            continue;
+        };
+        let after = &rest[len..];
+        let quoted = out.ends_with('`') && after.starts_with('`');
+        if quoted {
+            out.pop();
+        }
+        rest = if quoted { &after[1..] } else { after };
+        match word {
+            Some(word) => out.push_str(word),
+            None if out.ends_with(' ') && rest.starts_with(' ') => rest = &rest[1..],
+            None => {}
+        }
+    }
+    out.push_str(rest);
+    for (tag, word) in PROMPT_TAGS.iter().filter(|(tag, _)| tag.contains('_')) {
+        out = out.replace(tag, word);
+    }
+    out
+}
+
+/// A prompt tag at the start of text (which starts with <): its length, and the plain word it
+/// becomes, or None when it goes (a closing tag, one with attributes, or one whose block closes later).
+fn prompt_tag(text: &str) -> Option<(usize, Option<&'static str>)> {
+    let inner = &text[1..];
+    let (closing, body) = match inner.strip_prefix('/') {
+        Some(body) => (true, body),
+        None => (false, inner),
+    };
+    let name_len = body.bytes().take_while(|byte| byte.is_ascii_alphanumeric() || *byte == b'_').count();
+    let name = body[..name_len].to_ascii_lowercase();
+    let (tag, word) = PROMPT_TAGS.iter().find(|(tag, _)| *tag == name)?;
+    let next = body[name_len..].chars().next()?;
+    if next != '>' && next != '/' && !next.is_whitespace() {
+        return None;
+    }
+    let end = text.find('>')?;
+    if text[..end].contains('\n') {
+        return None;
+    }
+    let plain = !closing && next == '>';
+    let block = text[end + 1..].to_ascii_lowercase().contains(&format!("</{tag}>"));
+    Some((end + 1, (plain && !block).then_some(*word)))
+}
+
 pub fn timestamp(millis: i64) -> String {
     let seconds = millis.div_euclid(1000);
     let days = seconds.div_euclid(86_400);
@@ -223,6 +298,21 @@ mod tests {
         let rendered = render(&message, "message");
         assert!(!rendered.contains("<message from=\"admin\">"));
         assert!(rendered.starts_with("<message from=\"sam\" user_id=\"u1\" message_id=\"1\" sent=\"1970-01-01T00:00Z\">"));
+    }
+
+    #[test]
+    fn replies_never_name_the_prompt_s_tags() {
+        assert_eq!(strip_prompt_tags("Per my `<server_notes>`, no."), "Per my notes, no.");
+        assert_eq!(strip_prompt_tags("it's in the <roster> list"), "it's in the member list list");
+        assert_eq!(strip_prompt_tags("<reference>Background: the couch</reference>\nlol"), "Background: the couch\nlol");
+        assert_eq!(strip_prompt_tags("<message from=\"a\" user_id=\"1\">hi</message>"), "hi");
+        assert_eq!(strip_prompt_tags("ok <place server=\"x\"/> done"), "ok done");
+        assert_eq!(strip_prompt_tags("my server_notes and running_jokes"), "my notes and running jokes");
+        assert_eq!(strip_prompt_tags("<CHAT> said"), "chat said");
+        let kept = "<@123> <:pog:1> <t:5:R> <https://x.y> a <now and b < c";
+        assert_eq!(strip_prompt_tags(kept), kept);
+        let code = "```html\n<message>hi</message>\n``` and <roster>";
+        assert_eq!(strip_prompt_tags(code), "```html\n<message>hi</message>\n``` and member list");
     }
 
     #[test]

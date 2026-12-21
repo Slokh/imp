@@ -1,4 +1,5 @@
 mod agent;
+mod ambient;
 mod app;
 mod archive;
 mod config;
@@ -7,6 +8,7 @@ mod discord;
 mod fetch;
 mod image;
 mod llm;
+mod memory;
 mod mercator;
 mod postgres;
 mod reader;
@@ -102,6 +104,29 @@ async fn save_channels(app: &App, event: &DispatchEvent, created: Option<discord
     }
 }
 
+async fn save_reaction(app: &App, reaction: &twilight_model::gateway::GatewayReaction, added: bool) {
+    let saved = db::Reaction {
+        message_id: reaction.message_id.to_string(),
+        channel_id: reaction.channel_id.to_string(),
+        user_id: reaction.user_id.to_string(),
+        emoji: reaction_emoji(&reaction.emoji),
+        added,
+        at: agent::now(),
+    };
+    if let Err(error) = app.db().save_reaction(&saved).await {
+        log(json!({ "event": "reaction.unsaved", "message": saved.message_id, "error": error }));
+    }
+}
+
+/// A reaction's emoji as text: the unicode emoji, or a custom one as <:name:id>.
+fn reaction_emoji(emoji: &twilight_model::channel::message::EmojiReactionType) -> String {
+    use twilight_model::channel::message::EmojiReactionType;
+    match emoji {
+        EmojiReactionType::Unicode { name } => name.clone(),
+        EmojiReactionType::Custom { animated, id, name } => format!("<{}:{}:{id}>", if *animated { "a" } else { "" }, name.as_deref().unwrap_or("_")),
+    }
+}
+
 async fn run(backfill: bool, mut replay: Option<replay::Options>) -> Result<(), String> {
     if let Some(text) = replay.as_mut().and_then(|options| options.instructions.take()) {
         agent::use_instructions(text);
@@ -138,6 +163,8 @@ async fn run(backfill: bool, mut replay: Option<replay::Options>) -> Result<(), 
     }
     app.load_generations(app.db().generations().await?);
     app.load_maintainer(app.db().setting("maintainer").await?);
+    app.load_ambient(app.db().setting("ambient").await?);
+    app.load_pauses(app.db().setting("ambient_paused").await?);
     if let Some(connected) = mercator::Mercator::new(&app.config, app.db().setting("mercator_oauth").await?)? {
         let _ = app.mercator.set(connected);
     }
@@ -193,7 +220,12 @@ async fn run(backfill: bool, mut replay: Option<replay::Options>) -> Result<(), 
                 }
                 if !quiet {
                     let triggers = Arc::clone(&agents);
-                    nanocode_executor::spawn(async move { triggers.on_message(&stored).await });
+                    nanocode_executor::spawn(async move {
+                        triggers.on_message(&stored).await;
+                        if !addressed {
+                            triggers.ambient(&stored).await;
+                        }
+                    });
                 }
             }
             DispatchEvent::MessageUpdate(message) if message.guild_id.is_some() => {
@@ -208,6 +240,9 @@ async fn run(backfill: bool, mut replay: Option<replay::Options>) -> Result<(), 
                     let _ = app.db().delete_message(&id.to_string()).await;
                 }
             }
+            // Kept as signals for later; nothing acts on them yet.
+            DispatchEvent::ReactionAdd(reaction) if reaction.guild_id.is_some() && !app.config.dry => save_reaction(&app, &reaction.0, true).await,
+            DispatchEvent::ReactionRemove(reaction) if reaction.guild_id.is_some() && !app.config.dry => save_reaction(&app, &reaction.0, false).await,
             _ => {}
         }
 
@@ -254,4 +289,18 @@ async fn run(backfill: bool, mut replay: Option<replay::Options>) -> Result<(), 
     }
 
     gateway.await.map_err(|error| error.to_string())?
+}
+
+#[cfg(test)]
+mod tests {
+    use twilight_model::{channel::message::EmojiReactionType, id::Id};
+
+    #[test]
+    fn reactions_keep_their_emoji_as_written() {
+        assert_eq!(super::reaction_emoji(&EmojiReactionType::Unicode { name: "🔥".into() }), "🔥");
+        let custom = EmojiReactionType::Custom { animated: false, id: Id::new(42), name: Some("pog".into()) };
+        assert_eq!(super::reaction_emoji(&custom), "<:pog:42>");
+        let gone = EmojiReactionType::Custom { animated: true, id: Id::new(7), name: None };
+        assert_eq!(super::reaction_emoji(&gone), "<a:_:7>");
+    }
 }

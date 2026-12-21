@@ -117,6 +117,13 @@ fn output_schema(name: &str) -> Value {
         }
         "report_issue" => json!({ "type": "object", "properties": { "id": { "type": "string" } } }),
         "switch_model" => json!({ "type": "object", "properties": { "model": { "type": "string" }, "switched": { "type": "boolean" } } }),
+        "ambient" => json!({ "type": "object", "properties": {
+            "channel": { "type": "string" },
+            "on": { "type": "boolean" },
+            "paused_until": { "type": "string" },
+            "channels": { "type": "array", "items": { "type": "string" }, "description": "The channels in this server where ambient chime-ins are on." },
+            "paused": { "type": "array", "items": { "type": "object", "properties": { "channel": { "type": "string" }, "until": { "type": "string" } } } },
+        } }),
         "fetch_url" => {
             json!({ "type": "object", "properties": { "path": { "type": "string" }, "bytes": { "type": "integer" }, "type": { "type": ["string", "null"] } } })
         }
@@ -127,10 +134,39 @@ fn output_schema(name: &str) -> Value {
             "ping": { "type": "array", "items": { "type": "string" }, "description": "User ids the post may ping besides whoever scheduled it." },
             "schedules": { "type": "array", "items": { "type": "object" } },
             "cancelled": { "type": "boolean" },
+            "preview": { "type": ["string", "null"], "description": "For a live watch: the message as it would post now." },
         } }),
-        "server_memory" => {
-            json!({ "type": "object", "properties": { "id": { "type": "string" }, "remembered": { "type": "boolean" }, "forgot": { "type": "boolean" } } })
-        }
+        "server_memory" => json!({ "type": "object", "properties": {
+            "id": { "type": "string" },
+            "remembered": { "type": "boolean" },
+            "forgot": { "type": "boolean" },
+            "memories": { "type": "array", "items": { "type": "object", "properties": {
+                "id": { "type": "string" }, "text": { "type": "string" }, "aliases": { "type": "array", "items": { "type": "string" } },
+                "about": { "type": "array", "items": { "type": "string" } }, "join_only": { "type": "boolean" }, "sensitive": { "type": "boolean" },
+                "made": { "type": "string" }, "by": { "type": "string" },
+            } } },
+            "boundaries": { "type": "array", "items": { "type": "object", "properties": {
+                "user_id": { "type": "string" }, "kind": { "type": "string" }, "until": { "type": ["string", "null"], "description": "When a hold ends; null for a lasting boundary." },
+            } } },
+            "user_id": { "type": "string" },
+            "nicknames": { "type": "array", "items": { "type": "string" } },
+            "kind": { "type": "string" },
+            "set": { "type": "boolean" },
+            "lifted": { "type": "boolean" },
+            "until": { "type": ["string", "null"], "description": "When the hold ends; null when the boundary is lasting." },
+        } }),
+        "server_store" => json!({ "type": "object", "properties": {
+            "key": { "type": "string" },
+            "value": { "description": "The kept JSON value; null when the key isn't set." },
+            "updated": { "type": "string" },
+            "by": { "type": "string", "description": "The user id of whoever set it last." },
+            "saved": { "type": "boolean" },
+            "deleted": { "type": "boolean" },
+            "keys": { "type": "array", "items": { "type": "object", "properties": {
+                "key": { "type": "string" }, "value": { "description": "The value, when it is short; get the key for a long one." },
+                "bytes": { "type": "integer" }, "updated": { "type": "string" }, "by": { "type": "string" },
+            } } },
+        } }),
         "time_zone" => json!({ "type": "object", "properties": {
             "user_id": { "type": "string" },
             "zone": { "type": "string" },
@@ -388,7 +424,9 @@ fn definitions() -> Vec<(&'static str, &'static str, Value)> {
             "Schedule a turn of your own for later, in this channel or another one the asker can post in: a reminder, a recurring post (a daily question, a weekly recap) or something to check at a set time. \
              When it is due you get a turn with the prompt, and your reply is posted in that channel as a new message, which may ping whoever scheduled it and the people in ping. List or cancel the schedules in channels this one can read. \
              With watch, it instead checks a public URL every every_minutes without you and gives you a turn only once the condition holds (then it ends), \
-             or when it expires: for \"tell me when the price passes X\", \"when the game ends\" or \"when this page changes\".",
+             or when it expires: for \"tell me when the price passes X\", \"when the game ends\" or \"when this page changes\". \
+             A watch with op live is a live dashboard instead (a game score, a price, a status): it posts one message and edits it in place every every_minutes \
+             (1 to 60) with its template filled from the JSON reply, without you, for up to expires_in_hours (3 when left out, at most 12).",
             json!({
                 "type": "object",
                 "properties": {
@@ -396,19 +434,21 @@ fn definitions() -> Vec<(&'static str, &'static str, Value)> {
                     "channel": { "type": "string", "description": "For create: a channel name, #mention or id to post in; this channel when left out." },
                     "ping": { "type": "array", "items": { "type": "string" }, "maxItems": 25, "description": "For create: names, @mentions or user ids of the people the post may ping, besides whoever scheduled it." },
                     "at": { "type": "string", "description": "When it first runs, for create: an ISO time with its UTC offset, such as 2026-12-09T09:00:00-05:00. Now when left out for a watch." },
-                    "every_minutes": { "type": "integer", "minimum": crate::watch::MIN_EVERY_MINUTES, "maximum": 527_040, "description": "Repeat this often (1440 is daily, 10080 weekly), at least 60, or 5 for a watch; once when left out. Required for a watch." },
+                    "every_minutes": { "type": "integer", "minimum": 1, "maximum": 527_040, "description": "Repeat this often (1440 is daily, 10080 weekly), at least 60, or 5 for a watch, or 1 to 60 for a live watch; once when left out. Required for a watch." },
                     "watch": {
                         "type": "object",
                         "description": "For create: check a public URL each run and wake only when this holds. Find a JSON API for the data first (fetch_url or web_fetch) and test the path on its reply.",
                         "properties": {
                             "url": { "type": "string", "description": "A public http(s) URL, ideally a JSON API." },
                             "path": { "type": "string", "description": "Dotted path to the value in a JSON reply, such as bitcoin.usd or events.0.status.type.completed; the whole page when left out." },
-                            "op": { "type": "string", "enum": ["above", "below", "equals", "contains", "changes"] },
+                            "op": { "type": "string", "enum": ["above", "below", "equals", "contains", "changes", "live"] },
                             "value": { "type": "string", "description": "What to compare with: a number for above and below, text for equals and contains (case-insensitive); none for changes." },
+                            "template": { "type": "string", "maxLength": crate::watch::TEMPLATE_CHARS, "description": "For live: the message, with {{dotted.path}} placeholders filled from the JSON reply, such as \"**{{home.name}} {{home.score}} - {{away.score}} {{away.name}}** ({{clock}})\"." },
                         },
                         "required": ["url", "op"],
                     },
                     "expires_in_days": { "type": "integer", "minimum": 1, "maximum": crate::watch::MAX_DAYS, "description": "For a watch or on_message: give up after this many days (7 when left out). A watch gives you a turn when it does; on_message ends quietly." },
+                    "expires_in_hours": { "type": "integer", "minimum": 1, "maximum": crate::watch::LIVE_MAX_HOURS, "description": "For a live watch: stop updating after this many hours (3 when left out)." },
                     "post": { "type": "boolean", "description": "For create: post the prompt exactly as written when it's due, with no turn of yours. Best for plain reminders (\"game night starts in 30 minutes\"); write any pings as <@user_id>." },
                     "on_message": {
                         "type": "object",
@@ -456,16 +496,64 @@ fn definitions() -> Vec<(&'static str, &'static str, Value)> {
             }),
         ),
         (
-            "server_memory",
-            "Keep a short note for later conversations in this server, or forget one. Remember only what someone asks you to remember, or a lasting fact, \
-             preference, running joke or decision they clearly want kept. Notes appear in <server_notes> in every conversation in channels that can read \
-             the one the note was made in, so never keep secrets or anything private. Forget a note by its id when someone asks or it is no longer true.",
+            "ambient",
+            "Ambient chime-ins: in a channel where they're on, you now and then react to or briefly answer a message nobody addressed to you, when the moment \
+             clearly calls for it (at most once per channel every 2 hours and 6 times a day per server). They're off unless your maintainer turns them on. \
+             status says where they're on and paused; on and off change a channel (this one when left out), and only your maintainer can: for anyone else it fails, so say only they can. \
+             pause, which anyone can ask for (\"imp, chill\"), stops them in a channel for hours (up to 6; 3 when left out).",
             json!({
                 "type": "object",
                 "properties": {
-                    "action": { "type": "string", "enum": ["remember", "forget"] },
-                    "text": { "type": "string", "maxLength": crate::db::NOTE_CHARS, "description": "The note to keep, for remember: one fact, in plain words, naming who it is about." },
-                    "id": { "type": "string", "description": "The note's id from <server_notes>, for forget." },
+                    "action": { "type": "string", "enum": ["status", "on", "off", "pause"] },
+                    "channel": { "type": "string", "description": "For on, off and pause: a channel name, #mention or id; this channel when left out." },
+                    "hours": { "type": "number", "exclusiveMinimum": 0, "maximum": crate::ambient::PAUSE_HOURS, "description": "For pause: how long." },
+                },
+                "required": ["action"],
+            }),
+        ),
+        (
+            "server_memory",
+            "What you remember about this server and its people, the nicknames people give themselves, and the boundaries people set about themselves. \
+             remember only when someone asks you to remember something (a fact, running joke, preference or plan): text is the plain gist; aliases are the exact \
+             catchphrases, custom emojis (<:name:id>) or stickers (sticker:<id>) people use for it, so you'll understand them when they come up; about is who it's about; \
+             join_only marks a bit you only ever follow, never start; sensitive keeps something personal to conversations with the person it's about. \
+             Memories are seen from channels that can read the one they were made in, so never keep secrets. list shows the memories visible here and the asker's \
+             boundaries; forget drops a memory by id. nickname sets what the asker likes to be called (an empty list clears it); people set only their own. \
+             boundary keeps you from doing something to the asker: no_react (no reactions on their messages), protect_art (never use images they posted as input \
+             to image tools), no_unprompted (no ambient chime-ins at them). With hours (up to 24) it is a hold that ends on its own; without, it lasts until lifted. \
+             lift removes one. Only the person it's about, or your maintainer, can set or lift a boundary.",
+            json!({
+                "type": "object",
+                "properties": {
+                    "action": { "type": "string", "enum": ["remember", "list", "forget", "nickname", "boundary", "lift"] },
+                    "text": { "type": "string", "maxLength": crate::memory::MEMORY_CHARS, "description": "For remember: the gist, in plain words, naming who it is about." },
+                    "aliases": { "type": "array", "items": { "type": "string", "maxLength": crate::memory::ALIAS_CHARS.end() }, "maxItems": crate::memory::ALIASES, "description": "For remember: exact phrases, <:name:id> emojis or sticker:<id> people use for it." },
+                    "about": { "type": "array", "items": { "type": "string" }, "description": "For remember: who it's about, as user_ids, @mentions or names." },
+                    "join_only": { "type": "boolean", "description": "For remember: you never start it, only follow a person who does." },
+                    "sensitive": { "type": "boolean", "description": "For remember: personal; shown only with the person it's about." },
+                    "id": { "type": "string", "description": "For forget: the memory's id." },
+                    "nicknames": { "type": "array", "items": { "type": "string", "maxLength": crate::memory::NICKNAME_CHARS }, "maxItems": crate::memory::NICKNAMES, "description": "For nickname: every nickname the asker wants, replacing earlier ones." },
+                    "kind": { "type": "string", "enum": ["no_react", "protect_art", "no_unprompted"], "description": "For boundary and lift." },
+                    "hours": { "type": "number", "exclusiveMinimum": 0, "maximum": crate::memory::HOLD_HOURS, "description": "For boundary: a hold of this many hours instead of a lasting boundary." },
+                    "person": { "type": "string", "description": "For boundary and lift: whom it protects, when your maintainer asks for someone else; the asker when left out." },
+                },
+                "required": ["action"],
+            }),
+        ),
+        (
+            "server_store",
+            "A small persistent key-value store for this server, for structured state you keep across conversations: bets, leaderboards, queues, tallies, \
+             streaks, game state. Values are JSON (an object, a list, a number or text). get reads a key, set replaces its value (read it first when you update \
+             part of it), delete drops it, and list shows the keys starting with prefix. Name keys by what they hold, with / for groups, such as bets/superbowl or \
+             wordle/scores. A key holds at most 8 KB and a server at most 1,000 keys. Keys are readable from channels that can read the one they were set in, \
+             so never keep secrets or anything private.",
+            json!({
+                "type": "object",
+                "properties": {
+                    "action": { "type": "string", "enum": ["get", "set", "delete", "list"] },
+                    "key": { "type": "string", "maxLength": crate::db::STORE_KEY_CHARS, "description": "For get, set and delete." },
+                    "value": { "description": "For set: the whole new JSON value." },
+                    "prefix": { "type": "string", "description": "For list: only keys starting with this; all keys when left out." },
                 },
                 "required": ["action"],
             }),
@@ -575,14 +663,16 @@ async fn dispatch(app: &App, turn: &Turn, name: &str, input: &Value) -> Result<V
         "discord_message" => own_message(app, turn, input).await,
         "discord_emoji" => emoji(app, turn, input).await,
         "server_memory" => memory(app, turn, input).await,
+        "server_store" => store(app, turn, input).await,
         "time_zone" => zone(app, turn, input).await,
         "schedule" => schedule(app, turn, input).await,
         "fetch_url" => fetch_url(turn, input).await,
         "report_issue" => report_issue(app, turn, input).await,
         "switch_model" => switch_model(app, turn, input).await,
+        "ambient" => ambient(app, turn, input).await,
         "imp_debug" => debug(app, turn, input).await,
         "attach_file" => attach(turn, input).await,
-        "crop_image" => crop_image(turn, input).await,
+        "crop_image" => crop_image(app, turn, input).await,
         "mercator" => match app.mercator.get() {
             Some(mercator) => mercator.call(app, turn, input).await,
             None => Err("Mercator isn't connected".into()),
@@ -732,6 +822,10 @@ async fn react(app: &App, turn: &Turn, input: &Value) -> Result<Value, String> {
         None if turn.request == 0 => return Err("This turn answers no message; give a message_id".into()),
         None => (turn.channel, turn.request),
     };
+    let author = author_of(app, channel, message).await;
+    if let Some(refusal) = held(app, turn, author.as_deref(), crate::memory::Kind::NoReact).await {
+        return Err(refusal.into());
+    }
     app.rest.react(channel, message, emoji).await.map_err(|error| error.to_string())?;
     Ok(json!({ "reacted": true }))
 }
@@ -775,6 +869,7 @@ async fn attachment(app: &App, turn: &Turn, input: &Value) -> Result<Value, Stri
     for file in crate::discord::cache::carried(&fresh).into_iter().filter(|file| wanted.is_none_or(|name| file.name == name)) {
         let Ok(bytes) = app.rest.download(&file.url, ATTACHMENT_BYTES).await else { continue };
         let path = format!("{}/attachments/{message}/{}", turn.root.display(), file.name.replace('/', "_"));
+        app.note_posted(&bytes, &fresh.author.id.to_string());
         turn.workspace.write(path.as_bytes(), &bytes).await?;
         saved.push(path);
     }
@@ -802,6 +897,7 @@ async fn avatar(app: &App, turn: &Turn, input: &Value) -> Result<Value, String> 
     let url = crate::discord::cache::avatar_url(guild, &member).ok_or("Discord returned no user for that member")?;
     let bytes = app.rest.download(&url, ATTACHMENT_BYTES).await.map_err(|error| error.to_string())?;
     let path = format!("{}/avatars/{user}.png", turn.root.display());
+    app.note_posted(&bytes, &user);
     turn.workspace.write(path.as_bytes(), &bytes).await?;
     Ok(json!({ "path": path, "user_id": user }))
 }
@@ -813,6 +909,7 @@ async fn image(app: &App, turn: &Turn, input: &Value) -> Result<Value, String> {
     for path in input["images"].as_array().into_iter().flatten().filter_map(Value::as_str) {
         let full = if path.starts_with('/') { path.to_owned() } else { format!("{}/{path}", turn.root.display()) };
         let bytes = turn.workspace.read(full.as_bytes()).await?.ok_or(format!("No file at {path}"))?;
+        unprotected(app, turn, &full, &bytes).await?;
         // Image models take PNG, JPEG and WebP; a GIF goes as its first frame.
         let reference = match image_type(&bytes).ok_or(format!("{path} is not a PNG, JPEG, GIF or WebP image"))? {
             "image/gif" => ("image/png", shrink(&bytes, 4096)?),
@@ -1111,9 +1208,10 @@ async fn workspace_file(turn: &Turn, path: &str) -> Result<Vec<u8>, String> {
 }
 
 /// A workspace image as a data: URI, shrunk to fit within side x side pixels as a PNG.
-/// A GIF stays as it is so its animation survives.
-async fn image_uri(turn: &Turn, path: &str, side: u32) -> Result<String, String> {
+/// A GIF stays as it is so its animation survives. An image someone protected is refused.
+async fn image_uri(app: &App, turn: &Turn, path: &str, side: u32) -> Result<String, String> {
     let bytes = workspace_file(turn, path).await?;
+    unprotected(app, turn, path, &bytes).await?;
     let mime = image_type(&bytes).ok_or(format!("{path} is not a PNG, JPEG, GIF or WebP image"))?;
     let (mime, bytes) = match mime {
         "image/gif" => (mime, bytes),
@@ -1147,9 +1245,11 @@ fn fit_jpeg(bytes: &[u8], limit: usize) -> Result<Vec<u8>, String> {
 
 /// Crops part of a workspace image (as fractions of its width and height) and enlarges it,
 /// so a small detail can be looked at with Read.
-async fn crop_image(turn: &Turn, input: &Value) -> Result<Value, String> {
+async fn crop_image(app: &App, turn: &Turn, input: &Value) -> Result<Value, String> {
     let path = string(input, "path").ok_or("path is required")?;
     let bytes = workspace_file(turn, path).await?;
+    // A crop of someone's image is still theirs.
+    let owner = poster(app, turn, path, &bytes).await;
     let part = |key: &str, default: f64| input[key].as_f64().unwrap_or(default).clamp(0.0, 1.0);
     let (left, top, width, height) = (part("left", 0.0), part("top", 0.0), part("width", 0.5), part("height", 0.5));
     let cropped = nanocode_executor::spawn_blocking(move || -> Result<Vec<u8>, String> {
@@ -1179,6 +1279,9 @@ async fn crop_image(turn: &Turn, input: &Value) -> Result<Value, String> {
         (width * 100.0) as u32,
         (height * 100.0) as u32
     );
+    if let Some(owner) = owner {
+        app.note_posted(&cropped, &owner);
+    }
     turn.workspace.write(out.as_bytes(), &cropped).await?;
     Ok(json!({ "path": out, "bytes": cropped.len() }))
 }
@@ -1203,7 +1306,7 @@ async fn profile(app: &App, turn: &Turn, input: &Value) -> Result<Value, String>
     let mut user = serde_json::Map::new();
     for (field, side) in [("avatar", 1024), ("banner", 1500)] {
         if let Some(path) = string(input, field) {
-            match image_uri(turn, path, side).await {
+            match image_uri(app, turn, path, side).await {
                 Ok(uri) => drop(user.insert(field.to_owned(), uri.into())),
                 Err(error) => errors.push(error),
             }
@@ -1293,7 +1396,7 @@ async fn own_message(app: &App, turn: &Turn, input: &Value) -> Result<Value, Str
         Some("delete") => app.rest.delete(channel, message).await.map_err(|error| error.to_string())?,
         Some("edit") => {
             let content = string(input, "text").ok_or("text is required to edit")?;
-            let content = crate::agent::fix_links(app, content).await;
+            let content = crate::agent::fix_links(app, &text::strip_prompt_tags(content)).await;
             app.rest.edit(channel, message, &content).await.map_err(|error| error.to_string())?;
         }
         _ => return Err("action must be edit or delete".into()),
@@ -1313,7 +1416,7 @@ async fn emoji(app: &App, turn: &Turn, input: &Value) -> Result<Value, String> {
         return Err("name needs at least 2 letters or digits".into());
     }
     let path = string(input, "path").ok_or("path is required")?;
-    let uri = image_uri(turn, path, 128).await?;
+    let uri = image_uri(app, turn, path, 128).await?;
     if uri.len() > 350_000 {
         return Err("The emoji image is over Discord's 256 KB limit; use a smaller or simpler image".into());
     }
@@ -1361,32 +1464,248 @@ async fn zone(app: &App, turn: &Turn, input: &Value) -> Result<Value, String> {
     Ok(json!({ "user_id": person, "zone": zone, "from": from, "local": local }))
 }
 
+/// One member of this server by user_id, @mention or name.
+fn member(app: &App, turn: &Turn, reference: &str) -> Result<String, String> {
+    let found = app.cache().guild_of(turn.channel).map(|guild| guild.find_members(reference)).unwrap_or_default();
+    match found.as_slice() {
+        [one] => Ok(one.clone()),
+        [] => Err(format!("No member matches {reference}")),
+        _ => Err(format!("More than one member matches {reference}; give their user_id")),
+    }
+}
+
+/// A list of strings in the input.
+fn strings(input: &Value, key: &str) -> Vec<String> {
+    input[key].as_array().into_iter().flatten().filter_map(|item| item.as_str().map(str::to_owned)).collect()
+}
+
 async fn memory(app: &App, turn: &Turn, input: &Value) -> Result<Value, String> {
+    use crate::memory::Kind;
+    let guild = app.cache().guild_of(turn.channel).map(|guild| guild.id).ok_or("This channel is in no server")?;
+    let server = guild.to_string();
+    let mut channels = turn.searchable(app);
+    channels.push(turn.channel.to_string());
+    let asker = requester(app, turn).await.map(|message| message.author_id);
+    let db = app.db();
+    let now = crate::agent::now();
     match string(input, "action") {
         Some("remember") => {
-            let note = string(input, "text").ok_or("text is required to remember")?;
-            let guild = app.cache().guild_of(turn.channel).map(|guild| guild.id).ok_or("This channel is in no server")?;
-            let author = requester(app, turn).await.map(|message| message.author_id).unwrap_or_default();
-            let id = app
-                .db()
-                .remember(&guild.to_string(), &turn.channel.to_string(), &author, note, crate::agent::now())
+            let gist = string(input, "text").map(str::trim).filter(|gist| !gist.is_empty()).ok_or("text is required to remember")?;
+            let aliases = crate::memory::check_aliases(&strings(input, "aliases"))?;
+            let mut about = Vec::new();
+            for reference in strings(input, "about") {
+                about.push(member(app, turn, &reference)?);
+            }
+            let by = asker.or_else(|| app.scheduled(&turn.session).map(|scheduled| scheduled.author_id)).unwrap_or_default();
+            let sensitive = input["sensitive"].as_bool().unwrap_or(false);
+            if sensitive && about.is_empty() && !by.is_empty() {
+                about.push(by.clone());
+            }
+            let new = crate::db::NewMemory {
+                text: gist,
+                aliases: &aliases,
+                about: &about,
+                join_only: input["join_only"].as_bool().unwrap_or(false),
+                sensitive,
+                created_by: &by,
+            };
+            let id = db
+                .remember(&server, &turn.channel.to_string(), &new, now)
                 .await?
-                .ok_or(format!("This server already keeps {} notes; forget some first", crate::db::NOTES))?;
-            crate::log(json!({ "event": "note.kept", "id": id, "request": turn.request }));
+                .ok_or(format!("This server already keeps {} memories; forget some first", crate::db::MEMORIES))?;
+            crate::log(json!({ "event": "memory.kept", "id": id, "aliases": aliases.len(), "request": turn.request }));
             Ok(json!({ "id": id, "remembered": true }))
         }
+        Some("list") => {
+            let who = asker.unwrap_or_default();
+            let maintainer = by_maintainer(app, turn).await;
+            let memories = db.memories(&channels, turn.before(None).unwrap_or(i64::MAX)).await?;
+            let listed: Vec<Value> = memories
+                .iter()
+                .filter(|memory| !memory.sensitive || memory.about.contains(&who))
+                .map(|memory| {
+                    json!({
+                        "id": memory.id,
+                        "text": memory.text,
+                        "aliases": memory.aliases,
+                        "about": memory.about,
+                        "join_only": memory.join_only,
+                        "sensitive": memory.sensitive,
+                        "made": text::timestamp(memory.created_at),
+                        "by": memory.created_by,
+                    })
+                })
+                .collect();
+            // Someone sees their own boundaries; the maintainer sees everyone's.
+            let boundaries = match (maintainer, who.is_empty()) {
+                (true, _) => db.boundaries(&server, &[], now).await?,
+                (false, false) => db.boundaries(&server, std::slice::from_ref(&who), now).await?,
+                (false, true) => Vec::new(),
+            };
+            let boundaries: Vec<Value> = boundaries
+                .iter()
+                .map(|boundary| json!({ "user_id": boundary.user_id, "kind": boundary.kind.as_str(), "until": boundary.until.map(text::timestamp) }))
+                .collect();
+            Ok(json!({ "memories": listed, "boundaries": boundaries }))
+        }
         Some("forget") => {
-            let id = string(input, "id").ok_or("id is required to forget")?;
-            let mut channels = turn.searchable(app);
-            channels.push(turn.channel.to_string());
-            let forgot = app.db().forget(id.trim_matches(['[', ']']), &channels).await?;
-            if !forgot {
-                return Err(format!("No note {id} is kept here"));
+            let id = string(input, "id").ok_or("id is required to forget")?.trim_matches(['[', ']']);
+            let who = asker.unwrap_or_default();
+            let missing = || format!("No memory {id} is kept here");
+            let found = db.memories(&channels, i64::MAX).await?.into_iter().find(|memory| memory.id == id).ok_or_else(missing)?;
+            if found.sensitive && !found.about.contains(&who) && found.created_by != who && !by_maintainer(app, turn).await {
+                return Err(missing());
             }
-            crate::log(json!({ "event": "note.forgotten", "id": id, "request": turn.request }));
+            if !db.forget(id, &channels).await? {
+                return Err(missing());
+            }
+            crate::log(json!({ "event": "memory.forgotten", "id": id, "request": turn.request }));
             Ok(json!({ "id": id, "forgot": true }))
         }
-        _ => Err("action must be remember or forget".into()),
+        Some("nickname") => {
+            let who = asker.ok_or("Only someone asking for themselves can set their nicknames")?;
+            if let Some(reference) = string(input, "person")
+                && member(app, turn, reference)? != who
+            {
+                return Err("People set only their own nicknames; they can ask you themselves".into());
+            }
+            let nicknames = crate::memory::check_nicknames(&strings(input, "nicknames"))?;
+            db.set_nicknames(&server, &who, &nicknames, now).await?;
+            app.rosters.lock().expect("rosters lock").remove(&guild);
+            crate::log(json!({ "event": "nicknames.set", "count": nicknames.len(), "request": turn.request }));
+            Ok(json!({ "user_id": who, "nicknames": nicknames }))
+        }
+        Some(action @ ("boundary" | "lift")) => {
+            let kind = string(input, "kind").and_then(Kind::parse).ok_or("kind must be no_react, protect_art or no_unprompted")?;
+            let who = asker.ok_or("Only the person it's about can set or lift a boundary, so they have to ask")?;
+            let subject = match string(input, "person") {
+                Some(reference) => member(app, turn, reference)?,
+                None => who.clone(),
+            };
+            if !crate::memory::may_change(&who, &subject, by_maintainer(app, turn).await) {
+                return Err("Only the person it's about, or the maintainer, can set or lift that".into());
+            }
+            if action == "lift" {
+                let lifted = db.lift_boundary(&server, &subject, kind).await?;
+                crate::log(json!({ "event": "boundary.lifted", "kind": kind.as_str(), "lifted": lifted, "request": turn.request }));
+                return Ok(json!({ "user_id": subject, "kind": kind.as_str(), "lifted": lifted }));
+            }
+            let until = crate::memory::hold_until(input["hours"].as_f64(), now)?;
+            let boundary = crate::memory::Boundary { user_id: subject.clone(), kind, until, created_by: who, created_at: now };
+            let until = db.set_boundary(&server, &boundary).await?;
+            crate::log(json!({ "event": "boundary.set", "kind": kind.as_str(), "hold": until.is_some(), "request": turn.request }));
+            Ok(json!({ "user_id": subject, "kind": kind.as_str(), "set": true, "until": until.map(text::timestamp) }))
+        }
+        _ => Err("action must be remember, list, forget, nickname, boundary or lift".into()),
+    }
+}
+
+/// The refusal a tool returns when a boundary of this kind protects this person now (memory::refusal).
+/// A failed read refuses too: a boundary someone set must not lapse because the database hiccuped.
+async fn held(app: &App, turn: &Turn, person: Option<&str>, kind: crate::memory::Kind) -> Option<&'static str> {
+    let person = person?;
+    let guild = app.cache().guild_of(turn.channel).map(|guild| guild.id.to_string())?;
+    let now = crate::agent::now();
+    let refused = match app.db().boundaries(&guild, &[person.to_owned()], now).await {
+        Ok(found) => crate::memory::refusal(&found, Some(person), kind, now),
+        Err(_) => Some(kind.refusal()),
+    };
+    if refused.is_some() {
+        crate::log(json!({ "event": "boundary.held", "kind": kind.as_str(), "request": turn.request }));
+    }
+    refused
+}
+
+/// Who wrote a message: from the archive, else from Discord.
+async fn author_of(app: &App, channel: Id, message: Id) -> Option<String> {
+    if let Ok(Some(found)) = app.db().message(&message.to_string()).await {
+        return Some(found.author_id);
+    }
+    app.rest.message(channel, message).await.ok().map(|found| found.author.id.to_string())
+}
+
+/// Who posted a workspace image imp saved: read from where it was saved, else from its bytes (a copy or crop).
+async fn poster(app: &App, turn: &Turn, path: &str, bytes: &[u8]) -> Option<String> {
+    let root = turn.root.display().to_string();
+    let relative = path.strip_prefix(root.as_str()).unwrap_or(path);
+    let by_path = match crate::memory::posted(relative) {
+        Some(crate::memory::Posted::Message(id)) => app.db().message(&id).await.ok().flatten().map(|message| message.author_id),
+        Some(crate::memory::Posted::Avatar(user)) => Some(user),
+        None => None,
+    };
+    by_path.or_else(|| app.posted_by(bytes))
+}
+
+/// Refuses an image posted by someone who protected their art.
+async fn unprotected(app: &App, turn: &Turn, path: &str, bytes: &[u8]) -> Result<(), String> {
+    let owner = poster(app, turn, path, bytes).await;
+    match held(app, turn, owner.as_deref(), crate::memory::Kind::ProtectArt).await {
+        Some(refusal) => Err(refusal.into()),
+        None => Ok(()),
+    }
+}
+
+/// The values a store list shows in full; longer ones need a get.
+const STORE_SHOWN_BYTES: usize = 300;
+
+async fn store(app: &App, turn: &Turn, input: &Value) -> Result<Value, String> {
+    let guild = app.cache().guild_of(turn.channel).map(|guild| guild.id.to_string()).ok_or("This channel is in no server")?;
+    let mut channels = turn.searchable(app);
+    channels.push(turn.channel.to_string());
+    let db = app.db();
+    let key = || input["key"].as_str().map(str::trim).filter(|key| !key.is_empty()).ok_or_else(|| "key is required".to_owned());
+    let parse = |text: &str| serde_json::from_str::<Value>(text).unwrap_or_else(|_| Value::String(text.to_owned()));
+    match string(input, "action") {
+        Some("get") => {
+            let key = key()?;
+            Ok(match db.store_get(&guild, key, &channels).await? {
+                Some(kept) => json!({ "key": key, "value": parse(&kept.value), "updated": text::timestamp(kept.updated_at), "by": kept.updated_by }),
+                None => json!({ "key": key, "value": null }),
+            })
+        }
+        Some("set") => {
+            let key = key()?;
+            let value = input.get("value").ok_or("value is required to set")?;
+            let value = crate::db::store_entry(key, value)?;
+            let by = match requester(app, turn).await {
+                Some(asker) => asker.author_id,
+                None => app.scheduled(&turn.session).map(|scheduled| scheduled.author_id).unwrap_or_default(),
+            };
+            let entry = crate::db::Stored { key: key.to_owned(), value, updated_at: crate::agent::now(), updated_by: by };
+            match db.store_set(&guild, &turn.channel.to_string(), &entry, &channels).await? {
+                Ok(()) => {
+                    crate::log(json!({ "event": "store.set", "key": key, "bytes": entry.value.len(), "request": turn.request }));
+                    Ok(json!({ "key": key, "saved": true }))
+                }
+                Err(crate::db::Unset::Full) => Err(format!("This server already keeps {} keys; delete some first", crate::db::STORE_KEYS)),
+                Err(crate::db::Unset::Hidden) => Err(format!("{key} belongs to a channel not readable from here; pick another key")),
+            }
+        }
+        Some("delete") => {
+            let key = key()?;
+            if !db.store_delete(&guild, key, &channels).await? {
+                return Err(format!("No key {key} is kept here"));
+            }
+            crate::log(json!({ "event": "store.deleted", "key": key, "request": turn.request }));
+            Ok(json!({ "key": key, "deleted": true }))
+        }
+        Some("list") => {
+            let prefix = input["prefix"].as_str().unwrap_or_default();
+            let listed: Vec<Value> = db
+                .store_list(&guild, prefix, &channels)
+                .await?
+                .iter()
+                .map(|kept| {
+                    let mut entry = json!({ "key": kept.key, "bytes": kept.value.len(), "updated": text::timestamp(kept.updated_at), "by": kept.updated_by });
+                    if kept.value.len() <= STORE_SHOWN_BYTES {
+                        entry["value"] = parse(&kept.value);
+                    }
+                    entry
+                })
+                .collect();
+            Ok(json!({ "keys": listed }))
+        }
+        _ => Err("action must be get, set, delete or list".into()),
     }
 }
 
@@ -1397,12 +1716,7 @@ async fn switch_model(app: &App, turn: &Turn, input: &Value) -> Result<Value, St
     if string(input, "action") != Some("switch") {
         return Ok(json!({ "model": current, "switched": false }));
     }
-    let maintainer = {
-        let cache = app.cache();
-        cache.guild_of(turn.channel).map(|guild| app.maintainer_of(guild).to_string())
-    };
-    let asker = requester(app, turn).await.map(|message| message.author_id);
-    if maintainer.is_none() || asker != maintainer {
+    if !by_maintainer(app, turn).await {
         return Err("Only the maintainer can switch the model".into());
     }
     let wanted = string(input, "model").ok_or("model is required to switch")?.trim();
@@ -1427,6 +1741,61 @@ async fn switch_model(app: &App, turn: &Turn, input: &Value) -> Result<Value, St
     let model = if saved.is_empty() { "the deploy default".to_owned() } else { saved };
     crate::log(json!({ "event": "model.switched", "from": current, "to": model, "request": turn.request }));
     Ok(json!({ "model": model, "switched": true }))
+}
+
+/// Whether the person this turn answers is imp's maintainer.
+async fn by_maintainer(app: &App, turn: &Turn) -> bool {
+    let maintainer = {
+        let cache = app.cache();
+        cache.guild_of(turn.channel).map(|guild| app.maintainer_of(guild).to_string())
+    };
+    let asker = requester(app, turn).await.map(|message| message.author_id);
+    maintainer.is_some() && asker == maintainer
+}
+
+/// Says where ambient chime-ins are on in this server, or turns them on or off for a channel (the maintainer only).
+async fn ambient(app: &App, turn: &Turn, input: &Value) -> Result<Value, String> {
+    let names = |channels: Vec<Id>| -> Vec<String> {
+        let cache = app.cache();
+        let Some(guild) = cache.guild_of(turn.channel) else { return Vec::new() };
+        channels.into_iter().filter_map(|id| guild.channel_name(id).map(|name| format!("#{name}"))).collect()
+    };
+    let now = crate::agent::now();
+    let paused = || -> Vec<Value> {
+        app.ambient_pauses(now)
+            .into_iter()
+            .map(|(channel, until)| json!({ "channel": names(vec![channel]).pop().unwrap_or_else(|| channel.to_string()), "until": text::timestamp(until) }))
+            .collect()
+    };
+    let target = match string(input, "channel") {
+        Some(reference) => app.cache().guild_of(turn.channel).and_then(|guild| guild.find_channel(reference)).ok_or(format!("No channel {reference} here"))?,
+        None => turn.channel,
+    };
+    let on = match string(input, "action") {
+        Some("status") => return Ok(json!({ "channels": names(app.ambient_channels()), "paused": paused() })),
+        // Anyone can ask for a break.
+        Some("pause") => {
+            let until = crate::ambient::pause_until(input["hours"].as_f64(), now)?;
+            let saved = app.pause_ambient(target, Some(until), now);
+            app.db().save_setting("ambient_paused", &saved).await?;
+            crate::log(json!({ "event": "ambient.paused", "channel": target, "until": until, "request": turn.request }));
+            let channel = names(vec![target]).pop().unwrap_or_else(|| target.to_string());
+            return Ok(json!({ "channel": channel, "paused_until": text::timestamp(until), "channels": names(app.ambient_channels()) }));
+        }
+        Some("on") => true,
+        Some("off") => false,
+        _ => return Err("action must be status, on, off or pause".into()),
+    };
+    if !by_maintainer(app, turn).await {
+        return Err("Only the maintainer can turn ambient chime-ins on or off".into());
+    }
+    let saved = app.set_ambient(target, on);
+    app.db().save_setting("ambient", &saved).await?;
+    // Turning a channel on or off ends any pause there.
+    let unpaused = app.pause_ambient(target, None, now);
+    app.db().save_setting("ambient_paused", &unpaused).await?;
+    crate::log(json!({ "event": "ambient.set", "channel": target, "on": on, "request": turn.request }));
+    Ok(json!({ "channel": names(vec![target]).pop().unwrap_or_else(|| target.to_string()), "on": on, "channels": names(app.ambient_channels()) }))
 }
 
 /// Whether OpenRouter lists a model id, so a typo can't leave imp on a model that fails every turn.
@@ -1606,20 +1975,41 @@ async fn schedule(app: &App, turn: &Turn, input: &Value) -> Result<Value, String
             if due < now - 60_000 || due > now + YEAR_MS {
                 return Err(format!("at must be between now ({}) and a year from now", text::timestamp(now)));
             }
-            let least = match (&watch, &on_message) {
-                (Some(_), _) => crate::watch::MIN_EVERY_MINUTES,
-                (None, Some(_)) => TRIGGER_MIN_MINUTES,
-                (None, None) => MIN_EVERY_MINUTES,
+            let live = watch.as_ref().is_some_and(|watch| watch.op == crate::watch::Op::Live);
+            let (every, expires) = if live {
+                let (every, lasts) = crate::watch::live_timing(input["every_minutes"].as_i64(), input["expires_in_hours"].as_i64())?;
+                (Some(every), Some(due.max(now) + lasts))
+            } else {
+                let least = match (&watch, &on_message) {
+                    (Some(_), _) => crate::watch::MIN_EVERY_MINUTES,
+                    (None, Some(_)) => TRIGGER_MIN_MINUTES,
+                    (None, None) => MIN_EVERY_MINUTES,
+                };
+                let every = match input["every_minutes"].as_i64() {
+                    Some(minutes) if minutes < least => return Err(format!("every_minutes must be at least {least}")),
+                    Some(minutes) => Some(minutes * 60_000),
+                    None if watch.is_some() => return Err("every_minutes is required for a watch".into()),
+                    None => None,
+                };
+                let days = input["expires_in_days"].as_i64().unwrap_or(crate::watch::DEFAULT_DAYS).clamp(1, crate::watch::MAX_DAYS);
+                (every, (watch.is_some() || on_message.is_some()).then(|| due.max(now) + days * 24 * 3_600_000))
             };
-            let every = match input["every_minutes"].as_i64() {
-                Some(minutes) if minutes < least => return Err(format!("every_minutes must be at least {least}")),
-                Some(minutes) => Some(minutes * 60_000),
-                None if watch.is_some() => return Err("every_minutes is required for a watch".into()),
-                None => None,
+            // A live watch is checked once now, so a wrong path shows up before anything is posted.
+            let preview = match (&watch, live) {
+                (Some(watch), true) => {
+                    let rendered = watch.live().await?;
+                    if !rendered.missing.is_empty() {
+                        return Err(format!("nothing at {} in the reply; fix the template's paths", rendered.missing.join(", ")));
+                    }
+                    Some(rendered.text)
+                }
+                _ => None,
             };
-            let days = input["expires_in_days"].as_i64().unwrap_or(crate::watch::DEFAULT_DAYS).clamp(1, crate::watch::MAX_DAYS);
-            let expires = (watch.is_some() || on_message.is_some()).then(|| due.max(now) + days * 24 * 3_600_000);
-            let prompt = string(input, "prompt").ok_or("prompt is required to create")?;
+            let prompt = match string(input, "prompt") {
+                Some(prompt) => prompt,
+                None if live => "live dashboard",
+                None => return Err("prompt is required to create".into()),
+            };
             let target = target(app, turn, input).await?;
             let people = pings(app, turn, input)?;
             if let Some(parent) = &parent
@@ -1651,7 +2041,9 @@ async fn schedule(app: &App, turn: &Turn, input: &Value) -> Result<Value, String
                 json!({ "event": "schedule.created", "schedule": id, "every_ms": every, "watch": watch.is_some(), "on_message": on_message.is_some(), "post": new.post, "request": turn.request }),
             );
             let name = app.cache().guild_of(target).and_then(|guild| guild.channel_name(target).map(str::to_owned));
-            Ok(json!({ "id": id, "due": text::timestamp(new.due_at), "expires": expires.map(text::timestamp), "channel": name, "ping": people }))
+            Ok(
+                json!({ "id": id, "due": text::timestamp(new.due_at), "expires": expires.map(text::timestamp), "channel": name, "ping": people, "preview": preview }),
+            )
         }
         Some("list") => {
             let found = app.db().schedules(&channels).await?;
@@ -1670,7 +2062,11 @@ async fn schedule(app: &App, turn: &Turn, input: &Value) -> Result<Value, String
                         "on_message": schedule.on_message,
                         "prompt": schedule.prompt,
                         "watch": schedule.watch,
-                        "last_seen": schedule.watch.as_ref().filter(|watch| watch.path.is_some() || watch.op != crate::watch::Op::Changes).and(schedule.last_value.as_deref()),
+                        "last_seen": schedule
+                            .watch
+                            .as_ref()
+                            .filter(|watch| watch.op != crate::watch::Op::Live && (watch.path.is_some() || watch.op != crate::watch::Op::Changes))
+                            .and(schedule.last_value.as_deref()),
                         "expires": schedule.expires_at.map(text::timestamp),
                         "ping": schedule.pings,
                     })

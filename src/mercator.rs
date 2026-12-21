@@ -16,7 +16,7 @@ const TIMEOUT: Duration = Duration::from_secs(60);
 const SHOWN: usize = 12_000;
 
 pub const DESCRIPTION: &str = "Paid outside APIs (thousands of endpoints: scrapers that get past bot blocks and login walls such as Reddit, X and LinkedIn, X posts and replies, \
-video and audio transcription, image search and generation, market and sports data). Use it whenever free tools fall short: always try a Mercator scraper before saying a page or \
+video and audio transcription, image search and generation, text-to-speech and other media generation, market and sports data). Use it whenever free tools fall short: always try a Mercator scraper before saying a page or \
 post can't be read (bot block, login wall, empty fetch), read X posts, replies and profiles through it first, and use it to transcribe a video or find a real picture. \
 Don't use it for what web_search, read_page or fetch_url already answer, or to send, post, buy or message anything: those are refused. \
 Workflow: search(query) (free) lists endpoints with price and schema; describe(service_id) (free) gives full schemas; run(nodes, max_spend) quotes the plan and, if the quote fits \
