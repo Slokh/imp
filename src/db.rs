@@ -81,7 +81,7 @@ pub struct PendingTurn {
 
 pub type Result<T> = std::result::Result<T, String>;
 
-const SCHEMA: [&str; 64] = [
+const SCHEMA: [&str; 74] = [
     "CREATE TABLE IF NOT EXISTS messages (
        id TEXT PRIMARY KEY,
        guild_id TEXT,
@@ -269,7 +269,43 @@ const SCHEMA: [&str; 64] = [
     "DELETE FROM reactions WHERE at < (extract(epoch FROM now() - interval '60 days') * 1000)::bigint",
     // The roster a session was last shown.
     "ALTER TABLE sessions ADD COLUMN IF NOT EXISTS roster TEXT NOT NULL DEFAULT ''",
+    // People using remembered aliases (said) and laughing at imp's callbacks (laugh), for how alive each memory is (mind.rs); kept 90 days.
+    "CREATE TABLE IF NOT EXISTS memory_mentions (
+       memory_id BIGINT NOT NULL,
+       channel_id TEXT NOT NULL,
+       message_id TEXT NOT NULL,
+       user_id TEXT NOT NULL,
+       kind TEXT NOT NULL,
+       at BIGINT NOT NULL,
+       PRIMARY KEY (memory_id, message_id, user_id, kind)
+     )",
+    "DELETE FROM memory_mentions WHERE at < (extract(epoch FROM now() - interval '90 days') * 1000)::bigint",
+    // imp's own uses of memories (how: message, line, reaction or noticer), for how fresh each is (mind.rs); kept 30 days.
+    "CREATE TABLE IF NOT EXISTS memory_uses (memory_id BIGINT NOT NULL, channel_id TEXT NOT NULL, message_id TEXT NOT NULL, how TEXT NOT NULL, at BIGINT NOT NULL, PRIMARY KEY (memory_id, message_id))",
+    "CREATE INDEX IF NOT EXISTS memory_uses_message ON memory_uses (message_id)",
+    "DELETE FROM memory_uses WHERE at < (extract(epoch FROM now() - interval '30 days') * 1000)::bigint",
+    // Plans people shared with a natural follow-up (noticer.rs), one per message they came from; dropped a few days after they were due.
+    "CREATE TABLE IF NOT EXISTS open_loops (
+       id BIGSERIAL PRIMARY KEY,
+       guild_id TEXT NOT NULL,
+       channel_id TEXT NOT NULL,
+       text TEXT NOT NULL,
+       due BIGINT NOT NULL,
+       source_message TEXT NOT NULL UNIQUE,
+       done BOOLEAN NOT NULL DEFAULT false,
+       created_at BIGINT NOT NULL
+     )",
+    "DELETE FROM open_loops WHERE due < (extract(epoch FROM now() - interval '3 days') * 1000)::bigint",
+    // What each unprompted act was: a line or a reaction, on whose message, with which emoji (ambient.rs).
+    "ALTER TABLE chimes ADD COLUMN IF NOT EXISTS kind TEXT NOT NULL DEFAULT 'line'",
+    "ALTER TABLE chimes ADD COLUMN IF NOT EXISTS user_id TEXT NOT NULL DEFAULT ''",
+    "ALTER TABLE chimes ADD COLUMN IF NOT EXISTS emoji TEXT NOT NULL DEFAULT ''",
 ];
+
+/// How long after it was due an open loop may still be followed up.
+pub const LOOP_STALE_MS: i64 = 2 * 24 * 3_600_000;
+/// The most due loops one look sees.
+const LOOPS_SHOWN: usize = 3;
 
 /// Schedules one server may keep at once.
 pub const SCHEDULES: usize = 25;
@@ -692,20 +728,173 @@ impl Db {
                 &[&array(channels), &MEMORIES.to_string(), &before.to_string()],
             )
             .await?;
-        Ok(rows
-            .iter()
-            .map(|row| Memory {
-                id: text(row, 0),
-                text: text(row, 1),
-                aliases: serde_json::from_str(&text(row, 2)).unwrap_or_default(),
-                about: text(row, 3).split_whitespace().map(str::to_owned).collect(),
-                join_only: text(row, 4) == "true",
-                sensitive: text(row, 5) == "true",
-                channel_id: text(row, 6),
-                created_by: text(row, 7),
-                created_at: number(row, 8).unwrap_or_default(),
-            })
-            .collect())
+        Ok(rows.iter().map(to_memory).collect())
+    }
+
+    /// Every memory a server keeps, for matching what people and imp say against them.
+    pub async fn guild_memories(&self, guild: &str) -> Result<Vec<Memory>> {
+        let rows = self
+            .query(
+                SqlAccess::Read,
+                "imp.guild_memories",
+                "SELECT id::text, text, aliases, about, join_only::text, sensitive::text, channel_id, created_by, created_at::text FROM memories
+                 WHERE guild_id = $1 ORDER BY id LIMIT $2::bigint",
+                &[guild, &MEMORIES.to_string()],
+            )
+            .await?;
+        Ok(rows.iter().map(to_memory).collect())
+    }
+
+    /// Marks a memory join_only (people tired of imp starting it); false when there is none.
+    pub async fn set_join_only(&self, id: &str) -> Result<bool> {
+        let rows =
+            self.query(SqlAccess::Write, "imp.set_join_only", "UPDATE memories SET join_only = true WHERE id::text = $1 RETURNING id::text", &[id]).await?;
+        Ok(!rows.is_empty())
+    }
+
+    /// Notes someone using a memory (kind said) or laughing at imp's use of it (kind laugh).
+    pub async fn save_mention(&self, memory: &str, channel: &str, message: &str, user: &str, kind: &str, at: i64) -> Result<()> {
+        self.query(
+            SqlAccess::Write,
+            "imp.save_mention",
+            "INSERT INTO memory_mentions (memory_id, channel_id, message_id, user_id, kind, at) VALUES ($1::bigint, $2, $3, $4, $5, $6::bigint)
+             ON CONFLICT DO NOTHING",
+            &[memory, channel, message, user, kind, &at.to_string()],
+        )
+        .await
+        .map(drop)
+    }
+
+    /// Finds people's past uses of a memory's aliases in the archive since a time, so a bit people
+    /// already had before anyone asked imp to remember it counts as theirs.
+    pub async fn backfill_mentions(&self, memory: &str, guild: &str, aliases: &[String], since: i64) -> Result<()> {
+        for pattern in aliases.iter().filter_map(|alias| crate::mind::pattern(alias)) {
+            self.query(
+                SqlAccess::Write,
+                "imp.backfill_mentions",
+                "INSERT INTO memory_mentions (memory_id, channel_id, message_id, user_id, kind, at)
+                 SELECT $1::bigint, channel_id, id, author_id, 'said', created_at FROM messages
+                 WHERE guild_id = $2 AND NOT bot AND created_at > $3::bigint AND content ~* $4
+                 ON CONFLICT DO NOTHING",
+                &[memory, guild, &since.to_string(), &pattern],
+            )
+            .await?;
+        }
+        Ok(())
+    }
+
+    /// Backfills every memory's mentions once (memory_mentions is new); the setting keeps it to once.
+    pub async fn backfill_all_mentions(&self, since: i64) -> Result<usize> {
+        if self.setting("memory_mentions_backfilled").await?.is_some() {
+            return Ok(0);
+        }
+        let rows = self.query(SqlAccess::Read, "imp.all_memories", "SELECT id::text, guild_id, aliases FROM memories", &[]).await?;
+        for row in &rows {
+            let aliases: Vec<String> = serde_json::from_str(&text(row, 2)).unwrap_or_default();
+            self.backfill_mentions(&text(row, 0), &text(row, 1), &aliases, since).await?;
+        }
+        self.save_setting("memory_mentions_backfilled", "done").await?;
+        Ok(rows.len())
+    }
+
+    /// Notes imp using a memory in a message (its own, or one it reacted to); true when it was new.
+    pub async fn save_use(&self, memory: &str, channel: &str, message: &str, how: &str, at: i64) -> Result<bool> {
+        let rows = self
+            .query(
+                SqlAccess::Write,
+                "imp.save_use",
+                "INSERT INTO memory_uses (memory_id, channel_id, message_id, how, at) VALUES ($1::bigint, $2, $3, $4, $5::bigint)
+                 ON CONFLICT DO NOTHING RETURNING memory_id::text",
+                &[memory, channel, message, how, &at.to_string()],
+            )
+            .await?;
+        Ok(!rows.is_empty())
+    }
+
+    /// The memories imp used in one of its own messages (not in reactions on others').
+    pub async fn uses_in(&self, message: &str) -> Result<Vec<String>> {
+        let rows = self
+            .query(
+                SqlAccess::Read,
+                "imp.uses_in",
+                "SELECT memory_id::text FROM memory_uses WHERE message_id = $1 AND how <> 'reaction' ORDER BY memory_id",
+                &[message],
+            )
+            .await?;
+        Ok(rows.iter().map(|row| text(row, 0)).collect())
+    }
+
+    /// What people and imp did with these memories up to now (mind.rs).
+    pub async fn activity(&self, memories: &[String], now: i64) -> Result<std::collections::HashMap<String, crate::mind::Activity>> {
+        let ids: Vec<String> = memories.iter().filter(|id| !id.is_empty() && id.bytes().all(|byte| byte.is_ascii_digit())).cloned().collect();
+        let mut found: std::collections::HashMap<String, crate::mind::Activity> = std::collections::HashMap::new();
+        if ids.is_empty() {
+            return Ok(found);
+        }
+        let (ids, now_text) = (array(&ids), now.to_string());
+        let heard = self
+            .query(
+                SqlAccess::Read,
+                "imp.mentions",
+                "SELECT memory_id::text, kind, at::text FROM memory_mentions WHERE memory_id = ANY($1::bigint[]) AND at <= $2::bigint ORDER BY at DESC LIMIT 5000",
+                &[&ids, &now_text],
+            )
+            .await?;
+        let mut days: std::collections::HashMap<String, std::collections::HashSet<i64>> = std::collections::HashMap::new();
+        for row in &heard {
+            let (memory, kind, at) = (text(row, 0), text(row, 1), number(row, 2).unwrap_or_default());
+            let weight = if kind == "laugh" { crate::mind::LAUGH } else { 1.0 };
+            found.entry(memory.clone()).or_default().heard.push((at, weight));
+            if kind == "said" {
+                days.entry(memory).or_default().insert(at.div_euclid(crate::mind::DAY_MS));
+            }
+        }
+        for (memory, days) in days {
+            found.entry(memory).or_default().days = days.len();
+        }
+        let used = self
+            .query(
+                SqlAccess::Read,
+                "imp.uses",
+                "SELECT memory_id::text, at::text FROM memory_uses WHERE memory_id = ANY($1::bigint[]) AND at <= $2::bigint ORDER BY at DESC LIMIT 2000",
+                &[&ids, &now_text],
+            )
+            .await?;
+        for row in &used {
+            found.entry(text(row, 0)).or_default().used.push(number(row, 1).unwrap_or_default());
+        }
+        Ok(found)
+    }
+
+    /// Keeps a plan someone shared, to follow up on when it's due; one per message it came from.
+    pub async fn add_loop(&self, guild: &str, channel: &str, text_kept: &str, due: i64, source: &str, now: i64) -> Result<()> {
+        self.query(
+            SqlAccess::Write,
+            "imp.add_loop",
+            "INSERT INTO open_loops (guild_id, channel_id, text, due, source_message, created_at) VALUES ($1, $2, $3, $4::bigint, $5, $6::bigint)
+             ON CONFLICT (source_message) DO NOTHING",
+            &[guild, channel, text_kept, &due.to_string(), source, &now.to_string()],
+        )
+        .await
+        .map(drop)
+    }
+
+    /// The open loops in a channel that are due and not yet stale, as (id, text), soonest first.
+    pub async fn due_loops(&self, channel: &str, now: i64) -> Result<Vec<(String, String)>> {
+        let rows = self
+            .query(
+                SqlAccess::Read,
+                "imp.due_loops",
+                "SELECT id::text, text FROM open_loops WHERE channel_id = $1 AND NOT done AND due <= $2::bigint AND due > $3::bigint ORDER BY due LIMIT $4::bigint",
+                &[channel, &now.to_string(), &(now - LOOP_STALE_MS).to_string(), &LOOPS_SHOWN.to_string()],
+            )
+            .await?;
+        Ok(rows.iter().map(|row| (text(row, 0), text(row, 1))).collect())
+    }
+
+    /// Marks an open loop followed up.
+    pub async fn close_loop(&self, id: &str) -> Result<()> {
+        self.query(SqlAccess::Write, "imp.close_loop", "UPDATE open_loops SET done = true WHERE id::text = $1", &[id]).await.map(drop)
     }
 
     /// Keeps the nicknames someone gave themselves; none clears them.
@@ -912,28 +1101,38 @@ impl Db {
         Ok(rows.iter().map(to_stored).collect())
     }
 
-    pub async fn save_chime(&self, guild: &str, channel: &str, at: i64) -> Result<()> {
+    /// Keeps an unprompted act, for the manners the next one keeps (ambient.rs).
+    pub async fn save_chime(&self, guild: &str, act: &crate::ambient::Initiative) -> Result<()> {
         self.query(
             SqlAccess::Write,
             "imp.save_chime",
-            "INSERT INTO chimes (guild_id, channel_id, at) VALUES ($1, $2, $3::bigint)",
-            &[guild, channel, &at.to_string()],
+            "INSERT INTO chimes (guild_id, channel_id, at, kind, user_id, emoji) VALUES ($1, $2, $3::bigint, $4, $5, $6)",
+            &[guild, &act.channel, &act.at.to_string(), act.kind.as_str(), &act.user, &act.emoji],
         )
         .await
         .map(drop)
     }
 
-    /// A server's chimes since a time, as (channel, at).
-    pub async fn chimes_since(&self, guild: &str, after: i64) -> Result<Vec<(String, i64)>> {
+    /// A server's unprompted acts since a time.
+    pub async fn chimes_since(&self, guild: &str, after: i64) -> Result<Vec<crate::ambient::Initiative>> {
         let rows = self
             .query(
                 SqlAccess::Read,
                 "imp.chimes",
-                "SELECT channel_id, at::text FROM chimes WHERE guild_id = $1 AND at > $2::bigint",
+                "SELECT channel_id, at::text, kind, user_id, emoji FROM chimes WHERE guild_id = $1 AND at > $2::bigint ORDER BY at",
                 &[guild, &after.to_string()],
             )
             .await?;
-        Ok(rows.iter().map(|row| (text(row, 0), number(row, 1).unwrap_or_default())).collect())
+        Ok(rows
+            .iter()
+            .map(|row| crate::ambient::Initiative {
+                channel: text(row, 0),
+                at: number(row, 1).unwrap_or_default(),
+                kind: crate::ambient::Kind::parse(&text(row, 2)),
+                user: text(row, 3),
+                emoji: text(row, 4),
+            })
+            .collect())
     }
 
     /// How many messages people (not bots) posted in a channel after a time, counting up to 100.
@@ -1429,6 +1628,20 @@ fn text(row: &SqlRow, index: usize) -> String {
     row.get(index).cloned().flatten().unwrap_or_default()
 }
 
+fn to_memory(row: &SqlRow) -> Memory {
+    Memory {
+        id: text(row, 0),
+        text: text(row, 1),
+        aliases: serde_json::from_str(&text(row, 2)).unwrap_or_default(),
+        about: text(row, 3).split_whitespace().map(str::to_owned).collect(),
+        join_only: text(row, 4) == "true",
+        sensitive: text(row, 5) == "true",
+        channel_id: text(row, 6),
+        created_by: text(row, 7),
+        created_at: number(row, 8).unwrap_or_default(),
+    }
+}
+
 fn to_stored(row: &SqlRow) -> Stored {
     Stored { key: text(row, 0), value: text(row, 1), updated_at: number(row, 2).unwrap_or_default(), updated_by: text(row, 3) }
 }
@@ -1748,9 +1961,10 @@ mod tests {
             .unwrap();
             assert_eq!(db.store_set("g2", "1001", &entry("one-more", "1", "u1", 1), &here).await.unwrap(), Err(Unset::Full));
             assert_eq!(db.store_set("g2", "1001", &entry("k1", "2", "u1", 1), &here).await.unwrap(), Ok(()));
-            db.save_chime("g1", "1001", 50).await.unwrap();
-            db.save_chime("g2", "1001", 60).await.unwrap();
-            assert_eq!(db.chimes_since("g1", 0).await.unwrap(), [("1001".to_owned(), 50)]);
+            let reacted = crate::ambient::Initiative { channel: "1001".into(), kind: crate::ambient::Kind::React, user: "u1".into(), emoji: "😂".into(), at: 50 };
+            db.save_chime("g1", &reacted).await.unwrap();
+            db.save_chime("g2", &crate::ambient::Initiative { at: 60, ..reacted.clone() }).await.unwrap();
+            assert_eq!(db.chimes_since("g1", 0).await.unwrap(), [reacted]);
             assert!(db.chimes_since("g1", 50).await.unwrap().is_empty());
             let mut robot = message("13", "1001", "beep", 13);
             robot.bot = true;
@@ -1806,6 +2020,47 @@ mod tests {
 
             assert!(!db.save_feedback("1001", "u1", "r", "search misses threads", 1).await.unwrap().is_empty());
             assert!(db.read_only(&allowed, "SELECT count(*) FROM imp.feedback", None).await.is_err());
+
+            // Who uses which memory: people's mentions (found again in the archive) keep it alive, imp's uses make it less fresh.
+            const DAY: i64 = crate::mind::DAY_MS;
+            let aliases = ["the couch".to_owned()];
+            let bit = NewMemory { text: "the couch saga", aliases: &aliases, about: &[], join_only: false, sensitive: false, created_by: "u1" };
+            let bit = db.remember("g1", "1001", &bit, 30).await.unwrap().unwrap();
+            db.save_message(&message("40", "1001", "remember The Couch?", 2 * DAY)).await.unwrap();
+            db.save_message(&message("41", "1001", "the couches", 2 * DAY + 1)).await.unwrap();
+            db.save_message(&message("42", "1002", "the couch again lol", 3 * DAY)).await.unwrap();
+            db.backfill_mentions(&bit, "g1", &aliases, 0).await.unwrap();
+            db.backfill_mentions(&bit, "g1", &aliases, 0).await.unwrap();
+            db.save_mention(&bit, "1001", "43", "u2", "laugh", 3 * DAY + 5).await.unwrap();
+            assert!(db.save_use(&bit, "1001", "44", "line", 3 * DAY + 10).await.unwrap());
+            assert!(!db.save_use(&bit, "1001", "44", "noticer", 3 * DAY + 11).await.unwrap());
+            db.save_use(&bit, "1001", "45", "reaction", 3 * DAY + 12).await.unwrap();
+            let activity = db.activity(&[bit.clone(), "x".into()], 4 * DAY).await.unwrap();
+            let seen = &activity[&bit];
+            assert_eq!((seen.days, seen.heard.len(), seen.used.len()), (2, 3, 2));
+            assert!(seen.heard.contains(&(3 * DAY + 5, crate::mind::LAUGH)));
+            assert_eq!(db.activity(std::slice::from_ref(&bit), 2 * DAY + 5).await.unwrap()[&bit].days, 1);
+            // A reaction imp put on someone else's message is no callback of its own.
+            assert_eq!(db.uses_in("44").await.unwrap(), std::slice::from_ref(&bit));
+            assert!(db.uses_in("45").await.unwrap().is_empty());
+            assert!(db.set_join_only(&bit).await.unwrap());
+            assert!(db.guild_memories("g1").await.unwrap().iter().any(|memory| memory.id == bit && memory.join_only));
+            assert!(db.guild_memories("g2").await.unwrap().is_empty());
+            assert!(db.backfill_all_mentions(0).await.unwrap() >= 1);
+            assert_eq!(db.backfill_all_mentions(0).await.unwrap(), 0);
+            assert!(db.read_only(&allowed, "SELECT count(*) FROM imp.memory_mentions", None).await.is_err());
+
+            // Open loops: one per message they came from, due then, stale a while after, done once followed up.
+            db.add_loop("g1", "1001", "ask about the trip", 100, "40", 1).await.unwrap();
+            db.add_loop("g1", "1001", "again", 100, "40", 2).await.unwrap();
+            assert!(db.due_loops("1001", 99).await.unwrap().is_empty());
+            let due = db.due_loops("1001", 100).await.unwrap();
+            assert_eq!(due.iter().map(|(_, text)| text.as_str()).collect::<Vec<_>>(), ["ask about the trip"]);
+            assert!(db.due_loops("1001", 100 + LOOP_STALE_MS).await.unwrap().is_empty());
+            assert!(db.due_loops("1002", 100).await.unwrap().is_empty());
+            db.close_loop(&due[0].0).await.unwrap();
+            db.add_loop("g1", "1001", "ask about the trip", 100, "40", 3).await.unwrap();
+            assert!(db.due_loops("1001", 100).await.unwrap().is_empty());
         });
     }
 }

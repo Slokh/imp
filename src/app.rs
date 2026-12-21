@@ -41,8 +41,8 @@ pub struct App {
     maintainer: Mutex<Option<u64>>,
     /// Each reply chain's session generation ("channel:thread"), loaded on start.
     generations: Mutex<HashMap<String, u32>>,
-    /// The channels the maintainer turned ambient chime-ins on for (the ambient setting), loaded on start.
-    ambient: Mutex<std::collections::BTreeSet<u64>>,
+    /// Each channel's ambient mode, as the maintainer set it (the ambient setting), loaded on start.
+    ambient: Mutex<crate::ambient::Modes>,
     /// Channels where someone paused ambient chime-ins (the ambient_paused setting), loaded on start.
     pauses: Mutex<crate::ambient::Pauses>,
     /// Each server's roster and when it was made, so a busy channel doesn't rebuild it every turn.
@@ -50,7 +50,16 @@ pub struct App {
     /// Who posted the images imp saved, by a hash of their bytes, so a copy or crop of a protected
     /// image is still known as theirs (see memory::Kind::ProtectArt).
     posted: Mutex<HashMap<u64, String>>,
+    /// The noticer's latest look at each channel and when it looked, so a direct reply reads it at no cost.
+    pub noticed: Mutex<HashMap<String, (i64, crate::noticer::Noticed)>>,
+    /// Each channel's burst of people's messages the noticer waits on (attention.rs).
+    pub bursts: Mutex<HashMap<String, crate::attention::Burst>>,
+    /// Each server's memories and when they were read, for matching every message against them.
+    pub memories: Mutex<HashMap<String, KeptMemories>>,
 }
+
+/// A server's memories and when they were read.
+pub type KeptMemories = (i64, Arc<Vec<crate::memory::Memory>>);
 
 /// The most image hashes App::posted keeps before it starts over.
 const POSTED: usize = 20_000;
@@ -123,6 +132,9 @@ impl App {
             pauses: Mutex::default(),
             rosters: Mutex::default(),
             posted: Mutex::default(),
+            noticed: Mutex::default(),
+            bursts: Mutex::default(),
+            memories: Mutex::default(),
             replay_times: Mutex::new(HashMap::new()),
             restart: std::sync::atomic::AtomicBool::new(false),
         }
@@ -182,18 +194,23 @@ impl App {
         *self.maintainer.lock().expect("maintainer lock") = saved.and_then(|id| id.trim().parse().ok());
     }
 
-    /// The ambient setting: channel ids separated by spaces.
+    /// The ambient setting: channel:mode pairs (or bare channel ids, which are on) separated by spaces.
     pub fn load_ambient(&self, saved: Option<String>) {
-        *self.ambient.lock().expect("ambient lock") = saved.unwrap_or_default().split_whitespace().filter_map(|id| id.parse().ok()).collect();
+        *self.ambient.lock().expect("ambient lock") = crate::ambient::Modes::parse(&saved.unwrap_or_default());
     }
 
-    pub fn ambient_on(&self, channel: Id) -> bool {
-        self.ambient.lock().expect("ambient lock").contains(&channel)
+    pub fn ambient_mode(&self, channel: Id) -> crate::ambient::Mode {
+        self.ambient.lock().expect("ambient lock").get(channel)
     }
 
-    /// The channels ambient is on for.
-    pub fn ambient_channels(&self) -> Vec<Id> {
-        self.ambient.lock().expect("ambient lock").iter().copied().collect()
+    /// The channels where ambient isn't off, with their modes.
+    pub fn ambient_channels(&self) -> Vec<(Id, crate::ambient::Mode)> {
+        self.ambient.lock().expect("ambient lock").all()
+    }
+
+    /// Forgets a server's memories read for matching, after one changed.
+    pub fn memories_changed(&self, guild: &str) {
+        self.memories.lock().expect("memories lock").remove(guild);
     }
 
     /// The ambient_paused setting.
@@ -229,15 +246,9 @@ impl App {
         self.posted.lock().expect("posted lock").get(&bytes_hash(bytes)).cloned()
     }
 
-    /// Turns ambient on or off for a channel, returning the setting to save.
-    pub fn set_ambient(&self, channel: Id, on: bool) -> String {
-        let mut channels = self.ambient.lock().expect("ambient lock");
-        if on {
-            channels.insert(channel);
-        } else {
-            channels.remove(&channel);
-        }
-        channels.iter().map(Id::to_string).collect::<Vec<_>>().join(" ")
+    /// Sets a channel's ambient mode, returning the setting to save.
+    pub fn set_ambient(&self, channel: Id, mode: crate::ambient::Mode) -> String {
+        self.ambient.lock().expect("ambient lock").set(channel, mode)
     }
 
     pub fn load_generations(&self, saved: Vec<(String, u32)>) {

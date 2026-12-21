@@ -51,8 +51,14 @@ impl Reply {
 
 /// Asks the main model once and returns its text, the pages it rests on and what it cost.
 pub async fn ask(config: &Config, ask: Ask<'_>) -> Result<Reply, String> {
+    ask_on(config, &config.model, ask).await
+}
+
+/// Asks a given model once, on its own provider: for the few calls pinned to a model of their own
+/// whatever the main model is (the noticer's cheap one).
+pub async fn ask_on(config: &Config, model: &Model, ask: Ask<'_>) -> Result<Reply, String> {
     let client = Client::builder().build().map_err(|error| error.to_string())?;
-    let (model, reply) = match &config.model {
+    let (model, reply) = match model {
         Model::Claude(model) => (model.as_str().to_owned(), claude(config, &client, model.as_str(), &ask).await?),
         Model::ClaudeId(model) => (model.clone(), claude(config, &client, model, &ask).await?),
         Model::Gemini(model) => (model.clone(), gemini(config, &client, model, &ask).await?),

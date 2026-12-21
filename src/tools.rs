@@ -119,9 +119,9 @@ fn output_schema(name: &str) -> Value {
         "switch_model" => json!({ "type": "object", "properties": { "model": { "type": "string" }, "switched": { "type": "boolean" } } }),
         "ambient" => json!({ "type": "object", "properties": {
             "channel": { "type": "string" },
-            "on": { "type": "boolean" },
+            "mode": { "type": "string" },
             "paused_until": { "type": "string" },
-            "channels": { "type": "array", "items": { "type": "string" }, "description": "The channels in this server where ambient chime-ins are on." },
+            "channels": { "type": "array", "items": { "type": "object", "properties": { "channel": { "type": "string" }, "mode": { "type": "string" } } }, "description": "The channels in this server where ambient isn't off, with their modes." },
             "paused": { "type": "array", "items": { "type": "object", "properties": { "channel": { "type": "string" }, "until": { "type": "string" } } } },
         } }),
         "fetch_url" => {
@@ -497,15 +497,15 @@ fn definitions() -> Vec<(&'static str, &'static str, Value)> {
         ),
         (
             "ambient",
-            "Ambient chime-ins: in a channel where they're on, you now and then react to or briefly answer a message nobody addressed to you, when the moment \
-             clearly calls for it (at most once per channel every 2 hours and 6 times a day per server). They're off unless your maintainer turns them on. \
-             status says where they're on and paused; on and off change a channel (this one when left out), and only your maintainer can: for anyone else it fails, so say only they can. \
-             pause, which anyone can ask for (\"imp, chill\"), stops them in a channel for hours (up to 6; 3 when left out).",
+            "Ambient: in channels your maintainer opts in, you notice the conversation in the background and now and then react or add a short line nobody asked for. \
+             Each channel has a mode: off (nothing, the default), shadow (you only note what you would have done, for your maintainer), react (reactions only) \
+             or on (reactions and short lines). status says each channel's mode and pauses; off, shadow, react and on set a channel's mode (this one when left out), \
+             and only your maintainer can: for anyone else it fails, so say only they can. pause, which anyone can ask for (\"imp, chill\"), stops it in a channel for a few hours.",
             json!({
                 "type": "object",
                 "properties": {
-                    "action": { "type": "string", "enum": ["status", "on", "off", "pause"] },
-                    "channel": { "type": "string", "description": "For on, off and pause: a channel name, #mention or id; this channel when left out." },
+                    "action": { "type": "string", "enum": ["status", "off", "shadow", "react", "on", "pause"] },
+                    "channel": { "type": "string", "description": "For a mode or pause: a channel name, #mention or id; this channel when left out." },
                     "hours": { "type": "number", "exclusiveMinimum": 0, "maximum": crate::ambient::PAUSE_HOURS, "description": "For pause: how long." },
                 },
                 "required": ["action"],
@@ -1514,6 +1514,11 @@ async fn memory(app: &App, turn: &Turn, input: &Value) -> Result<Value, String> 
                 .await?
                 .ok_or(format!("This server already keeps {} memories; forget some first", crate::db::MEMORIES))?;
             crate::log(json!({ "event": "memory.kept", "id": id, "aliases": aliases.len(), "request": turn.request }));
+            app.memories_changed(&server);
+            // People may have had the bit before anyone asked imp to keep it: their past uses count.
+            if let Err(error) = db.backfill_mentions(&id, &server, &aliases, now - crate::mind::BACKFILL_MS).await {
+                crate::log(json!({ "event": "memory.unbackfilled", "id": id, "error": error }));
+            }
             Ok(json!({ "id": id, "remembered": true }))
         }
         Some("list") => {
@@ -1560,6 +1565,7 @@ async fn memory(app: &App, turn: &Turn, input: &Value) -> Result<Value, String> 
                 return Err(missing());
             }
             crate::log(json!({ "event": "memory.forgotten", "id": id, "request": turn.request }));
+            app.memories_changed(&server);
             Ok(json!({ "id": id, "forgot": true }))
         }
         Some("nickname") => {
@@ -1771,8 +1777,14 @@ async fn ambient(app: &App, turn: &Turn, input: &Value) -> Result<Value, String>
         Some(reference) => app.cache().guild_of(turn.channel).and_then(|guild| guild.find_channel(reference)).ok_or(format!("No channel {reference} here"))?,
         None => turn.channel,
     };
-    let on = match string(input, "action") {
-        Some("status") => return Ok(json!({ "channels": names(app.ambient_channels()), "paused": paused() })),
+    let listed = || -> Vec<Value> {
+        app.ambient_channels()
+            .into_iter()
+            .map(|(channel, mode)| json!({ "channel": names(vec![channel]).pop().unwrap_or_else(|| channel.to_string()), "mode": mode.as_str() }))
+            .collect()
+    };
+    let mode = match string(input, "action") {
+        Some("status") => return Ok(json!({ "channels": listed(), "paused": paused() })),
         // Anyone can ask for a break.
         Some("pause") => {
             let until = crate::ambient::pause_until(input["hours"].as_f64(), now)?;
@@ -1780,22 +1792,21 @@ async fn ambient(app: &App, turn: &Turn, input: &Value) -> Result<Value, String>
             app.db().save_setting("ambient_paused", &saved).await?;
             crate::log(json!({ "event": "ambient.paused", "channel": target, "until": until, "request": turn.request }));
             let channel = names(vec![target]).pop().unwrap_or_else(|| target.to_string());
-            return Ok(json!({ "channel": channel, "paused_until": text::timestamp(until), "channels": names(app.ambient_channels()) }));
+            return Ok(json!({ "channel": channel, "paused_until": text::timestamp(until), "channels": listed() }));
         }
-        Some("on") => true,
-        Some("off") => false,
-        _ => return Err("action must be status, on, off or pause".into()),
+        Some(action) => crate::ambient::Mode::parse(action).ok_or("action must be status, off, shadow, react, on or pause")?,
+        None => return Err("action must be status, off, shadow, react, on or pause".into()),
     };
     if !by_maintainer(app, turn).await {
-        return Err("Only the maintainer can turn ambient chime-ins on or off".into());
+        return Err("Only the maintainer can change ambient for a channel".into());
     }
-    let saved = app.set_ambient(target, on);
+    let saved = app.set_ambient(target, mode);
     app.db().save_setting("ambient", &saved).await?;
-    // Turning a channel on or off ends any pause there.
+    // Changing a channel's mode ends any pause there.
     let unpaused = app.pause_ambient(target, None, now);
     app.db().save_setting("ambient_paused", &unpaused).await?;
-    crate::log(json!({ "event": "ambient.set", "channel": target, "on": on, "request": turn.request }));
-    Ok(json!({ "channel": names(vec![target]).pop().unwrap_or_else(|| target.to_string()), "on": on, "channels": names(app.ambient_channels()) }))
+    crate::log(json!({ "event": "ambient.set", "channel": target, "mode": mode.as_str(), "request": turn.request }));
+    Ok(json!({ "channel": names(vec![target]).pop().unwrap_or_else(|| target.to_string()), "mode": mode.as_str(), "channels": listed() }))
 }
 
 /// Whether OpenRouter lists a model id, so a typo can't leave imp on a model that fails every turn.

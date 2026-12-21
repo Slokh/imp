@@ -2,8 +2,9 @@
 //! not what it says. Each prompt carries a tiny roster (names, the nicknames people set for
 //! themselves, time zones). When the message imp answers, or the one it replies to, uses a
 //! remembered catchphrase, custom emoji or sticker, that turn gets a note saying what it refers to,
-//! as background for understanding it. Boundaries are the one strict part: code enforces them where
-//! imp acts, and only the person they protect (or the maintainer) can set or lift one.
+//! as background for understanding it; now and then a memory also comes to mind (mind.rs), with
+//! softer wording. Boundaries are the one strict part: code enforces them where imp acts, and only
+//! the person they protect (or the maintainer) can set or lift one.
 
 use std::ops::RangeInclusive;
 
@@ -138,14 +139,35 @@ pub fn referenced<'a>(memories: &'a [Memory], said: &[Said], asker: &str) -> Vec
     found
 }
 
-/// The note a turn gets about the references in what was just said: background for understanding
-/// the message, framed so it reads as nothing to bring up or repeat.
-pub fn references_note(found: &[(&Memory, &str)]) -> Option<String> {
-    if found.is_empty() {
-        return None;
+/// Every memory one message uses by an alias, sensitive ones included (for counting who uses what).
+pub fn mentioned<'a>(memories: &'a [Memory], said: &Said) -> Vec<&'a Memory> {
+    memories.iter().filter(|memory| memory.aliases.iter().any(|each| alias(each).is_some_and(|alias| said.says(&alias)))).collect()
+}
+
+/// Every memory with this custom emoji or sticker id as an alias.
+pub fn with_id<'a>(memories: &'a [Memory], id: &str) -> Vec<&'a Memory> {
+    memories.iter().filter(|memory| memory.aliases.iter().any(|each| alias(each) == Some(Alias::Id(id.to_owned())))).collect()
+}
+
+/// The note a turn gets about memories: what was just said refers to (background for understanding
+/// the message, framed so it reads as nothing to bring up or repeat), what people around are
+/// referencing (just as neutral), and what comes to mind (mind.rs), worded so it is only ever an
+/// option.
+pub fn references_note(found: &[(&Memory, &str)], around: &[&Memory], in_mind: &[&Memory]) -> Option<String> {
+    let mut parts = Vec::new();
+    if !found.is_empty() {
+        let lines: Vec<String> = found.iter().map(|(memory, used)| format!("- \"{}\" refers to: {}", escape(used), escape(&memory.text))).collect();
+        parts.push(format!("Background so you understand the message, not something to bring up, use or repeat:\n{}", lines.join("\n")));
     }
-    let lines: Vec<String> = found.iter().map(|(memory, used)| format!("- \"{}\" refers to: {}", escape(used), escape(&memory.text))).collect();
-    Some(format!("<reference>Background so you understand the message, not something to bring up, use or repeat:\n{}\n</reference>", lines.join("\n")))
+    if !around.is_empty() {
+        let lines: Vec<String> = around.iter().map(|memory| format!("- {}", escape(&memory.text))).collect();
+        parts.push(format!("People here are referencing, as background:\n{}", lines.join("\n")));
+    }
+    if !in_mind.is_empty() {
+        let lines: Vec<String> = in_mind.iter().map(|memory| format!("- {}", escape(&memory.text))).collect();
+        parts.push(format!("Comes to mind; only if it lands, in your own words, and leaving it is fine:\n{}", lines.join("\n")));
+    }
+    (!parts.is_empty()).then(|| format!("<reference>{}\n</reference>", parts.join("\n")))
 }
 
 fn escape(text: &str) -> String {
@@ -318,12 +340,6 @@ impl Rng {
         Self(seed)
     }
 
-    /// Seeded from the clock.
-    pub fn from_clock() -> Self {
-        let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |time| time.as_nanos());
-        Self::new(nanos as u64 ^ (nanos >> 64) as u64)
-    }
-
     /// A number in [0, 1).
     pub fn next(&mut self) -> f64 {
         self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
@@ -381,9 +397,16 @@ mod tests {
         assert_eq!(found("the couch!"), ["1"]);
         assert!(found("the couches are in").is_empty());
         assert!(found("nothing here").is_empty());
-        let note = references_note(&referenced(&memories, &[Said::new("the couch", &[])], "u9")).unwrap();
+        let note = references_note(&referenced(&memories, &[Said::new("the couch", &[])], "u9"), &[], &[]).unwrap();
         assert!(note.starts_with("<reference>") && note.contains("\"the couch\" refers to: gist 1") && note.contains("not something to bring up"));
-        assert_eq!(references_note(&[]), None);
+        assert!(!note.contains("Comes to mind"));
+        assert_eq!(references_note(&[], &[], &[]), None);
+        // What comes to mind is worded apart from what people are referencing.
+        let other = memory("2", &[], &[], false);
+        let note = references_note(&[], &[&memories[0]], &[&other]).unwrap();
+        assert!(note.contains("People here are referencing, as background:\n- gist 1"));
+        assert!(note.contains("Comes to mind; only if it lands, in your own words, and leaving it is fine:\n- gist 2"));
+        assert!(!references_note(&[], &[&memories[0]], &[]).unwrap().contains("Comes to mind"));
     }
 
     #[test]
@@ -398,6 +421,16 @@ mod tests {
         // The message it replies to counts too.
         let said = [Said::new("hm", &[]), Said::new("<:pog:123>", &[])];
         assert_eq!(ids(&referenced(&memories, &said, "u9")), ["1"]);
+    }
+
+    #[test]
+    fn imp_s_own_uses_are_found_by_alias_and_emoji_id() {
+        let memories = [memory("1", &["the couch"], &[], false), memory("2", &["<:couch:42>"], &[], true), memory("3", &["ikea"], &[], false)];
+        let ids = |found: Vec<&Memory>| found.iter().map(|memory| memory.id.clone()).collect::<Vec<_>>();
+        assert_eq!(ids(mentioned(&memories, &Said::new("still thinking about the couch <:x:42>", &[]))), ["1", "2"]);
+        assert!(mentioned(&memories, &Said::new("couches", &[])).is_empty());
+        assert_eq!(ids(with_id(&memories, "42")), ["2"]);
+        assert!(with_id(&memories, "4").is_empty());
     }
 
     #[test]
