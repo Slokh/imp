@@ -138,6 +138,18 @@ fn output_schema(name: &str) -> Value {
                 "cues": { "type": "array", "items": { "type": "string" } }, "made": { "type": "string" }, "last_shown": { "type": ["string", "null"] },
             } } },
         } }),
+        "server_store" => json!({ "type": "object", "properties": {
+            "key": { "type": "string" },
+            "value": { "description": "The kept JSON value; null when the key isn't set." },
+            "updated": { "type": "string" },
+            "by": { "type": "string", "description": "The user id of whoever set it last." },
+            "saved": { "type": "boolean" },
+            "deleted": { "type": "boolean" },
+            "keys": { "type": "array", "items": { "type": "object", "properties": {
+                "key": { "type": "string" }, "value": { "description": "The value, when it is short; get the key for a long one." },
+                "bytes": { "type": "integer" }, "updated": { "type": "string" }, "by": { "type": "string" },
+            } } },
+        } }),
         "time_zone" => json!({ "type": "object", "properties": {
             "user_id": { "type": "string" },
             "zone": { "type": "string" },
@@ -483,6 +495,24 @@ fn definitions() -> Vec<(&'static str, &'static str, Value)> {
                 "required": ["action"],
             }),
         ),
+        (
+            "server_store",
+            "A small persistent key-value store for this server, for structured state you keep across conversations: bets, leaderboards, queues, tallies, \
+             streaks, game state. Values are JSON (an object, a list, a number or text). get reads a key, set replaces its value (read it first when you update \
+             part of it), delete drops it, and list shows the keys starting with prefix. Name keys by what they hold, with / for groups, such as bets/superbowl or \
+             wordle/scores. A key holds at most 8 KB and a server at most 1,000 keys. Keys are readable from channels that can read the one they were set in, \
+             so never keep secrets or anything private.",
+            json!({
+                "type": "object",
+                "properties": {
+                    "action": { "type": "string", "enum": ["get", "set", "delete", "list"] },
+                    "key": { "type": "string", "maxLength": crate::db::STORE_KEY_CHARS, "description": "For get, set and delete." },
+                    "value": { "description": "For set: the whole new JSON value." },
+                    "prefix": { "type": "string", "description": "For list: only keys starting with this; all keys when left out." },
+                },
+                "required": ["action"],
+            }),
+        ),
         ("mercator", crate::mercator::DESCRIPTION, crate::mercator::schema()),
         (
             "crop_image",
@@ -588,6 +618,7 @@ async fn dispatch(app: &App, turn: &Turn, name: &str, input: &Value) -> Result<V
         "discord_message" => own_message(app, turn, input).await,
         "discord_emoji" => emoji(app, turn, input).await,
         "server_memory" => memory(app, turn, input).await,
+        "server_store" => store(app, turn, input).await,
         "time_zone" => zone(app, turn, input).await,
         "schedule" => schedule(app, turn, input).await,
         "fetch_url" => fetch_url(turn, input).await,
@@ -1446,6 +1477,70 @@ async fn memory(app: &App, turn: &Turn, input: &Value) -> Result<Value, String> 
             Ok(json!({ "id": id, "forgot": true }))
         }
         _ => Err("action must be remember, list or forget".into()),
+    }
+}
+
+/// The values a store list shows in full; longer ones need a get.
+const STORE_SHOWN_BYTES: usize = 300;
+
+async fn store(app: &App, turn: &Turn, input: &Value) -> Result<Value, String> {
+    let guild = app.cache().guild_of(turn.channel).map(|guild| guild.id.to_string()).ok_or("This channel is in no server")?;
+    let mut channels = turn.searchable(app);
+    channels.push(turn.channel.to_string());
+    let db = app.db();
+    let key = || input["key"].as_str().map(str::trim).filter(|key| !key.is_empty()).ok_or_else(|| "key is required".to_owned());
+    let parse = |text: &str| serde_json::from_str::<Value>(text).unwrap_or_else(|_| Value::String(text.to_owned()));
+    match string(input, "action") {
+        Some("get") => {
+            let key = key()?;
+            Ok(match db.store_get(&guild, key, &channels).await? {
+                Some(kept) => json!({ "key": key, "value": parse(&kept.value), "updated": text::timestamp(kept.updated_at), "by": kept.updated_by }),
+                None => json!({ "key": key, "value": null }),
+            })
+        }
+        Some("set") => {
+            let key = key()?;
+            let value = input.get("value").ok_or("value is required to set")?;
+            let value = crate::db::store_entry(key, value)?;
+            let by = match requester(app, turn).await {
+                Some(asker) => asker.author_id,
+                None => app.scheduled(&turn.session).map(|scheduled| scheduled.author_id).unwrap_or_default(),
+            };
+            let entry = crate::db::Stored { key: key.to_owned(), value, updated_at: crate::agent::now(), updated_by: by };
+            match db.store_set(&guild, &turn.channel.to_string(), &entry, &channels).await? {
+                Ok(()) => {
+                    crate::log(json!({ "event": "store.set", "key": key, "bytes": entry.value.len(), "request": turn.request }));
+                    Ok(json!({ "key": key, "saved": true }))
+                }
+                Err(crate::db::Unset::Full) => Err(format!("This server already keeps {} keys; delete some first", crate::db::STORE_KEYS)),
+                Err(crate::db::Unset::Hidden) => Err(format!("{key} belongs to a channel not readable from here; pick another key")),
+            }
+        }
+        Some("delete") => {
+            let key = key()?;
+            if !db.store_delete(&guild, key, &channels).await? {
+                return Err(format!("No key {key} is kept here"));
+            }
+            crate::log(json!({ "event": "store.deleted", "key": key, "request": turn.request }));
+            Ok(json!({ "key": key, "deleted": true }))
+        }
+        Some("list") => {
+            let prefix = input["prefix"].as_str().unwrap_or_default();
+            let listed: Vec<Value> = db
+                .store_list(&guild, prefix, &channels)
+                .await?
+                .iter()
+                .map(|kept| {
+                    let mut entry = json!({ "key": kept.key, "bytes": kept.value.len(), "updated": text::timestamp(kept.updated_at), "by": kept.updated_by });
+                    if kept.value.len() <= STORE_SHOWN_BYTES {
+                        entry["value"] = parse(&kept.value);
+                    }
+                    entry
+                })
+                .collect();
+            Ok(json!({ "keys": listed }))
+        }
+        _ => Err("action must be get, set, delete or list".into()),
     }
 }
 

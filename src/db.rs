@@ -81,7 +81,7 @@ pub struct PendingTurn {
 
 pub type Result<T> = std::result::Result<T, String>;
 
-const SCHEMA: [&str; 50] = [
+const SCHEMA: [&str; 51] = [
     "CREATE TABLE IF NOT EXISTS messages (
        id TEXT PRIMARY KEY,
        guild_id TEXT,
@@ -214,6 +214,17 @@ const SCHEMA: [&str; 50] = [
     // A bit's cues, as a JSON array of phrases.
     "ALTER TABLE notes ADD COLUMN IF NOT EXISTS cues TEXT",
     "ALTER TABLE notes ADD COLUMN IF NOT EXISTS last_shown BIGINT",
+    // The server store: JSON values imp keeps under keys it names (bets, leaderboards, queues). Like a note,
+    // a key is readable from the channels that can read the one it was made in.
+    "CREATE TABLE IF NOT EXISTS store (
+       guild_id TEXT NOT NULL,
+       key TEXT NOT NULL,
+       value TEXT NOT NULL,
+       channel_id TEXT NOT NULL,
+       updated_at BIGINT NOT NULL,
+       updated_by TEXT NOT NULL,
+       PRIMARY KEY (guild_id, key)
+     )",
 ];
 
 /// Schedules one server may keep at once.
@@ -281,6 +292,42 @@ pub struct NewNote<'a> {
     pub text: &'a str,
     pub person: Option<&'a str>,
     pub cues: &'a [String],
+}
+
+/// The server store's limits: keys per server, a key's length and a value's size (as JSON).
+pub const STORE_KEYS: usize = 1000;
+pub const STORE_KEY_CHARS: usize = 100;
+pub const STORE_VALUE_BYTES: usize = 8 << 10;
+/// Keys one list returns.
+const STORE_LISTED: usize = 200;
+
+/// A kept value and who set it when.
+#[derive(Debug, PartialEq)]
+pub struct Stored {
+    pub key: String,
+    pub value: String,
+    pub updated_at: i64,
+    pub updated_by: String,
+}
+
+/// Why a store set didn't happen.
+#[derive(Debug, PartialEq)]
+pub enum Unset {
+    Full,
+    Hidden,
+}
+
+/// Checks a store key and value against the limits; the value as the JSON text to keep.
+pub fn store_entry(key: &str, value: &Value) -> Result<String> {
+    let chars = key.chars().count();
+    if chars == 0 || chars > STORE_KEY_CHARS || key.chars().any(char::is_control) {
+        return Err(format!("key must be 1 to {STORE_KEY_CHARS} characters, without line breaks"));
+    }
+    let text = value.to_string();
+    if text.len() > STORE_VALUE_BYTES {
+        return Err(format!("value is {} bytes as JSON; at most {STORE_VALUE_BYTES} fit, so split it over several keys", text.len()));
+    }
+    Ok(text)
 }
 
 pub const READ_ROWS: usize = 200;
@@ -610,6 +657,70 @@ impl Db {
         )
         .await
         .map(drop)
+    }
+
+    /// A store value, when the key exists in one of these channels.
+    pub async fn store_get(&self, guild: &str, key: &str, channels: &[String]) -> Result<Option<Stored>> {
+        let rows = self
+            .query(
+                SqlAccess::Read,
+                "imp.store_get",
+                "SELECT key, value, updated_at::text, updated_by FROM store WHERE guild_id = $1 AND key = $2 AND channel_id = ANY($3::text[])",
+                &[guild, key, &array(channels)],
+            )
+            .await?;
+        Ok(rows.first().map(to_stored))
+    }
+
+    /// Keeps a value under a key (value already checked by store_entry), made in channel. A new key needs
+    /// room under STORE_KEYS; an existing one must have been made in one of these channels, and stays in its channel.
+    pub async fn store_set(&self, guild: &str, channel: &str, entry: &Stored, channels: &[String]) -> Result<std::result::Result<(), Unset>> {
+        let Stored { key, value, updated_at: now, updated_by: by } = entry;
+        let rows = self
+            .query(
+                SqlAccess::Write,
+                "imp.store_set",
+                "INSERT INTO store (guild_id, key, value, channel_id, updated_at, updated_by)
+                 SELECT $1, $2, $3, $4, $5::bigint, $6
+                 WHERE EXISTS (SELECT 1 FROM store WHERE guild_id = $1 AND key = $2) OR (SELECT count(*) FROM store WHERE guild_id = $1) < $7::bigint
+                 ON CONFLICT (guild_id, key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at, updated_by = excluded.updated_by
+                   WHERE store.channel_id = ANY($8::text[])
+                 RETURNING key",
+                &[guild, key, value, channel, &now.to_string(), by, &STORE_KEYS.to_string(), &array(channels)],
+            )
+            .await?;
+        if !rows.is_empty() {
+            return Ok(Ok(()));
+        }
+        let exists = self.query(SqlAccess::Read, "imp.store_exists", "SELECT key FROM store WHERE guild_id = $1 AND key = $2", &[guild, key.as_str()]).await?;
+        Ok(Err(if exists.is_empty() { Unset::Full } else { Unset::Hidden }))
+    }
+
+    /// Drops a key made in one of these channels; false when there is none.
+    pub async fn store_delete(&self, guild: &str, key: &str, channels: &[String]) -> Result<bool> {
+        let rows = self
+            .query(
+                SqlAccess::Write,
+                "imp.store_delete",
+                "DELETE FROM store WHERE guild_id = $1 AND key = $2 AND channel_id = ANY($3::text[]) RETURNING key",
+                &[guild, key, &array(channels)],
+            )
+            .await?;
+        Ok(!rows.is_empty())
+    }
+
+    /// The keys starting with a prefix made in these channels, in key order, at most STORE_LISTED.
+    pub async fn store_list(&self, guild: &str, prefix: &str, channels: &[String]) -> Result<Vec<Stored>> {
+        let rows = self
+            .query(
+                SqlAccess::Read,
+                "imp.store_list",
+                "SELECT key, value, updated_at::text, updated_by FROM store
+                 WHERE guild_id = $1 AND left(key, length($2)) = $2 AND channel_id = ANY($3::text[]) ORDER BY key LIMIT $4::bigint",
+                &[guild, prefix, &array(channels), &STORE_LISTED.to_string()],
+            )
+            .await?;
+        Ok(rows.iter().map(to_stored).collect())
     }
 
     /// A person's zone and where it came from (set or guess), when known.
@@ -1091,6 +1202,10 @@ fn text(row: &SqlRow, index: usize) -> String {
     row.get(index).cloned().flatten().unwrap_or_default()
 }
 
+fn to_stored(row: &SqlRow) -> Stored {
+    Stored { key: text(row, 0), value: text(row, 1), updated_at: number(row, 2).unwrap_or_default(), updated_by: text(row, 3) }
+}
+
 fn to_schedule(row: &SqlRow) -> Schedule {
     Schedule {
         id: text(row, 0),
@@ -1165,6 +1280,18 @@ mod tests {
     fn search_queries_keep_words_and_phrases_and_drop_syntax() {
         assert_eq!(search_query("game night \"board games\" -x OR y"), "game or night or \"board games\" or x or y");
         assert_eq!(search_query("  ** ( ) "), "");
+    }
+
+    #[test]
+    fn store_entries_keep_to_the_limits() {
+        assert_eq!(store_entry("bets/game", &serde_json::json!({ "sam": 5 })).unwrap(), r#"{"sam":5}"#);
+        assert!(store_entry("", &Value::Null).is_err());
+        assert!(store_entry(&"k".repeat(STORE_KEY_CHARS), &Value::Null).is_ok());
+        assert!(store_entry(&"k".repeat(STORE_KEY_CHARS + 1), &Value::Null).is_err());
+        assert!(store_entry("a\nb", &Value::Null).is_err());
+        // A JSON string's quotes count toward the size.
+        assert!(store_entry("k", &Value::String("x".repeat(STORE_VALUE_BYTES - 2))).is_ok());
+        assert!(store_entry("k", &Value::String("x".repeat(STORE_VALUE_BYTES - 1))).is_err());
     }
 
     #[test]
@@ -1312,6 +1439,33 @@ mod tests {
             assert!(!db.forget(&kept, &["1002".to_owned()]).await.unwrap());
             assert!(db.forget(&kept, &allowed).await.unwrap());
             assert!(db.notes(&allowed).await.unwrap().is_empty());
+            let here = ["1001".to_owned()];
+            let both = ["1001".to_owned(), "1002".to_owned()];
+            let entry = |key: &str, value: &str, by: &str, at| Stored { key: key.into(), value: value.into(), updated_at: at, updated_by: by.into() };
+            assert_eq!(db.store_set("g1", "1001", &entry("bets/game", r#"{"sam":5}"#, "u1", 10), &here).await.unwrap(), Ok(()));
+            assert_eq!(db.store_set("g1", "1001", &entry("bets/game", r#"{"sam":6}"#, "u2", 11), &here).await.unwrap(), Ok(()));
+            db.store_set("g1", "1002", &entry("bets/mods", "1", "u1", 12), &both).await.unwrap().unwrap();
+            db.store_set("g1", "1001", &entry("queue", "[]", "u1", 13), &here).await.unwrap().unwrap();
+            let got = db.store_get("g1", "bets/game", &here).await.unwrap().unwrap();
+            assert_eq!((got.value.as_str(), got.updated_at, got.updated_by.as_str()), (r#"{"sam":6}"#, 11, "u2"));
+            assert_eq!(db.store_get("g1", "bets/mods", &here).await.unwrap(), None);
+            assert_eq!(db.store_set("g1", "1001", &entry("bets/mods", "2", "u1", 14), &here).await.unwrap(), Err(Unset::Hidden));
+            let listed: Vec<String> = db.store_list("g1", "bets/", &here).await.unwrap().into_iter().map(|kept| kept.key).collect();
+            assert_eq!(listed, ["bets/game"]);
+            assert_eq!(db.store_list("g1", "", &both).await.unwrap().len(), 3);
+            assert!(!db.store_delete("g1", "bets/mods", &here).await.unwrap());
+            assert!(db.store_delete("g1", "queue", &here).await.unwrap());
+            assert!(db.read_only(&allowed, "SELECT count(*) FROM imp.store", None).await.is_err());
+            db.query(
+                SqlAccess::Write,
+                "imp.test_fill",
+                "INSERT INTO store SELECT 'g2', 'k' || i, '1', '1001', 0, 'u1' FROM generate_series(1, $1::int) i",
+                &[&STORE_KEYS.to_string()],
+            )
+            .await
+            .unwrap();
+            assert_eq!(db.store_set("g2", "1001", &entry("one-more", "1", "u1", 1), &here).await.unwrap(), Err(Unset::Full));
+            assert_eq!(db.store_set("g2", "1001", &entry("k1", "2", "u1", 1), &here).await.unwrap(), Ok(()));
             db.save_notes_seen("s", "a").await.unwrap();
             assert_eq!(db.notes_seen("s").await.unwrap(), "a");
 
