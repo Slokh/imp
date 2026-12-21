@@ -102,13 +102,23 @@ async fn claude(config: &Config, client: &Client, model: &str, ask: &Ask<'_>) ->
         }
         None => {}
     }
-    let request = client
-        .post(config.endpoint.as_str())
-        .header("x-api-key", config.api_key.as_str())
-        .header("anthropic-version", "2023-06-01")
-        .header("anthropic-beta", "web-fetch-2025-09-10")
-        .json(&body);
-    let reply = send(request).await?;
+    let post = |body: &Value| {
+        client
+            .post(config.endpoint.as_str())
+            .header("x-api-key", config.api_key.as_str())
+            .header("anthropic-version", "2023-06-01")
+            .header("anthropic-beta", "web-fetch-2025-09-10")
+            .json(body)
+    };
+    let reply = match send(post(&body)).await {
+        // Newer models (Opus 5.6) take only adaptive thinking with an effort level, not a budget.
+        Err(error) if error.contains("thinking.type.adaptive") => {
+            body["thinking"] = json!({ "type": "adaptive" });
+            body["output_config"] = json!({ "effort": "low" });
+            send(post(&body)).await?
+        }
+        other => other?,
+    };
     let mut out = Reply { cost: reply["usage"]["cost"].as_f64().unwrap_or_default(), ..Reply::default() };
     let mut results = Vec::new();
     let mut error = None;
