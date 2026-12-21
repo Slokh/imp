@@ -44,7 +44,7 @@ Discord gateway event
 | Files and images | `attach_file` (SVG is rendered to PNG), `crop_image`, `fetch_url`, `generate_image` (Gemini image models, through Gemini's API or OpenRouter) |
 | Web | `web_search`, `read_page`, `mercator` |
 | Time | `schedule`: one-off and recurring turns or plain posts, turns before a poll closes or an event starts, `watch` (checks a public URL on an interval without the model and starts a turn only when a condition holds or the watch expires) and `on_message` (fires on a matching message). `time_zone` keeps each person's zone |
-| Memory and upkeep | `server_memory` (short notes for later conversations), `imp_debug` (imp reads its own turn record and transcript to explain what it did), `report_issue` (passes a bug or wish to the maintainer), `switch_model` |
+| Memory and upkeep | `server_memory` (memories people ask imp to keep, the nicknames people give themselves, and boundaries people set about themselves), `imp_debug` (imp reads its own turn record and transcript to explain what it did), `report_issue` (passes a bug or wish to the maintainer), `switch_model` |
 
 `generate_image` appears only when an image key is set, and `mercator` only when Mercator is connected.
 

@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::{
-    memory::{Kind, Note},
+    memory::{Boundary, Kind, Member, Memory},
     watch::Watch,
 };
 
@@ -81,7 +81,7 @@ pub struct PendingTurn {
 
 pub type Result<T> = std::result::Result<T, String>;
 
-const SCHEMA: [&str; 53] = [
+const SCHEMA: [&str; 64] = [
     "CREATE TABLE IF NOT EXISTS messages (
        id TEXT PRIMARY KEY,
        guild_id TEXT,
@@ -228,6 +228,47 @@ const SCHEMA: [&str; 53] = [
     // Ambient chime-ins imp made, for their rate limits (ambient.rs); each start drops those over two days old.
     "CREATE TABLE IF NOT EXISTS chimes (guild_id TEXT NOT NULL, channel_id TEXT NOT NULL, at BIGINT NOT NULL)",
     "DELETE FROM chimes WHERE at < (extract(epoch FROM now() - interval '2 days') * 1000)::bigint",
+    // Server memory (memory.rs): what people asked imp to remember, seen from channels that can read the one it was
+    // made in. aliases is a JSON array; about holds user ids separated by spaces.
+    "CREATE TABLE IF NOT EXISTS memories (
+       id BIGSERIAL PRIMARY KEY,
+       guild_id TEXT NOT NULL,
+       channel_id TEXT NOT NULL,
+       text TEXT NOT NULL,
+       aliases TEXT NOT NULL DEFAULT '[]',
+       about TEXT NOT NULL DEFAULT '',
+       join_only BOOLEAN NOT NULL DEFAULT false,
+       sensitive BOOLEAN NOT NULL DEFAULT false,
+       created_by TEXT NOT NULL,
+       created_at BIGINT NOT NULL,
+       note_id BIGINT UNIQUE
+     )",
+    // The notes kept before become memories once; the setting stops a forgotten one coming back on a later start.
+    "INSERT INTO memories (guild_id, channel_id, text, about, created_by, created_at, note_id)
+     SELECT guild_id, channel_id, text, coalesce(person_id, ''), author_id, created_at, id FROM notes
+     WHERE NOT EXISTS (SELECT 1 FROM settings WHERE key = 'memories_from_notes')
+     ON CONFLICT (note_id) DO NOTHING",
+    "INSERT INTO settings (key, value) VALUES ('memories_from_notes', 'done') ON CONFLICT (key) DO NOTHING",
+    // The nicknames each person gave themselves (a JSON array), for the roster.
+    "CREATE TABLE IF NOT EXISTS nicknames (guild_id TEXT NOT NULL, user_id TEXT NOT NULL, nicknames TEXT NOT NULL, updated_at BIGINT NOT NULL, PRIMARY KEY (guild_id, user_id))",
+    // Boundaries people set about themselves: lasting (until null) or a hold until a time; each start drops ended holds.
+    "CREATE TABLE IF NOT EXISTS boundaries (
+       guild_id TEXT NOT NULL,
+       user_id TEXT NOT NULL,
+       kind TEXT NOT NULL,
+       until BIGINT,
+       created_by TEXT NOT NULL,
+       created_at BIGINT NOT NULL,
+       PRIMARY KEY (guild_id, user_id, kind)
+     )",
+    "DELETE FROM boundaries WHERE until < (extract(epoch FROM now()) * 1000)::bigint",
+    // Reactions people add and remove, kept 60 days as signals for later; each start drops older ones.
+    "CREATE TABLE IF NOT EXISTS reactions (message_id TEXT NOT NULL, channel_id TEXT NOT NULL, user_id TEXT NOT NULL, emoji TEXT NOT NULL, added BOOLEAN NOT NULL, at BIGINT NOT NULL)",
+    "CREATE INDEX IF NOT EXISTS reactions_message ON reactions (message_id)",
+    "CREATE INDEX IF NOT EXISTS reactions_at ON reactions (at)",
+    "DELETE FROM reactions WHERE at < (extract(epoch FROM now() - interval '60 days') * 1000)::bigint",
+    // The roster a session was last shown.
+    "ALTER TABLE sessions ADD COLUMN IF NOT EXISTS roster TEXT NOT NULL DEFAULT ''",
 ];
 
 /// Schedules one server may keep at once.
@@ -285,16 +326,29 @@ pub struct NewSchedule<'a> {
     pub on_message: Option<&'a OnMessage>,
 }
 
-/// Notes one server may keep, and the longest one.
-pub const NOTES: usize = 200;
-pub const NOTE_CHARS: usize = 300;
+/// Memories one server may keep.
+pub const MEMORIES: usize = 300;
 
-/// A note to keep: its kind, whom it is about (person) and what brings it up (bit).
-pub struct NewNote<'a> {
-    pub kind: Kind,
+/// A memory to keep (see memory::Memory).
+pub struct NewMemory<'a> {
     pub text: &'a str,
-    pub person: Option<&'a str>,
-    pub cues: &'a [String],
+    pub aliases: &'a [String],
+    pub about: &'a [String],
+    pub join_only: bool,
+    pub sensitive: bool,
+    pub created_by: &'a str,
+}
+
+/// A reaction someone added or removed.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Reaction {
+    pub message_id: String,
+    pub channel_id: String,
+    pub user_id: String,
+    /// A unicode emoji, or a custom one as <:name:id>.
+    pub emoji: String,
+    pub added: bool,
+    pub at: i64,
 }
 
 /// The server store's limits: keys per server, a key's length and a value's size (as JSON).
@@ -586,80 +640,212 @@ impl Db {
         .map(drop)
     }
 
-    /// Keeps a note unless the server already has NOTES of them; its id, or None when full.
-    pub async fn remember(&self, guild: &str, channel: &str, author: &str, note: &NewNote<'_>, now: i64) -> Result<Option<String>> {
-        let text_kept: String = note.text.chars().take(NOTE_CHARS).collect();
-        let cues = if note.cues.is_empty() { String::new() } else { serde_json::to_string(note.cues).unwrap_or_default() };
+    /// Keeps a memory unless the server already has MEMORIES of them; its id, or None when full.
+    pub async fn remember(&self, guild: &str, channel: &str, memory: &NewMemory<'_>, now: i64) -> Result<Option<String>> {
+        let text_kept: String = memory.text.chars().take(crate::memory::MEMORY_CHARS).collect();
+        let aliases = serde_json::to_string(memory.aliases).unwrap_or_else(|_| "[]".to_owned());
         let rows = self
             .query(
                 SqlAccess::Write,
                 "imp.remember",
-                "INSERT INTO notes (guild_id, channel_id, author_id, text, created_at, kind, person_id, cues)
-                 SELECT $1, $2, $3, $4, $5::bigint, $7, NULLIF($8, ''), NULLIF($9, '') WHERE (SELECT count(*) FROM notes WHERE guild_id = $1) < $6::bigint
+                "INSERT INTO memories (guild_id, channel_id, text, aliases, about, join_only, sensitive, created_by, created_at)
+                 SELECT $1, $2, $3, $4, $5, $6::boolean, $7::boolean, $8, $9::bigint WHERE (SELECT count(*) FROM memories WHERE guild_id = $1) < $10::bigint
                  RETURNING id::text",
-                &[guild, channel, author, &text_kept, &now.to_string(), &NOTES.to_string(), note.kind.as_str(), note.person.unwrap_or_default(), &cues],
+                &[
+                    guild,
+                    channel,
+                    &text_kept,
+                    &aliases,
+                    &memory.about.join(" "),
+                    &memory.join_only.to_string(),
+                    &memory.sensitive.to_string(),
+                    memory.created_by,
+                    &now.to_string(),
+                    &MEMORIES.to_string(),
+                ],
             )
             .await?;
         Ok(rows.first().map(|row| text(row, 0)))
     }
 
-    /// Drops a note made in one of these channels; false when there is none.
+    /// Drops a memory made in one of these channels; false when there is none.
     pub async fn forget(&self, id: &str, channels: &[String]) -> Result<bool> {
         let rows = self
             .query(
                 SqlAccess::Write,
                 "imp.forget",
-                "DELETE FROM notes WHERE id::text = $1 AND channel_id = ANY($2::text[]) RETURNING id::text",
+                "DELETE FROM memories WHERE id::text = $1 AND channel_id = ANY($2::text[]) RETURNING id::text",
                 &[id, &array(channels)],
             )
             .await?;
         Ok(!rows.is_empty())
     }
 
-    /// The notes made in these channels, oldest first.
-    #[cfg(test)]
-    pub async fn notes(&self, channels: &[String]) -> Result<Vec<Note>> {
-        self.notes_before(channels, i64::MAX).await
-    }
-
-    /// The notes kept before a time (a replay sees only the notes that existed then), oldest first.
-    pub async fn notes_before(&self, channels: &[String], before: i64) -> Result<Vec<Note>> {
+    /// The memories made in these channels before a time (a replay sees only those that existed then), oldest first.
+    pub async fn memories(&self, channels: &[String], before: i64) -> Result<Vec<Memory>> {
         let rows = self
             .query(
                 SqlAccess::Read,
-                "imp.notes",
-                "SELECT id::text, kind, text, person_id, cues, created_at::text, last_shown::text FROM notes
+                "imp.memories",
+                "SELECT id::text, text, aliases, about, join_only::text, sensitive::text, channel_id, created_by, created_at::text FROM memories
                  WHERE channel_id = ANY($1::text[]) AND created_at < $3::bigint ORDER BY id LIMIT $2::bigint",
-                &[&array(channels), &(NOTES * 5).to_string(), &before.to_string()],
+                &[&array(channels), &MEMORIES.to_string(), &before.to_string()],
             )
             .await?;
         Ok(rows
             .iter()
-            .map(|row| Note {
+            .map(|row| Memory {
                 id: text(row, 0),
-                kind: Kind::parse(&text(row, 1)).unwrap_or(Kind::Rule),
-                text: text(row, 2),
-                person: row.get(3).cloned().flatten(),
-                cues: row.get(4).cloned().flatten().and_then(|cues| serde_json::from_str(&cues).ok()).unwrap_or_default(),
-                created_at: number(row, 5).unwrap_or_default(),
-                last_shown: number(row, 6),
+                text: text(row, 1),
+                aliases: serde_json::from_str(&text(row, 2)).unwrap_or_default(),
+                about: text(row, 3).split_whitespace().map(str::to_owned).collect(),
+                join_only: text(row, 4) == "true",
+                sensitive: text(row, 5) == "true",
+                channel_id: text(row, 6),
+                created_by: text(row, 7),
+                created_at: number(row, 8).unwrap_or_default(),
             })
             .collect())
     }
 
-    /// Marks notes as shown now, for the bits' cooldown and fade.
-    pub async fn notes_shown(&self, ids: &[String], now: i64) -> Result<()> {
-        if ids.is_empty() {
-            return Ok(());
+    /// Keeps the nicknames someone gave themselves; none clears them.
+    pub async fn set_nicknames(&self, guild: &str, user: &str, nicknames: &[String], now: i64) -> Result<()> {
+        if nicknames.is_empty() {
+            return self
+                .query(SqlAccess::Write, "imp.clear_nicknames", "DELETE FROM nicknames WHERE guild_id = $1 AND user_id = $2", &[guild, user])
+                .await
+                .map(drop);
         }
         self.query(
             SqlAccess::Write,
-            "imp.notes_shown",
-            "UPDATE notes SET last_shown = $2::bigint WHERE id::text = ANY($1::text[])",
-            &[&array(ids), &now.to_string()],
+            "imp.set_nicknames",
+            "INSERT INTO nicknames (guild_id, user_id, nicknames, updated_at) VALUES ($1, $2, $3, $4::bigint)
+             ON CONFLICT (guild_id, user_id) DO UPDATE SET nicknames = excluded.nicknames, updated_at = excluded.updated_at",
+            &[guild, user, &serde_json::to_string(nicknames).unwrap_or_default(), &now.to_string()],
         )
         .await
         .map(drop)
+    }
+
+    /// The people a roster lists, without their names: whoever gave themselves a nickname, then
+    /// whoever posted most since a time, with their nicknames and zone.
+    pub async fn roster(&self, guild: &str, since: i64, limit: usize) -> Result<Vec<Member>> {
+        let rows = self
+            .query(
+                SqlAccess::Read,
+                "imp.roster",
+                "WITH active AS (SELECT author_id AS user_id, count(*) AS posts FROM messages WHERE guild_id = $1 AND NOT bot AND created_at > $2::bigint GROUP BY 1),
+                      people AS (SELECT user_id FROM active UNION SELECT user_id FROM nicknames WHERE guild_id = $1)
+                 SELECT people.user_id, nicknames.nicknames, zones.zone, zones.source FROM people
+                 LEFT JOIN active ON active.user_id = people.user_id
+                 LEFT JOIN nicknames ON nicknames.guild_id = $1 AND nicknames.user_id = people.user_id
+                 LEFT JOIN zones ON zones.user_id = people.user_id
+                 ORDER BY (nicknames.user_id IS NULL), active.posts DESC NULLS LAST, people.user_id LIMIT $3::bigint",
+                &[guild, &since.to_string(), &limit.to_string()],
+            )
+            .await?;
+        Ok(rows
+            .iter()
+            .map(|row| Member {
+                user_id: text(row, 0),
+                name: String::new(),
+                nicknames: row.get(1).cloned().flatten().and_then(|saved| serde_json::from_str(&saved).ok()).unwrap_or_default(),
+                zone: row.get(2).cloned().flatten().map(|zone| (zone, text(row, 3))),
+            })
+            .collect())
+    }
+
+    /// Keeps a boundary. A hold never shortens a lasting boundary or a longer hold of the same kind,
+    /// and a lasting one replaces a hold. Returns when it ends now (None: lasting).
+    pub async fn set_boundary(&self, guild: &str, boundary: &Boundary) -> Result<Option<i64>> {
+        let until = boundary.until.map(|until| until.to_string()).unwrap_or_default();
+        let rows = self
+            .query(
+                SqlAccess::Write,
+                "imp.set_boundary",
+                "INSERT INTO boundaries (guild_id, user_id, kind, until, created_by, created_at) VALUES ($1, $2, $3, NULLIF($4, '')::bigint, $5, $6::bigint)
+                 ON CONFLICT (guild_id, user_id, kind) DO UPDATE SET
+                   until = CASE WHEN excluded.until IS NULL OR boundaries.until IS NULL THEN NULL ELSE GREATEST(boundaries.until, excluded.until) END,
+                   created_by = excluded.created_by, created_at = excluded.created_at
+                 RETURNING until::text",
+                &[guild, &boundary.user_id, boundary.kind.as_str(), &until, &boundary.created_by, &boundary.created_at.to_string()],
+            )
+            .await?;
+        Ok(rows.first().and_then(|row| number(row, 0)))
+    }
+
+    /// Lifts a boundary or hold; false when there was none.
+    pub async fn lift_boundary(&self, guild: &str, user: &str, kind: Kind) -> Result<bool> {
+        let rows = self
+            .query(
+                SqlAccess::Write,
+                "imp.lift_boundary",
+                "DELETE FROM boundaries WHERE guild_id = $1 AND user_id = $2 AND kind = $3 RETURNING kind",
+                &[guild, user, kind.as_str()],
+            )
+            .await?;
+        Ok(!rows.is_empty())
+    }
+
+    /// The boundaries in force now for these people (everyone in the server when users is empty).
+    pub async fn boundaries(&self, guild: &str, users: &[String], now: i64) -> Result<Vec<Boundary>> {
+        let rows = self
+            .query(
+                SqlAccess::Read,
+                "imp.boundaries",
+                "SELECT user_id, kind, until::text, created_by, created_at::text FROM boundaries
+                 WHERE guild_id = $1 AND (cardinality($2::text[]) = 0 OR user_id = ANY($2::text[])) AND (until IS NULL OR until > $3::bigint)
+                 ORDER BY user_id, kind",
+                &[guild, &array(users), &now.to_string()],
+            )
+            .await?;
+        Ok(rows
+            .iter()
+            .filter_map(|row| {
+                Some(Boundary {
+                    user_id: text(row, 0),
+                    kind: Kind::parse(&text(row, 1))?,
+                    until: number(row, 2),
+                    created_by: text(row, 3),
+                    created_at: number(row, 4).unwrap_or_default(),
+                })
+            })
+            .collect())
+    }
+
+    pub async fn save_reaction(&self, reaction: &Reaction) -> Result<()> {
+        self.query(
+            SqlAccess::Write,
+            "imp.save_reaction",
+            "INSERT INTO reactions (message_id, channel_id, user_id, emoji, added, at) VALUES ($1, $2, $3, $4, $5::boolean, $6::bigint)",
+            &[&reaction.message_id, &reaction.channel_id, &reaction.user_id, &reaction.emoji, &reaction.added.to_string(), &reaction.at.to_string()],
+        )
+        .await
+        .map(drop)
+    }
+
+    /// A message's reaction events, oldest first.
+    #[cfg(test)]
+    pub async fn reactions(&self, message: &str) -> Result<Vec<Reaction>> {
+        let rows = self
+            .query(
+                SqlAccess::Read,
+                "imp.reactions",
+                "SELECT message_id, channel_id, user_id, emoji, added::text, at::text FROM reactions WHERE message_id = $1 ORDER BY at",
+                &[message],
+            )
+            .await?;
+        Ok(rows
+            .iter()
+            .map(|row| Reaction {
+                message_id: text(row, 0),
+                channel_id: text(row, 1),
+                user_id: text(row, 2),
+                emoji: text(row, 3),
+                added: text(row, 4) == "true",
+                at: number(row, 5).unwrap_or_default(),
+            })
+            .collect())
     }
 
     /// A store value, when the key exists in one of these channels.
@@ -825,17 +1011,18 @@ impl Db {
         .map(drop)
     }
 
-    pub async fn notes_seen(&self, session: &str) -> Result<String> {
-        let rows = self.query(SqlAccess::Read, "imp.notes_seen", "SELECT notes FROM sessions WHERE channel_id = $1", &[session]).await?;
+    /// The roster a session was last shown.
+    pub async fn roster_seen(&self, session: &str) -> Result<String> {
+        let rows = self.query(SqlAccess::Read, "imp.roster_seen", "SELECT roster FROM sessions WHERE channel_id = $1", &[session]).await?;
         Ok(rows.first().map(|row| text(row, 0)).unwrap_or_default())
     }
 
-    pub async fn save_notes_seen(&self, session: &str, notes: &str) -> Result<()> {
+    pub async fn save_roster_seen(&self, session: &str, roster: &str) -> Result<()> {
         self.query(
             SqlAccess::Write,
-            "imp.save_notes_seen",
-            "INSERT INTO sessions (channel_id, seen_at, notes) VALUES ($1, 0, $2) ON CONFLICT (channel_id) DO UPDATE SET notes = excluded.notes",
-            &[session, notes],
+            "imp.save_roster_seen",
+            "INSERT INTO sessions (channel_id, seen_at, roster) VALUES ($1, 0, $2) ON CONFLICT (channel_id) DO UPDATE SET roster = excluded.roster",
+            &[session, roster],
         )
         .await
         .map(drop)
@@ -1460,25 +1647,80 @@ mod tests {
             assert_eq!(events[1][1].as_deref(), Some(ROW_CHARS.to_string().as_str()));
             assert!(db.read_only(&allowed, "SELECT count(*) FROM imp.events", None).await.is_err());
 
-            let rule = |text| NewNote { kind: Kind::Rule, text, person: None, cues: &[] };
-            let kept = db.remember("g1", "1001", "u1", &rule("pizza friday"), 1).await.unwrap().unwrap();
-            db.remember("g1", "1002", "u1", &rule("mods only"), 2).await.unwrap().unwrap();
-            let notes = db.notes(&allowed).await.unwrap();
-            assert_eq!((notes.len(), notes[0].id.as_str(), notes[0].text.as_str(), notes[0].kind), (1, kept.as_str(), "pizza friday", Kind::Rule));
-            let cues = ["the couch".to_owned(), "ikea".to_owned()];
-            let bit =
-                db.remember("g1", "1001", "u1", &NewNote { kind: Kind::Bit, text: "the couch saga", person: None, cues: &cues }, 3).await.unwrap().unwrap();
-            let about =
-                db.remember("g1", "1001", "u1", &NewNote { kind: Kind::Person, text: "likes jazz", person: Some("7"), cues: &[] }, 4).await.unwrap().unwrap();
-            db.notes_shown(std::slice::from_ref(&bit), 9).await.unwrap();
-            let notes = db.notes(&allowed).await.unwrap();
-            assert_eq!((notes[1].kind, notes[1].cues.as_slice(), notes[1].last_shown), (Kind::Bit, cues.as_slice(), Some(9)));
-            assert_eq!((notes[2].kind, notes[2].person.as_deref(), notes[2].last_shown), (Kind::Person, Some("7"), None));
-            assert!(db.forget(&bit, &allowed).await.unwrap() && db.forget(&about, &allowed).await.unwrap());
-            assert!(db.read_only(&allowed, "SELECT count(*) FROM imp.notes", None).await.is_err());
+            let plain = |text| NewMemory { text, aliases: &[], about: &[], join_only: false, sensitive: false, created_by: "u1" };
+            let kept = db.remember("g1", "1001", &plain("pizza friday"), 1).await.unwrap().unwrap();
+            db.remember("g1", "1002", &plain("mods only"), 2).await.unwrap().unwrap();
+            let memories = db.memories(&allowed, i64::MAX).await.unwrap();
+            assert_eq!((memories.len(), memories[0].id.as_str(), memories[0].text.as_str()), (1, kept.as_str(), "pizza friday"));
+            let aliases = ["the couch".to_owned(), "<:couch:42>".to_owned()];
+            let about = ["7".to_owned()];
+            let joke = NewMemory { text: "the couch saga", aliases: &aliases, about: &about, join_only: true, sensitive: true, created_by: "u2" };
+            let joke = db.remember("g1", "1001", &joke, 3).await.unwrap().unwrap();
+            let memories = db.memories(&allowed, i64::MAX).await.unwrap();
+            let saved = &memories[1];
+            assert_eq!((saved.aliases.as_slice(), saved.about.as_slice(), saved.join_only, saved.sensitive), (aliases.as_slice(), about.as_slice(), true, true));
+            assert_eq!((saved.channel_id.as_str(), saved.created_by.as_str(), saved.created_at), ("1001", "u2", 3));
+            // A replay sees only what existed then.
+            assert_eq!(db.memories(&allowed, 3).await.unwrap().len(), 1);
+            assert!(db.forget(&joke, &allowed).await.unwrap());
+            assert!(db.read_only(&allowed, "SELECT count(*) FROM imp.memories", None).await.is_err());
             assert!(!db.forget(&kept, &["1002".to_owned()]).await.unwrap());
             assert!(db.forget(&kept, &allowed).await.unwrap());
-            assert!(db.notes(&allowed).await.unwrap().is_empty());
+            assert!(db.memories(&allowed, i64::MAX).await.unwrap().is_empty());
+
+            // Notes kept before become memories once, with their author; boundaries never come from them.
+            db.query(
+                SqlAccess::Write,
+                "imp.test_note",
+                "INSERT INTO notes (guild_id, channel_id, author_id, text, created_at, kind, person_id) VALUES ('g1', '1001', 'u5', 'no pings', 4, 'rule', '9')",
+                &[],
+            )
+            .await
+            .unwrap();
+            db.query(SqlAccess::Write, "imp.test_unflag", "DELETE FROM settings WHERE key = 'memories_from_notes'", &[]).await.unwrap();
+            let migrate = || async {
+                let statements: Vec<SqlStatement<'_>> = SCHEMA.iter().map(|sql| SqlStatement { params: Vec::new(), sql }).collect();
+                db.sql.run(SqlAccess::Schema, "imp.migrate", &statements).await.unwrap();
+            };
+            migrate().await;
+            migrate().await;
+            let moved = db.memories(&allowed, i64::MAX).await.unwrap();
+            assert_eq!(moved.len(), 1);
+            assert_eq!((moved[0].text.as_str(), moved[0].created_by.as_str(), moved[0].about.as_slice()), ("no pings", "u5", ["9".to_owned()].as_slice()));
+            assert!(db.boundaries("g1", &[], 0).await.unwrap().is_empty());
+            db.forget(&moved[0].id, &allowed).await.unwrap();
+            migrate().await;
+            assert!(db.memories(&allowed, i64::MAX).await.unwrap().is_empty());
+
+            // Nicknames and zones make the roster: whoever named themselves first, then the most active.
+            db.set_nicknames("g1", "u9", &["niner".to_owned()], 1).await.unwrap();
+            db.set_zone("u1", "Europe/London", "set", 1).await.unwrap();
+            let roster = db.roster("g1", 0, 10).await.unwrap();
+            assert_eq!(roster[0], Member { user_id: "u9".into(), name: String::new(), nicknames: vec!["niner".into()], zone: None });
+            assert_eq!(roster[1].zone, Some(("Europe/London".into(), "set".into())));
+            db.set_nicknames("g1", "u9", &[], 2).await.unwrap();
+            assert!(db.roster("g1", 0, 10).await.unwrap().iter().all(|member| member.user_id != "u9"));
+
+            // Boundaries: a hold ends on its own, never shortens a lasting one, and lifting removes either.
+            let hold = Boundary { user_id: "u1".into(), kind: Kind::NoReact, until: Some(100), created_by: "u1".into(), created_at: 1 };
+            assert_eq!(db.set_boundary("g1", &hold).await.unwrap(), Some(100));
+            assert_eq!(db.set_boundary("g1", &Boundary { until: Some(50), ..hold.clone() }).await.unwrap(), Some(100));
+            assert_eq!(db.boundaries("g1", &["u1".to_owned()], 99).await.unwrap().len(), 1);
+            assert!(db.boundaries("g1", &["u1".to_owned()], 100).await.unwrap().is_empty());
+            assert_eq!(db.set_boundary("g1", &Boundary { until: None, ..hold.clone() }).await.unwrap(), None);
+            assert_eq!(db.set_boundary("g1", &hold).await.unwrap(), None);
+            db.set_boundary("g1", &Boundary { user_id: "u2".into(), kind: Kind::ProtectArt, ..hold.clone() }).await.unwrap();
+            assert_eq!(db.boundaries("g1", &[], 0).await.unwrap().len(), 2);
+            assert!(db.boundaries("g2", &[], 0).await.unwrap().is_empty());
+            assert!(db.lift_boundary("g1", "u1", Kind::NoReact).await.unwrap());
+            assert!(!db.lift_boundary("g1", "u1", Kind::NoReact).await.unwrap());
+            assert!(db.read_only(&allowed, "SELECT count(*) FROM imp.boundaries", None).await.is_err());
+
+            let added = Reaction { message_id: "10".into(), channel_id: "1001".into(), user_id: "u1".into(), emoji: "<:pog:42>".into(), added: true, at: 5 };
+            let removed = Reaction { added: false, at: 6, ..added.clone() };
+            db.save_reaction(&added).await.unwrap();
+            db.save_reaction(&removed).await.unwrap();
+            assert_eq!(db.reactions("10").await.unwrap(), [added, removed]);
             let here = ["1001".to_owned()];
             let both = ["1001".to_owned(), "1002".to_owned()];
             let entry = |key: &str, value: &str, by: &str, at| Stored { key: key.into(), value: value.into(), updated_at: at, updated_by: by.into() };
@@ -1515,8 +1757,8 @@ mod tests {
             db.save_message(&robot).await.unwrap();
             assert_eq!(db.humans_since("1001", 0).await.unwrap(), 1);
             assert_eq!(db.humans_since("1001", 10).await.unwrap(), 0);
-            db.save_notes_seen("s", "a").await.unwrap();
-            assert_eq!(db.notes_seen("s").await.unwrap(), "a");
+            db.save_roster_seen("s", "a").await.unwrap();
+            assert_eq!(db.roster_seen("s").await.unwrap(), "a");
 
             let new = NewSchedule {
                 guild: "g1",

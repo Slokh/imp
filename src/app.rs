@@ -43,6 +43,24 @@ pub struct App {
     generations: Mutex<HashMap<String, u32>>,
     /// The channels the maintainer turned ambient chime-ins on for (the ambient setting), loaded on start.
     ambient: Mutex<std::collections::BTreeSet<u64>>,
+    /// Channels where someone paused ambient chime-ins (the ambient_paused setting), loaded on start.
+    pauses: Mutex<crate::ambient::Pauses>,
+    /// Each server's roster and when it was made, so a busy channel doesn't rebuild it every turn.
+    pub rosters: Mutex<HashMap<Id, (i64, String)>>,
+    /// Who posted the images imp saved, by a hash of their bytes, so a copy or crop of a protected
+    /// image is still known as theirs (see memory::Kind::ProtectArt).
+    posted: Mutex<HashMap<u64, String>>,
+}
+
+/// The most image hashes App::posted keeps before it starts over.
+const POSTED: usize = 20_000;
+
+/// A hash of some bytes, for App::posted.
+pub fn bytes_hash(bytes: &[u8]) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::hash::DefaultHasher::new();
+    bytes.hash(&mut hasher);
+    hasher.finish()
 }
 
 /// Who a scheduled turn runs for: the schedule's author, who it may ping, and whether
@@ -102,6 +120,9 @@ impl App {
             generations: Mutex::new(HashMap::new()),
             maintainer: Mutex::new(None),
             ambient: Mutex::default(),
+            pauses: Mutex::default(),
+            rosters: Mutex::default(),
+            posted: Mutex::default(),
             replay_times: Mutex::new(HashMap::new()),
             restart: std::sync::atomic::AtomicBool::new(false),
         }
@@ -173,6 +194,39 @@ impl App {
     /// The channels ambient is on for.
     pub fn ambient_channels(&self) -> Vec<Id> {
         self.ambient.lock().expect("ambient lock").iter().copied().collect()
+    }
+
+    /// The ambient_paused setting.
+    pub fn load_pauses(&self, saved: Option<String>) {
+        *self.pauses.lock().expect("pauses lock") = crate::ambient::Pauses::parse(&saved.unwrap_or_default());
+    }
+
+    pub fn ambient_paused(&self, channel: Id, now: i64) -> bool {
+        self.pauses.lock().expect("pauses lock").paused(channel, now)
+    }
+
+    /// Pauses ambient in a channel until a time (None lifts the pause), returning the setting to save.
+    pub fn pause_ambient(&self, channel: Id, until: Option<i64>, now: i64) -> String {
+        self.pauses.lock().expect("pauses lock").set(channel, until, now)
+    }
+
+    /// The channels where ambient is paused, and until when.
+    pub fn ambient_pauses(&self, now: i64) -> Vec<(Id, i64)> {
+        self.pauses.lock().expect("pauses lock").running(now)
+    }
+
+    /// Notes who posted an image imp saved.
+    pub fn note_posted(&self, bytes: &[u8], author: &str) {
+        let mut posted = self.posted.lock().expect("posted lock");
+        if posted.len() >= POSTED {
+            posted.clear();
+        }
+        posted.insert(bytes_hash(bytes), author.to_owned());
+    }
+
+    /// Who posted an image with exactly these bytes, when imp saved it.
+    pub fn posted_by(&self, bytes: &[u8]) -> Option<String> {
+        self.posted.lock().expect("posted lock").get(&bytes_hash(bytes)).cloned()
     }
 
     /// Turns ambient on or off for a channel, returning the setting to save.

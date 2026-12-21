@@ -532,12 +532,6 @@ impl Guild {
             .map(|channel| channel.id.get())
     }
 
-    /// Whether a text is exactly someone's username or display name.
-    pub fn is_member_name(&self, text: &str) -> bool {
-        let text = text.trim().trim_start_matches('@');
-        self.members.values().any(|person| person.username.eq_ignore_ascii_case(text) || person.name.eq_ignore_ascii_case(text))
-    }
-
     pub fn find_members(&self, reference: &str) -> Vec<String> {
         let wanted = reference.trim().trim_start_matches("<@").trim_start_matches('!').trim_end_matches('>').trim_start_matches('@').to_lowercase();
         self.members
