@@ -5,7 +5,10 @@ use nanocode_store_sql::{PgConnection, PgOptions};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::watch::Watch;
+use crate::{
+    memory::{Kind, Note},
+    watch::Watch,
+};
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 pub struct Attachment {
@@ -78,7 +81,7 @@ pub struct PendingTurn {
 
 pub type Result<T> = std::result::Result<T, String>;
 
-const SCHEMA: [&str; 46] = [
+const SCHEMA: [&str; 50] = [
     "CREATE TABLE IF NOT EXISTS messages (
        id TEXT PRIMARY KEY,
        guild_id TEXT,
@@ -205,6 +208,12 @@ const SCHEMA: [&str; 46] = [
     "ALTER TABLE schedules ADD COLUMN IF NOT EXISTS failures INT NOT NULL DEFAULT 0",
     // What each paid Mercator run cost, for the daily cap.
     "CREATE TABLE IF NOT EXISTS mercator_runs (job_id TEXT PRIMARY KEY, request_id TEXT NOT NULL, usd DOUBLE PRECISION NOT NULL, created_at BIGINT NOT NULL)",
+    // Tiered memory (memory.rs): a rule always shows, a person note when they take part, a bit when its cues come up.
+    "ALTER TABLE notes ADD COLUMN IF NOT EXISTS kind TEXT NOT NULL DEFAULT 'rule'",
+    "ALTER TABLE notes ADD COLUMN IF NOT EXISTS person_id TEXT",
+    // A bit's cues, as a JSON array of phrases.
+    "ALTER TABLE notes ADD COLUMN IF NOT EXISTS cues TEXT",
+    "ALTER TABLE notes ADD COLUMN IF NOT EXISTS last_shown BIGINT",
 ];
 
 /// Schedules one server may keep at once.
@@ -265,8 +274,14 @@ pub struct NewSchedule<'a> {
 /// Notes one server may keep, and the longest one.
 pub const NOTES: usize = 200;
 pub const NOTE_CHARS: usize = 300;
-/// The latest notes a prompt shows.
-const NOTES_SHOWN: usize = 60;
+
+/// A note to keep: its kind, whom it is about (person) and what brings it up (bit).
+pub struct NewNote<'a> {
+    pub kind: Kind,
+    pub text: &'a str,
+    pub person: Option<&'a str>,
+    pub cues: &'a [String],
+}
 
 pub const READ_ROWS: usize = 200;
 /// Longest row text read back, so one huge value can't fill imp's memory.
@@ -522,16 +537,17 @@ impl Db {
     }
 
     /// Keeps a note unless the server already has NOTES of them; its id, or None when full.
-    pub async fn remember(&self, guild: &str, channel: &str, author: &str, note: &str, now: i64) -> Result<Option<String>> {
-        let note: String = note.chars().take(NOTE_CHARS).collect();
+    pub async fn remember(&self, guild: &str, channel: &str, author: &str, note: &NewNote<'_>, now: i64) -> Result<Option<String>> {
+        let text_kept: String = note.text.chars().take(NOTE_CHARS).collect();
+        let cues = if note.cues.is_empty() { String::new() } else { serde_json::to_string(note.cues).unwrap_or_default() };
         let rows = self
             .query(
                 SqlAccess::Write,
                 "imp.remember",
-                "INSERT INTO notes (guild_id, channel_id, author_id, text, created_at)
-                 SELECT $1, $2, $3, $4, $5::bigint WHERE (SELECT count(*) FROM notes WHERE guild_id = $1) < $6::bigint
+                "INSERT INTO notes (guild_id, channel_id, author_id, text, created_at, kind, person_id, cues)
+                 SELECT $1, $2, $3, $4, $5::bigint, $7, NULLIF($8, ''), NULLIF($9, '') WHERE (SELECT count(*) FROM notes WHERE guild_id = $1) < $6::bigint
                  RETURNING id::text",
-                &[guild, channel, author, &note, &now.to_string(), &NOTES.to_string()],
+                &[guild, channel, author, &text_kept, &now.to_string(), &NOTES.to_string(), note.kind.as_str(), note.person.unwrap_or_default(), &cues],
             )
             .await?;
         Ok(rows.first().map(|row| text(row, 0)))
@@ -550,23 +566,50 @@ impl Db {
         Ok(!rows.is_empty())
     }
 
-    /// The latest notes made in these channels, oldest first, as (id, text).
+    /// The notes made in these channels, oldest first.
     #[cfg(test)]
-    pub async fn notes(&self, channels: &[String]) -> Result<Vec<(String, String)>> {
+    pub async fn notes(&self, channels: &[String]) -> Result<Vec<Note>> {
         self.notes_before(channels, i64::MAX).await
     }
 
-    /// The notes kept before a time (a replay sees only the notes that existed then).
-    pub async fn notes_before(&self, channels: &[String], before: i64) -> Result<Vec<(String, String)>> {
+    /// The notes kept before a time (a replay sees only the notes that existed then), oldest first.
+    pub async fn notes_before(&self, channels: &[String], before: i64) -> Result<Vec<Note>> {
         let rows = self
             .query(
                 SqlAccess::Read,
                 "imp.notes",
-                "SELECT id::text, text FROM (SELECT id, text FROM notes WHERE channel_id = ANY($1::text[]) AND created_at < $3::bigint ORDER BY id DESC LIMIT $2::bigint) latest ORDER BY id",
-                &[&array(channels), &NOTES_SHOWN.to_string(), &before.to_string()],
+                "SELECT id::text, kind, text, person_id, cues, created_at::text, last_shown::text FROM notes
+                 WHERE channel_id = ANY($1::text[]) AND created_at < $3::bigint ORDER BY id LIMIT $2::bigint",
+                &[&array(channels), &(NOTES * 5).to_string(), &before.to_string()],
             )
             .await?;
-        Ok(rows.iter().map(|row| (text(row, 0), text(row, 1))).collect())
+        Ok(rows
+            .iter()
+            .map(|row| Note {
+                id: text(row, 0),
+                kind: Kind::parse(&text(row, 1)).unwrap_or(Kind::Rule),
+                text: text(row, 2),
+                person: row.get(3).cloned().flatten(),
+                cues: row.get(4).cloned().flatten().and_then(|cues| serde_json::from_str(&cues).ok()).unwrap_or_default(),
+                created_at: number(row, 5).unwrap_or_default(),
+                last_shown: number(row, 6),
+            })
+            .collect())
+    }
+
+    /// Marks notes as shown now, for the bits' cooldown and fade.
+    pub async fn notes_shown(&self, ids: &[String], now: i64) -> Result<()> {
+        if ids.is_empty() {
+            return Ok(());
+        }
+        self.query(
+            SqlAccess::Write,
+            "imp.notes_shown",
+            "UPDATE notes SET last_shown = $2::bigint WHERE id::text = ANY($1::text[])",
+            &[&array(ids), &now.to_string()],
+        )
+        .await
+        .map(drop)
     }
 
     /// A person's zone and where it came from (set or guess), when known.
@@ -1250,9 +1293,21 @@ mod tests {
             assert_eq!(events[1][1].as_deref(), Some(ROW_CHARS.to_string().as_str()));
             assert!(db.read_only(&allowed, "SELECT count(*) FROM imp.events", None).await.is_err());
 
-            let kept = db.remember("g1", "1001", "u1", "pizza friday", 1).await.unwrap().unwrap();
-            db.remember("g1", "1002", "u1", "mods only", 2).await.unwrap().unwrap();
-            assert_eq!(db.notes(&allowed).await.unwrap(), [(kept.clone(), "pizza friday".to_owned())]);
+            let rule = |text| NewNote { kind: Kind::Rule, text, person: None, cues: &[] };
+            let kept = db.remember("g1", "1001", "u1", &rule("pizza friday"), 1).await.unwrap().unwrap();
+            db.remember("g1", "1002", "u1", &rule("mods only"), 2).await.unwrap().unwrap();
+            let notes = db.notes(&allowed).await.unwrap();
+            assert_eq!((notes.len(), notes[0].id.as_str(), notes[0].text.as_str(), notes[0].kind), (1, kept.as_str(), "pizza friday", Kind::Rule));
+            let cues = ["the couch".to_owned(), "ikea".to_owned()];
+            let bit =
+                db.remember("g1", "1001", "u1", &NewNote { kind: Kind::Bit, text: "the couch saga", person: None, cues: &cues }, 3).await.unwrap().unwrap();
+            let about =
+                db.remember("g1", "1001", "u1", &NewNote { kind: Kind::Person, text: "likes jazz", person: Some("7"), cues: &[] }, 4).await.unwrap().unwrap();
+            db.notes_shown(std::slice::from_ref(&bit), 9).await.unwrap();
+            let notes = db.notes(&allowed).await.unwrap();
+            assert_eq!((notes[1].kind, notes[1].cues.as_slice(), notes[1].last_shown), (Kind::Bit, cues.as_slice(), Some(9)));
+            assert_eq!((notes[2].kind, notes[2].person.as_deref(), notes[2].last_shown), (Kind::Person, Some("7"), None));
+            assert!(db.forget(&bit, &allowed).await.unwrap() && db.forget(&about, &allowed).await.unwrap());
             assert!(db.read_only(&allowed, "SELECT count(*) FROM imp.notes", None).await.is_err());
             assert!(!db.forget(&kept, &["1002".to_owned()]).await.unwrap());
             assert!(db.forget(&kept, &allowed).await.unwrap());

@@ -128,9 +128,16 @@ fn output_schema(name: &str) -> Value {
             "schedules": { "type": "array", "items": { "type": "object" } },
             "cancelled": { "type": "boolean" },
         } }),
-        "server_memory" => {
-            json!({ "type": "object", "properties": { "id": { "type": "string" }, "remembered": { "type": "boolean" }, "forgot": { "type": "boolean" } } })
-        }
+        "server_memory" => json!({ "type": "object", "properties": {
+            "id": { "type": "string" },
+            "kind": { "type": "string" },
+            "remembered": { "type": "boolean" },
+            "forgot": { "type": "boolean" },
+            "notes": { "type": "array", "items": { "type": "object", "properties": {
+                "id": { "type": "string" }, "kind": { "type": "string" }, "text": { "type": "string" }, "person_id": { "type": ["string", "null"] },
+                "cues": { "type": "array", "items": { "type": "string" } }, "made": { "type": "string" }, "last_shown": { "type": ["string", "null"] },
+            } } },
+        } }),
         "time_zone" => json!({ "type": "object", "properties": {
             "user_id": { "type": "string" },
             "zone": { "type": "string" },
@@ -457,15 +464,21 @@ fn definitions() -> Vec<(&'static str, &'static str, Value)> {
         ),
         (
             "server_memory",
-            "Keep a short note for later conversations in this server, or forget one. Remember only what someone asks you to remember, or a lasting fact, \
-             preference, running joke or decision they clearly want kept. Notes appear in <server_notes> in every conversation in channels that can read \
-             the one the note was made in, so never keep secrets or anything private. Forget a note by its id when someone asks or it is no longer true.",
+            "Keep a short note for later conversations in this server, list them all, or forget one. Remember only what someone asks you to remember, or a lasting fact, \
+             preference, running joke or decision they clearly want kept, and pick its kind: rule for a boundary, preference or lasting fact that must always apply \
+             (shown in every conversation); person for something about one member (shown when they take part; give person); bit for a running joke or lore \
+             (give cues: 2 to 5 short phrases that would naturally bring it up in chat, never just someone's name; it is offered now and then when one comes up). \
+             Notes show in channels that can read the one the note was made in, so never keep secrets or anything private. \
+             list returns every note with its id and kind, such as for \"what are your bits\". Forget a note by its id when someone asks or it is no longer true.",
             json!({
                 "type": "object",
                 "properties": {
-                    "action": { "type": "string", "enum": ["remember", "forget"] },
-                    "text": { "type": "string", "maxLength": crate::db::NOTE_CHARS, "description": "The note to keep, for remember: one fact, in plain words, naming who it is about." },
-                    "id": { "type": "string", "description": "The note's id from <server_notes>, for forget." },
+                    "action": { "type": "string", "enum": ["remember", "list", "forget"] },
+                    "kind": { "type": "string", "enum": ["rule", "person", "bit"], "description": "For remember; rule when left out." },
+                    "text": { "type": "string", "maxLength": crate::db::NOTE_CHARS, "description": "The note to keep, for remember: one fact or joke, in plain words, naming who it is about." },
+                    "person": { "type": "string", "description": "For a person note: their user_id, @mention or name." },
+                    "cues": { "type": "array", "items": { "type": "string", "maxLength": crate::memory::CUE_CHARS.end() }, "minItems": 2, "maxItems": 5, "description": "For a bit: phrases that would naturally bring it up, such as \"the couch\" or \"ikea\"." },
+                    "id": { "type": "string", "description": "The note's id, for forget." },
                 },
                 "required": ["action"],
             }),
@@ -1364,16 +1377,62 @@ async fn zone(app: &App, turn: &Turn, input: &Value) -> Result<Value, String> {
 async fn memory(app: &App, turn: &Turn, input: &Value) -> Result<Value, String> {
     match string(input, "action") {
         Some("remember") => {
+            use crate::memory::Kind;
             let note = string(input, "text").ok_or("text is required to remember")?;
-            let guild = app.cache().guild_of(turn.channel).map(|guild| guild.id).ok_or("This channel is in no server")?;
+            let kind = match string(input, "kind") {
+                Some(kind) => Kind::parse(kind).ok_or("kind must be rule, person or bit")?,
+                None => Kind::Rule,
+            };
+            let (guild, person, cues) = {
+                let cache = app.cache();
+                let guild = cache.guild_of(turn.channel).ok_or("This channel is in no server")?;
+                let person = match (kind, string(input, "person")) {
+                    (Kind::Person, Some(reference)) => match guild.find_members(reference).as_slice() {
+                        [one] => Some(one.clone()),
+                        [] => return Err(format!("No member matches {reference}")),
+                        _ => return Err(format!("More than one member matches {reference}; give their user_id")),
+                    },
+                    (Kind::Person, None) => return Err("person is required for a person note".into()),
+                    _ => None,
+                };
+                let cues = match kind {
+                    Kind::Bit => {
+                        let given: Vec<String> = input["cues"].as_array().into_iter().flatten().filter_map(|cue| cue.as_str().map(str::to_owned)).collect();
+                        crate::memory::check_cues(&given, |cue| guild.is_member_name(cue))?
+                    }
+                    _ => Vec::new(),
+                };
+                (guild.id, person, cues)
+            };
             let author = requester(app, turn).await.map(|message| message.author_id).unwrap_or_default();
+            let new = crate::db::NewNote { kind, text: note, person: person.as_deref(), cues: &cues };
             let id = app
                 .db()
-                .remember(&guild.to_string(), &turn.channel.to_string(), &author, note, crate::agent::now())
+                .remember(&guild.to_string(), &turn.channel.to_string(), &author, &new, crate::agent::now())
                 .await?
                 .ok_or(format!("This server already keeps {} notes; forget some first", crate::db::NOTES))?;
-            crate::log(json!({ "event": "note.kept", "id": id, "request": turn.request }));
-            Ok(json!({ "id": id, "remembered": true }))
+            crate::log(json!({ "event": "note.kept", "id": id, "kind": kind.as_str(), "request": turn.request }));
+            Ok(json!({ "id": id, "kind": kind.as_str(), "remembered": true }))
+        }
+        Some("list") => {
+            let mut channels = turn.searchable(app);
+            channels.push(turn.channel.to_string());
+            let notes = app.db().notes_before(&channels, turn.before(None).unwrap_or(i64::MAX)).await?;
+            let listed: Vec<Value> = notes
+                .iter()
+                .map(|note| {
+                    json!({
+                        "id": note.id,
+                        "kind": note.kind.as_str(),
+                        "text": note.text,
+                        "person_id": note.person,
+                        "cues": note.cues,
+                        "made": text::timestamp(note.created_at),
+                        "last_shown": note.last_shown.map(text::timestamp),
+                    })
+                })
+                .collect();
+            Ok(json!({ "notes": listed }))
         }
         Some("forget") => {
             let id = string(input, "id").ok_or("id is required to forget")?;
@@ -1386,7 +1445,7 @@ async fn memory(app: &App, turn: &Turn, input: &Value) -> Result<Value, String> 
             crate::log(json!({ "event": "note.forgotten", "id": id, "request": turn.request }));
             Ok(json!({ "id": id, "forgot": true }))
         }
-        _ => Err("action must be remember or forget".into()),
+        _ => Err("action must be remember, list or forget".into()),
     }
 }
 

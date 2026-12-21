@@ -7,6 +7,7 @@ mod discord;
 mod fetch;
 mod image;
 mod llm;
+mod memory;
 mod mercator;
 mod postgres;
 mod reader;

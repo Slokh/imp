@@ -680,8 +680,11 @@ impl Agents {
         let limit = self.app.config.context_messages;
         let recent = db.recent(&turn.channel_id, None, Some(message.created_at), limit).await.unwrap_or_default();
         let me = self.app.cache().me.map(|id| id.to_string()).unwrap_or_default();
-        let (mut lines, zone) = self.header(channel, &session, &message.author_id).await;
-        lines.extend(context(recent, &ancestors, None, &me, limit).iter().map(|entry| text::render(entry, "chat")));
+        let chat = context(recent, &ancestors, None, &me, limit);
+        let (people, said) = taking_part(&chat, &message);
+        let moment = crate::memory::Moment { people: &people, said: &said };
+        let (mut lines, zone) = self.header(channel, &session, &message.author_id, &moment).await;
+        lines.extend(chat.iter().map(|entry| text::render(entry, "chat")));
         lines.push(text::render_in(&message, "message", Some(&zone)));
         let replayed = PendingTurn { prompt: lines.join("\n"), ..turn.clone() };
         let running = Mutex::new(Running::default());
@@ -1049,7 +1052,9 @@ impl Agents {
     }
 
     async fn scheduled_prompt(&self, channel: Id, session: &str, schedule: &crate::db::Schedule, next: Option<i64>, watched: Option<&str>) -> String {
-        let (mut lines, _) = self.header(channel, session, &schedule.author_id).await;
+        let people = [schedule.author_id.clone()];
+        let moment = crate::memory::Moment { people: &people, said: &schedule.prompt };
+        let (mut lines, _) = self.header(channel, session, &schedule.author_id, &moment).await;
         let repeats = match (schedule.every_ms, next) {
             (Some(every), Some(next)) => format!(" every_minutes=\"{}\" next=\"{}\"", every / 60_000, text::timestamp(next)),
             _ => String::new(),
@@ -1097,7 +1102,7 @@ impl Agents {
 
     /// What every prompt starts with: the time in the asker's zone, the place, and the emojis and notes
     /// when they changed. Also gives the asker's zone.
-    async fn header(&self, channel: Id, session: &str, asker: &str) -> (Vec<String>, String) {
+    async fn header(&self, channel: Id, session: &str, asker: &str, moment: &crate::memory::Moment<'_>) -> (Vec<String>, String) {
         let place = {
             let cache = self.app.cache();
             let guild = cache.guild_of(channel);
@@ -1126,27 +1131,68 @@ impl Agents {
             lines.push(format!("<server_emojis>Custom emojis you can use, yours first, then the server's most used first. Write one as shown in a reply, or give it to discord_react: {emojis}</server_emojis>"));
             let _ = db.save_emojis_seen(session, &emojis).await;
         }
-        lines.extend(self.notes(channel, session).await);
+        lines.extend(self.notes(channel, session, moment).await);
         (lines, zone)
     }
 
-    /// The server notes this channel may see, when they changed since the session last saw them.
-    async fn notes(&self, channel: u64, session: &str) -> Option<String> {
+    /// The server notes this channel may see (memory.rs): the rules when they changed since the
+    /// session last saw them, and the notes about people taking part and the cued running jokes
+    /// the session hasn't been shown yet.
+    async fn notes(&self, channel: u64, session: &str, moment: &crate::memory::Moment<'_>) -> Vec<String> {
         let db = self.app.db();
         let readable = self.app.cache().searchable(channel).unwrap_or_else(|| vec![channel.to_string()]);
-        let notes = db.notes_before(&readable, self.app.replay_time(session).map_or(i64::MAX, |at| at + 1)).await.ok()?;
-        let shown: Vec<String> = notes.iter().map(|(id, note)| format!("[{id}] {}", text::escape(note))).collect();
-        let shown = shown.join("\n");
-        if db.notes_seen(session).await.ok().as_deref() == Some(shown.as_str()) {
-            return None;
+        let replay = self.app.replay_time(session);
+        let Ok(notes) = db.notes_before(&readable, replay.map_or(i64::MAX, |at| at + 1)).await else { return Vec::new() };
+        let mut rng = crate::memory::Rng::from_clock();
+        let picked = crate::memory::pick(&notes, moment, replay.unwrap_or_else(now), &mut || rng.next());
+        let saved = db.notes_seen(session).await.unwrap_or_default();
+        let mut seen: NotesSeen = serde_json::from_str(&saved).unwrap_or_default();
+        let mut lines = Vec::new();
+        let rules = picked.rules.iter().map(|note| format!("[{}] {}", note.id, text::escape(&note.text))).collect::<Vec<_>>().join("\n");
+        if rules != seen.rules {
+            lines.push(match rules.is_empty() {
+                true => "<server_notes>No rules are kept now.</server_notes>".to_owned(),
+                false => format!(
+                    "<server_notes>Rules people here asked you to keep, always in force, oldest first, as [id] note. These replace any rules shown earlier.\n{rules}\n</server_notes>"
+                ),
+            });
+            seen.rules = rules;
         }
-        let _ = db.save_notes_seen(session, &shown).await;
-        Some(match shown.is_empty() {
-            true => "<server_notes>No notes are kept now.</server_notes>".to_owned(),
-            false => format!(
-                "<server_notes>Notes people here asked you to keep, oldest first, as [id] note. These replace any notes shown earlier.\n{shown}\n</server_notes>"
-            ),
-        })
+        let unseen =
+            |notes: &[&crate::memory::Note]| notes.iter().filter(|note| !seen.shown.contains(&note.id)).map(|note| (*note).clone()).collect::<Vec<_>>();
+        let (people, bits) = (unseen(&picked.people), unseen(&picked.bits));
+        if !people.is_empty() {
+            let shown: Vec<String> = people
+                .iter()
+                .map(|note| format!("[{}] about user_id {}: {}", note.id, note.person.as_deref().unwrap_or_default(), text::escape(&note.text)))
+                .collect();
+            lines.push(format!(
+                "<person_notes>What people here asked you to remember about someone in this conversation, as [id] note.\n{}\n</person_notes>",
+                shown.join("\n")
+            ));
+        }
+        if !bits.is_empty() {
+            let shown: Vec<String> = bits.iter().map(|note| format!("[{}] {}", note.id, text::escape(&note.text))).collect();
+            lines.push(format!(
+                "<running_jokes>Possibly relevant running jokes, brought up by what was just said, as [id] joke. Use one only if it fits naturally; don't force it or explain it.\n{}\n</running_jokes>",
+                shown.join("\n")
+            ));
+            let ids: Vec<String> = bits.iter().map(|note| note.id.clone()).collect();
+            // A replay changes nothing, so it doesn't spend a bit's cooldown.
+            if !self.app.config.dry
+                && let Err(error) = db.notes_shown(&ids, now()).await
+            {
+                crate::log(json!({ "event": "notes.unmarked", "error": error }));
+            }
+        }
+        seen.shown.extend(people.into_iter().chain(bits).map(|note| note.id));
+        let excess = seen.shown.len().saturating_sub(SEEN_NOTES);
+        seen.shown.drain(..excess);
+        let updated = serde_json::to_string(&seen).unwrap_or_default();
+        if updated != saved {
+            let _ = db.save_notes_seen(session, &updated).await;
+        }
+        lines
     }
 
     async fn prompt(&self, message: &DiscordMessage, stored: &crate::db::Message, session: &str, ancestors: &[crate::db::Message]) -> (String, Vec<String>) {
@@ -1180,7 +1226,9 @@ impl Agents {
         };
         images.extend(above_images);
         images.truncate(SHOWN_IMAGES);
-        let (mut lines, zone) = self.header(channel, key, &stored.author_id).await;
+        let (people, said) = taking_part(&chat, stored);
+        let moment = crate::memory::Moment { people: &people, said: &said };
+        let (mut lines, zone) = self.header(channel, key, &stored.author_id, &moment).await;
         lines.extend(chat.iter().map(|entry| text::render(entry, "chat")));
         lines.push(text::render_in(stored, "message", Some(&zone)));
         if !saved.is_empty() {
@@ -1212,6 +1260,30 @@ impl Agents {
         (saved, images)
     }
 }
+
+/// Who takes part in a turn (the asker, the authors in its chat and anyone mentioned) and what
+/// they said, for picking the server notes it shows. Bots' messages (yours too) don't count, so a
+/// joke you told can't cue itself.
+fn taking_part(chat: &[crate::db::Message], message: &crate::db::Message) -> (Vec<String>, String) {
+    let mut people = Vec::new();
+    let mut said = String::new();
+    for entry in chat.iter().chain([message]).filter(|entry| !entry.bot) {
+        people.push(entry.author_id.clone());
+        people.extend(crate::memory::mentioned(&entry.content));
+        said.push_str(&entry.content);
+        said.push('\n');
+    }
+    (people, said)
+}
+
+/// What a session was last shown of the server notes: the rules, and the person notes and bits.
+#[derive(Default, serde::Deserialize, serde::Serialize)]
+struct NotesSeen {
+    rules: String,
+    shown: Vec<String>,
+}
+/// The person notes and bits a session remembers showing.
+const SEEN_NOTES: usize = 200;
 
 /// The messages shown before the one being answered, oldest first: the channel's
 /// recent messages for a new session, then the reply chain above the message,
