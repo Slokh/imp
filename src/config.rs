@@ -6,6 +6,8 @@ use nanocode::{ClaudeModel, Thinking};
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Model {
     Claude(ClaudeModel),
+    /// A Claude model nanocode doesn't name yet (a new release), passed to its Claude backend by id.
+    ClaudeId(String),
     Gemini(String),
     OpenAi(String),
     OpenRouter(String),
@@ -15,7 +17,7 @@ impl Model {
     pub fn id(&self) -> &str {
         match self {
             Self::Claude(model) => model.as_str(),
-            Self::Gemini(model) | Self::OpenAi(model) | Self::OpenRouter(model) => model,
+            Self::ClaudeId(model) | Self::Gemini(model) | Self::OpenAi(model) | Self::OpenRouter(model) => model,
         }
     }
 
@@ -24,7 +26,11 @@ impl Model {
             id if id.contains('/') => Ok(Self::OpenRouter(id.to_owned())),
             id if id.starts_with("gemini-") => Ok(Self::Gemini(id.to_owned())),
             id if id.starts_with("gpt-") => Ok(Self::OpenAi(id.to_owned())),
-            id => id.parse().map(Self::Claude).map_err(|error| error.to_string()),
+            id => match id.parse() {
+                Ok(model) => Ok(Self::Claude(model)),
+                Err(_) if id.starts_with("claude-") => Ok(Self::ClaudeId(id.to_owned())),
+                Err(error) => Err(error.to_string()),
+            },
         }
     }
 }

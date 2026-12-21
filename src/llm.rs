@@ -54,6 +54,7 @@ pub async fn ask(config: &Config, ask: Ask<'_>) -> Result<Reply, String> {
     let client = Client::builder().build().map_err(|error| error.to_string())?;
     let (model, reply) = match &config.model {
         Model::Claude(model) => (model.as_str().to_owned(), claude(config, &client, model.as_str(), &ask).await?),
+        Model::ClaudeId(model) => (model.clone(), claude(config, &client, model, &ask).await?),
         Model::Gemini(model) => (model.clone(), gemini(config, &client, model, &ask).await?),
         Model::OpenAi(model) => (model.clone(), openai(config, &client, model, &ask).await?),
         Model::OpenRouter(model) => (model.clone(), openrouter(config, &client, model, &ask).await?),
@@ -269,8 +270,11 @@ pub fn route(model: Model, gemini_key: bool, openai_key: bool) -> Model {
             if let Some(name) = id.strip_prefix("openai/").filter(|name| openai_key && name.starts_with("gpt-")) {
                 return Model::OpenAi(name.to_owned());
             }
-            if let Some(Ok(claude)) = id.strip_prefix("anthropic/").map(|name| name.replace('.', "-").parse()) {
-                return Model::Claude(claude);
+            if let Some(name) = id.strip_prefix("anthropic/").map(|name| name.replace('.', "-")).filter(|name| name.starts_with("claude-")) {
+                return match name.parse() {
+                    Ok(claude) => Model::Claude(claude),
+                    Err(_) => Model::ClaudeId(name),
+                };
             }
             Model::OpenRouter(id)
         }
@@ -294,6 +298,9 @@ mod tests {
         assert_eq!(route(gpt.clone(), false, true), Model::OpenAi("gpt-6.3-astra".into()));
         assert_eq!(route(gpt, false, false), Model::OpenRouter("openai/gpt-6.3-astra".into()));
         assert!(matches!(route(Model::OpenRouter("anthropic/claude-opus-5.5".into()), false, false), Model::Claude(_)));
+        assert_eq!(route(Model::OpenRouter("anthropic/claude-opus-5.6".into()), false, false), Model::ClaudeId("claude-opus-5-6".into()));
+        assert_eq!(Model::parse("claude-opus-5-6"), Ok(Model::ClaudeId("claude-opus-5-6".into())));
+        assert!(Model::parse("gpt-x").is_ok() && Model::parse("nonsense").is_err());
         assert_eq!(route(Model::OpenRouter("x-ai/grok-4.7".into()), true, true), Model::OpenRouter("x-ai/grok-4.7".into()));
     }
 
