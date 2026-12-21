@@ -74,6 +74,23 @@ const UNRESUMABLE: &str = "session would not resume: ";
 /// nanocode's refusal to start a turn while an earlier one in the session is unfinished.
 const BLOCKED: &str = "is blocked by unfinished operation";
 
+/// nanocode's Claude backend for a model it doesn't name yet, by its Anthropic id (as Pyramid does).
+struct ClaudeById;
+
+impl nanocode::BackendKind for ClaudeById {
+    type Model = &'static str;
+
+    fn backend_id() -> nanocode::BackendId {
+        <Claude as nanocode::BackendKind>::backend_id()
+    }
+
+    fn model_id(model: &Self::Model) -> &str {
+        model
+    }
+}
+
+const CLAUDE_ID_MAX_TOKENS: u32 = 64_000;
+
 /// Why a turn moves to a fresh session (see Agents::fresh).
 enum Fresh {
     Refused,
@@ -202,6 +219,7 @@ pub async fn backup(app: &Arc<App>, store: &SessionStore) -> Result<Option<(Nano
     }
     let id = match &app.config.model {
         Model::Claude(model) => format!("anthropic/{}", dotted(model.as_str())),
+        Model::ClaudeId(model) => format!("anthropic/{}", dotted(model)),
         Model::Gemini(model) => format!("google/{model}"),
         Model::OpenAi(model) => format!("openai/{model}"),
         Model::OpenRouter(_) => return Ok(None),
@@ -231,8 +249,15 @@ pub async fn fallback(app: &Arc<App>, store: &SessionStore) -> Result<Option<(Na
 async fn build(app: &Arc<App>, store: &SessionStore, model: &Model) -> Result<Nanocode, String> {
     let factory_app = Arc::clone(app);
     let client = nanocode::ClaudeClient::with_api_key(app.config.endpoint.clone(), app.config.api_key.clone());
-    let claude = ClaudeHarness::new(client)
-        .configure_for(|_, builder| Ok(builder.cache_five_minutes().refusal_fallback_scope(RefusalFallbackScope::Off).steer_preempts_model(true)));
+    // A Claude model passed by id gets an explicit output budget, as nanocode has no default for it.
+    let max_tokens = matches!(model, Model::ClaudeId(_)).then_some(CLAUDE_ID_MAX_TOKENS);
+    let claude = ClaudeHarness::new(client).configure_for(move |_, builder| {
+        let builder = builder.cache_five_minutes().refusal_fallback_scope(RefusalFallbackScope::Off).steer_preempts_model(true);
+        Ok(match max_tokens {
+            Some(max_tokens) => builder.max_tokens(max_tokens),
+            None => builder,
+        })
+    });
     let builder = Nanocode::builder()
         .claude(claude)
         .workspace(std::env::temp_dir())
@@ -248,6 +273,8 @@ async fn build(app: &Arc<App>, store: &SessionStore, model: &Model) -> Result<Na
     let thinking = app.config.thinking;
     match model {
         Model::Claude(model) => builder.for_backend::<Claude>().model(*model).thinking(thinking).build_async().await,
+        // Built once per runtime at start, so leaking the id for nanocode's 'static model type is bounded.
+        Model::ClaudeId(model) => builder.for_backend::<ClaudeById>().model(&*Box::leak(model.clone().into_boxed_str())).thinking(thinking).build_async().await,
         Model::Gemini(model) => {
             use nanocode::antigravity::{AntigravityHarness, Auth, Endpoint, GoogleBuilder, Route};
             let key = app.config.gemini_key.clone().ok_or("GEMINI_API_KEY is required for a Gemini model")?;
