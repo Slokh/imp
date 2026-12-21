@@ -36,6 +36,7 @@ impl Model {
 }
 
 const DEFAULT_FALLBACK: &str = "openai/gpt-6.3-astra";
+const DEFAULT_NOTICER: &str = "google/gemini-helium";
 
 #[derive(Clone)]
 pub struct Config {
@@ -66,6 +67,8 @@ pub struct Config {
     /// The model a refused turn is retried on (another family), such as openai/gpt-6.3-astra.
     pub fallback_model: Option<Model>,
     pub thinking: Thinking,
+    /// The cheap model the noticer runs on whatever the main model is (noticer.rs); None turns the noticer off.
+    pub noticer_model: Option<Model>,
     /// The zone for people who have none set or guessed, such as America/New_York.
     pub time_zone: String,
 }
@@ -126,6 +129,12 @@ impl Config {
                 None if env("OPENROUTER_API_KEY").is_some_and(|key| !key.is_empty()) => Some(Model::OpenRouter(DEFAULT_FALLBACK.to_owned())),
                 None => None,
             },
+            // Pinned to a cheap model; "off" turns it off. The default needs a Gemini or OpenRouter key and is off without one.
+            noticer_model: match env("IMP_NOTICER_MODEL").filter(|model| !model.is_empty()) {
+                Some(model) if model == "off" => None,
+                Some(model) => Some(Model::parse(&model).map_err(|error| format!("IMP_NOTICER_MODEL: {error}"))?),
+                None => Some(Model::OpenRouter(DEFAULT_NOTICER.to_owned())),
+            },
             maintainer: env("IMP_MAINTAINER").and_then(|id| id.trim().parse().ok()),
             dry: false,
             mercator_oauth: env("MERCATOR_OAUTH").filter(|value| !value.is_empty()),
@@ -139,6 +148,14 @@ impl Config {
         let (gemini, openai) = (config.gemini_key.is_some(), config.openai_key.is_some());
         config.model = crate::llm::route(config.model, gemini, openai);
         config.fallback_model = config.fallback_model.map(|model| crate::llm::route(model, gemini, openai));
+        let explicit = env("IMP_NOTICER_MODEL").is_some_and(|model| !model.is_empty());
+        config.noticer_model = match config.noticer_model.map(|model| crate::llm::route(model, gemini, openai)) {
+            Some(Model::OpenRouter(model)) if config.openrouter_key.is_none() => match explicit {
+                true => return Err(format!("IMP_NOTICER_MODEL {model} needs OPENROUTER_API_KEY")),
+                false => None,
+            },
+            other => other,
+        };
         if matches!(config.fallback_model, Some(Model::OpenRouter(_))) && config.openrouter_key.is_none() {
             return Err("IMP_FALLBACK_MODEL needs OPENROUTER_API_KEY".to_owned());
         }
@@ -168,5 +185,27 @@ mod tests {
         assert_eq!(config.gemini_key.as_deref(), Some("key"));
         assert_eq!(config.discord_token, "t");
         assert_eq!(config.model, Model::Gemini("gemini-helium".into()));
+        // The noticer is pinned to a cheap model of its own, on Gemini's API with a Gemini key.
+        assert_eq!(config.noticer_model, Some(Model::Gemini("gemini-helium".into())));
+    }
+
+    #[test]
+    fn the_noticer_model_is_cheap_by_default_and_off_without_a_route() {
+        let load = |extra: &'static [(&'static str, &'static str)]| {
+            Config::load(move |name| match name {
+                "ANTHROPIC_API_KEY" => Some("k".into()),
+                "DATABASE_URL" => Some("postgres://u@h/d".into()),
+                "DISCORD_TOKEN" => Some("t".into()),
+                _ => extra.iter().find(|(key, _)| *key == name).map(|(_, value)| (*value).to_owned()),
+            })
+        };
+        assert_eq!(load(&[]).unwrap().noticer_model, None);
+        assert_eq!(load(&[("OPENROUTER_API_KEY", "o")]).unwrap().noticer_model, Some(Model::OpenRouter(DEFAULT_NOTICER.into())));
+        assert_eq!(load(&[("OPENROUTER_API_KEY", "o"), ("IMP_NOTICER_MODEL", "off")]).unwrap().noticer_model, None);
+        assert!(load(&[("IMP_NOTICER_MODEL", "x-ai/grok-mini")]).is_err());
+        assert_eq!(
+            load(&[("IMP_NOTICER_MODEL", "claude-haiku-5-5")]).unwrap().noticer_model.map(|model| model.id().to_owned()),
+            Some("claude-haiku-5-5".into())
+        );
     }
 }

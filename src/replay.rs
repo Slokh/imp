@@ -55,7 +55,7 @@ pub fn changes(name: &str, input: &Value) -> bool {
         "schedule" => matches!(action, "create" | "cancel"),
         "server_memory" => matches!(action, "remember" | "forget" | "nickname" | "boundary" | "lift"),
         "server_store" => matches!(action, "set" | "delete"),
-        "ambient" => matches!(action, "on" | "off" | "pause"),
+        "ambient" => matches!(action, "on" | "off" | "shadow" | "react" | "pause"),
         "time_zone" => matches!(action, "set" | "clear"),
         _ => false,
     }

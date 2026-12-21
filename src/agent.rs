@@ -179,10 +179,8 @@ pub struct Agents {
     /// Recent messages addressed to imp. Each gets its own turn, so a later turn's catch-up
     /// on the channel leaves them out rather than answering them a second time.
     asked: Mutex<VecDeque<String>>,
-    /// Servers with an ambient gate running, so two messages at once can't both chime in.
+    /// Servers where an unprompted act is under way, so two looks at once can't both act.
     chiming: Mutex<std::collections::HashSet<String>>,
-    /// When the ambient gate last looked at each channel.
-    gated: Mutex<HashMap<String, i64>>,
 }
 
 #[derive(Clone)]
@@ -426,9 +424,26 @@ impl Agents {
             intakes: Mutex::new(HashMap::new()),
             asked: Mutex::default(),
             chiming: Mutex::default(),
-            gated: Mutex::default(),
             store,
         })
+    }
+
+    pub fn app(&self) -> &Arc<App> {
+        &self.app
+    }
+
+    /// Whether a message was addressed to imp (it gets, or got, a turn of its own).
+    pub fn was_asked(&self, id: &str) -> bool {
+        self.asked.lock().expect("asked lock").iter().any(|asked| asked == id)
+    }
+
+    /// Claims a server for an unprompted act; false when one is already under way there.
+    pub fn start_chime(&self, guild: &str) -> bool {
+        self.chiming.lock().expect("chiming lock").insert(guild.to_owned())
+    }
+
+    pub fn end_chime(&self, guild: &str) {
+        self.chiming.lock().expect("chiming lock").remove(guild);
     }
 
     /// The session a reply chain's turns run in now.
@@ -695,7 +710,7 @@ impl Agents {
         lines.push(text::render_in(&message, "message", Some(&zone)));
         let mut said = vec![crate::memory::Said::new(&message.content, &[])];
         said.extend(ancestors.first().map(|parent| crate::memory::Said::new(&parent.content, &[])));
-        lines.extend(self.references(channel, &session, &message.author_id, &said).await);
+        lines.extend(crate::attention::recall(&self.app, channel, &session, &message.author_id, &said, &message.id).await);
         let replayed = PendingTurn { prompt: lines.join("\n"), ..turn.clone() };
         let running = Mutex::new(Running::default());
         let mut live = None;
@@ -973,104 +988,6 @@ impl Agents {
         }
     }
 
-    /// Maybe chimes in on a message nobody addressed to imp (ambient.rs): only where the maintainer
-    /// turned it on, for a sample of people's messages, within the rate limits, and only when one
-    /// model call says the moment clearly calls for a reaction or a short reply.
-    pub async fn ambient(self: &Arc<Self>, message: &crate::db::Message) {
-        let Ok(channel) = message.channel_id.parse::<Id>() else { return };
-        let roll = crate::memory::Rng::from_clock().next();
-        if crate::ambient::considered(message.bot, self.app.ambient_on(channel), self.app.ambient_paused(channel, now()), roll).is_err() {
-            return;
-        }
-        let Some(guild) = message.guild_id.clone() else { return };
-        if !self.chiming.lock().expect("chiming lock").insert(guild.clone()) {
-            return;
-        }
-        if let Err(error) = self.chime(channel, &guild, message).await {
-            crate::log(json!({ "event": "ambient.failed", "channel": message.channel_id, "message": message.id, "error": error }));
-        }
-        self.chiming.lock().expect("chiming lock").remove(&guild);
-    }
-
-    async fn chime(&self, channel: Id, guild: &str, message: &crate::db::Message) -> Result<(), String> {
-        let db = self.app.db();
-        let at = now();
-        // Someone who asked not to be approached unprompted is never chimed in on.
-        let boundaries = db.boundaries(guild, &[], at).await?;
-        if crate::memory::blocked(&boundaries, &message.author_id, crate::memory::Kind::NoUnprompted, at) {
-            crate::log(
-                json!({ "event": "ambient.considered", "channel": message.channel_id, "message": message.id, "skip": crate::ambient::Skip::Boundary.as_str() }),
-            );
-            return Ok(());
-        }
-        let chimes = db.chimes_since(guild, at - crate::ambient::DAY_MS).await?;
-        let last = chimes.iter().filter(|(chimed, _)| *chimed == message.channel_id).map(|(_, at)| *at).max();
-        let humans = db.humans_since(&message.channel_id, last.unwrap_or(-1)).await?;
-        let gated = self.gated.lock().expect("gated lock").get(&message.channel_id).copied();
-        if let Err(skip) = crate::ambient::allowed(&message.channel_id, at, &chimes, humans, gated) {
-            crate::log(json!({ "event": "ambient.considered", "channel": message.channel_id, "message": message.id, "skip": skip.as_str() }));
-            return Ok(());
-        }
-        self.gated.lock().expect("gated lock").insert(message.channel_id.clone(), at);
-        let recent = db.recent(&message.channel_id, None, Some(message.created_at + 1), crate::ambient::SHOWN).await?;
-        let name = self.app.cache().my_name.clone();
-        let system = crate::ambient::system(&name, &self.emojis(channel).await);
-        let user = recent.iter().map(|entry| text::render(entry, "chat")).collect::<Vec<_>>().join("\n");
-        let reply = crate::llm::ask(&self.app.config, crate::llm::Ask { system: &system, user, max_tokens: 200, web: None }).await?;
-        let gate = crate::ambient::parse(&reply.text);
-        let decided = match &gate {
-            crate::ambient::Gate::None => "none",
-            crate::ambient::Gate::React(_) => "react",
-            crate::ambient::Gate::Reply(_) => "reply",
-        };
-        crate::log(json!({ "event": "ambient.considered", "channel": message.channel_id, "message": message.id, "decided": decided, "cost": reply.cost }));
-        let request: Id = message.id.parse().map_err(|_| "bad message id")?;
-        // Boundaries hold here too: no reaction for someone who asked for none, and no line naming
-        // someone who asked not to be approached unprompted.
-        let held = match &gate {
-            crate::ambient::Gate::React(_) => crate::memory::blocked(&boundaries, &message.author_id, crate::memory::Kind::NoReact, at),
-            crate::ambient::Gate::Reply(line) => {
-                let protected: Vec<(String, String)> = {
-                    let cache = self.app.cache();
-                    let found = cache.guild_of(channel);
-                    boundaries
-                        .iter()
-                        .filter(|boundary| boundary.kind == crate::memory::Kind::NoUnprompted)
-                        .map(|boundary| {
-                            let name = boundary.user_id.parse().ok().and_then(|id| found.and_then(|guild| guild.member_name(id))).unwrap_or_default();
-                            (boundary.user_id.clone(), name.to_owned())
-                        })
-                        .collect()
-                };
-                crate::ambient::addresses(line, &protected)
-            }
-            crate::ambient::Gate::None => false,
-        };
-        if held {
-            crate::log(
-                json!({ "event": "ambient.considered", "channel": message.channel_id, "message": message.id, "skip": crate::ambient::Skip::Boundary.as_str() }),
-            );
-            return Ok(());
-        }
-        match gate {
-            crate::ambient::Gate::None => return Ok(()),
-            crate::ambient::Gate::React(emoji) => self.app.rest.react(channel, request, &emoji).await.map_err(|error| error.to_string())?,
-            crate::ambient::Gate::Reply(line) => {
-                let payload = json!({
-                    "allowed_mentions": { "parse": [], "replied_user": false },
-                    "content": text::strip_prompt_tags(&line),
-                    "enforce_nonce": true,
-                    "message_reference": { "fail_if_not_exists": false, "message_id": message.id },
-                    "nonce": format!("a{request}"),
-                });
-                self.app.rest.send(channel, &payload, &[]).await.map_err(|error| error.to_string())?;
-            }
-        }
-        db.save_chime(guild, &message.channel_id, at).await?;
-        crate::log(json!({ "event": "ambient.posted", "channel": message.channel_id, "message": message.id, "kind": decided }));
-        Ok(())
-    }
-
     /// Sends a post schedule's text as written, with no model turn. It may ping whoever
     /// scheduled it and the people it names, like a scheduled turn's reply.
     async fn post_schedule(&self, channel: Id, schedule: &crate::db::Schedule, occasion: &str) {
@@ -1248,7 +1165,7 @@ impl Agents {
     /// carry the chain messages the session has not seen and others' channel messages since.
     /// The custom emojis imp can use: its own, then the server's, most used in the
     /// last 90 days first, so the ones the server actually uses come first.
-    async fn emojis(&self, channel: u64) -> String {
+    pub async fn emojis(&self, channel: u64) -> String {
         let mut server = self.app.cache().guild_of(channel).map(|guild| guild.emojis.clone()).unwrap_or_default();
         if let Ok(counts) = self.app.db().emoji_counts(now() - 90 * 24 * 3_600_000).await {
             let used = |emoji: &String| emoji.trim_end_matches('>').rsplit(':').next().and_then(|id| counts.get(id)).copied().unwrap_or(0);
@@ -1339,17 +1256,6 @@ impl Agents {
         Some(roster)
     }
 
-    /// What the message being answered (and the one it replies to) refers to with a remembered
-    /// alias, as background for this turn only (memory.rs). Only memories this channel may see, and
-    /// a sensitive one only when it is about the asker.
-    async fn references(&self, channel: Id, session: &str, asker: &str, said: &[crate::memory::Said]) -> Option<String> {
-        let mut readable = self.app.cache().searchable(channel).unwrap_or_default();
-        readable.push(channel.to_string());
-        let before = self.app.replay_time(session).map_or(i64::MAX, |at| at + 1);
-        let memories = self.app.db().memories(&readable, before).await.ok()?;
-        crate::memory::references_note(&crate::memory::referenced(&memories, said, asker))
-    }
-
     async fn prompt(&self, message: &DiscordMessage, stored: &crate::db::Message, session: &str, ancestors: &[crate::db::Message]) -> (String, Vec<String>) {
         let channel = message.channel_id.get();
         let me = self.app.cache().me.map(|id| id.to_string()).unwrap_or_default();
@@ -1393,7 +1299,7 @@ impl Agents {
         let stickers = |message: &DiscordMessage| message.sticker_items.iter().map(|sticker| sticker.id.to_string()).collect::<Vec<_>>();
         let mut said = vec![crate::memory::Said::new(&stored.content, &stickers(message))];
         said.extend(message.referenced_message.as_deref().map(|parent| crate::memory::Said::new(&parent.content, &stickers(parent))));
-        lines.extend(self.references(channel, key, &stored.author_id, &said).await);
+        lines.extend(crate::attention::recall(&self.app, channel, key, &stored.author_id, &said, &stored.id).await);
         (lines.join("\n"), images)
     }
 
