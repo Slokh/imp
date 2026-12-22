@@ -81,7 +81,7 @@ pub struct PendingTurn {
 
 pub type Result<T> = std::result::Result<T, String>;
 
-const SCHEMA: [&str; 74] = [
+const SCHEMA: [&str; 70] = [
     "CREATE TABLE IF NOT EXISTS messages (
        id TEXT PRIMARY KEY,
        guild_id TEXT,
