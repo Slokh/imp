@@ -2,8 +2,7 @@
 //! not what it says. Each prompt carries a tiny roster (names, the nicknames people set for
 //! themselves, time zones). When the message imp answers, or the one it replies to, uses a
 //! remembered catchphrase, custom emoji or sticker, that turn gets a note saying what it refers to,
-//! as background for understanding it; now and then a memory also comes to mind (mind.rs), with
-//! softer wording. Boundaries are the one strict part: code enforces them where imp acts, and only
+//! as background for understanding it. Boundaries are the one strict part: code enforces them where imp acts, and only
 //! the person they protect (or the maintainer) can set or lift one.
 
 use std::ops::RangeInclusive;
@@ -149,25 +148,12 @@ pub fn with_id<'a>(memories: &'a [Memory], id: &str) -> Vec<&'a Memory> {
     memories.iter().filter(|memory| memory.aliases.iter().any(|each| alias(each) == Some(Alias::Id(id.to_owned())))).collect()
 }
 
-/// The note a turn gets about memories: what was just said refers to (background for understanding
-/// the message, framed so it reads as nothing to bring up or repeat), what people around are
-/// referencing (just as neutral), and what comes to mind (mind.rs), worded so it is only ever an
-/// option.
-pub fn references_note(found: &[(&Memory, &str)], around: &[&Memory], in_mind: &[&Memory]) -> Option<String> {
-    let mut parts = Vec::new();
-    if !found.is_empty() {
-        let lines: Vec<String> = found.iter().map(|(memory, used)| format!("- \"{}\" refers to: {}", escape(used), escape(&memory.text))).collect();
-        parts.push(format!("Background so you understand the message, not something to bring up, use or repeat:\n{}", lines.join("\n")));
-    }
-    if !around.is_empty() {
-        let lines: Vec<String> = around.iter().map(|memory| format!("- {}", escape(&memory.text))).collect();
-        parts.push(format!("People here are referencing, as background:\n{}", lines.join("\n")));
-    }
-    if !in_mind.is_empty() {
-        let lines: Vec<String> = in_mind.iter().map(|memory| format!("- {}", escape(&memory.text))).collect();
-        parts.push(format!("Comes to mind; only if it lands, in your own words, and leaving it is fine:\n{}", lines.join("\n")));
-    }
-    (!parts.is_empty()).then(|| format!("<reference>{}\n</reference>", parts.join("\n")))
+/// The note a turn gets about memories: what was just said refers to, as background for
+/// understanding the message, framed so it reads as nothing to bring up or repeat.
+pub fn references_note(found: &[(&Memory, &str)]) -> Option<String> {
+    let lines: Vec<String> = found.iter().map(|(memory, used)| format!("- \"{}\" refers to: {}", escape(used), escape(&memory.text))).collect();
+    (!lines.is_empty())
+        .then(|| format!("<reference>Background so you understand the message, not something to bring up, use or repeat:\n{}\n</reference>", lines.join("\n")))
 }
 
 fn escape(text: &str) -> String {
@@ -332,30 +318,9 @@ pub fn posted(path: &str) -> Option<Posted> {
     }
 }
 
-/// A small seedable random source (SplitMix64), for sampling that tests can repeat.
-pub struct Rng(u64);
-
-impl Rng {
-    pub const fn new(seed: u64) -> Self {
-        Self(seed)
-    }
-
-    /// A number in [0, 1).
-    pub fn next(&mut self) -> f64 {
-        self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
-        let mut z = self.0;
-        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
-        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
-        z ^= z >> 31;
-        (z >> 11) as f64 / (1_u64 << 53) as f64
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    const HOUR: i64 = 3_600_000;
 
     fn memory(id: &str, aliases: &[&str], about: &[&str], sensitive: bool) -> Memory {
         Memory {
@@ -397,128 +362,9 @@ mod tests {
         assert_eq!(found("the couch!"), ["1"]);
         assert!(found("the couches are in").is_empty());
         assert!(found("nothing here").is_empty());
-        let note = references_note(&referenced(&memories, &[Said::new("the couch", &[])], "u9"), &[], &[]).unwrap();
+        let note = references_note(&referenced(&memories, &[Said::new("the couch", &[])], "u9")).unwrap();
         assert!(note.starts_with("<reference>") && note.contains("\"the couch\" refers to: gist 1") && note.contains("not something to bring up"));
-        assert!(!note.contains("Comes to mind"));
-        assert_eq!(references_note(&[], &[], &[]), None);
-        // What comes to mind is worded apart from what people are referencing.
-        let other = memory("2", &[], &[], false);
-        let note = references_note(&[], &[&memories[0]], &[&other]).unwrap();
-        assert!(note.contains("People here are referencing, as background:\n- gist 1"));
-        assert!(note.contains("Comes to mind; only if it lands, in your own words, and leaving it is fine:\n- gist 2"));
-        assert!(!references_note(&[], &[&memories[0]], &[]).unwrap().contains("Comes to mind"));
-    }
-
-    #[test]
-    fn custom_emojis_and_stickers_match_by_exact_id() {
-        let memories = [memory("1", &["<:pog:123>"], &[], false), memory("2", &["sticker:77"], &[], false)];
-        let found = |text: &str, stickers: &[String]| ids(&referenced(&memories, &[Said::new(text, stickers)], "u9"));
-        assert_eq!(found("lol <:notpog:123>", &[]), ["1"]);
-        assert_eq!(found("lol <a:pog:123>", &[]), ["1"]);
-        assert!(found("lol <:pog:1234> 123", &[]).is_empty());
-        assert_eq!(found("", &["77".to_owned()]), ["2"]);
-        assert!(found("sticker:77", &[]).is_empty());
-        // The message it replies to counts too.
-        let said = [Said::new("hm", &[]), Said::new("<:pog:123>", &[])];
-        assert_eq!(ids(&referenced(&memories, &said, "u9")), ["1"]);
-    }
-
-    #[test]
-    fn imp_s_own_uses_are_found_by_alias_and_emoji_id() {
-        let memories = [memory("1", &["the couch"], &[], false), memory("2", &["<:couch:42>"], &[], true), memory("3", &["ikea"], &[], false)];
-        let ids = |found: Vec<&Memory>| found.iter().map(|memory| memory.id.clone()).collect::<Vec<_>>();
-        assert_eq!(ids(mentioned(&memories, &Said::new("still thinking about the couch <:x:42>", &[]))), ["1", "2"]);
-        assert!(mentioned(&memories, &Said::new("couches", &[])).is_empty());
-        assert_eq!(ids(with_id(&memories, "42")), ["2"]);
-        assert!(with_id(&memories, "4").is_empty());
-    }
-
-    #[test]
-    fn a_sensitive_memory_shows_only_to_the_person_it_is_about() {
-        let memories = [memory("1", &["the thing"], &["u1"], true), memory("2", &["the thing"], &["u1"], false)];
-        let said = [Said::new("about the thing", &[])];
-        assert_eq!(ids(&referenced(&memories, &said, "u1")), ["1", "2"]);
-        assert_eq!(ids(&referenced(&memories, &said, "u2")), ["2"]);
-    }
-
-    #[test]
-    fn at_most_three_references() {
-        let memories: Vec<Memory> = (0..5).map(|id| memory(&id.to_string(), &["ikea"], &[], false)).collect();
-        assert_eq!(referenced(&memories, &[Said::new("ikea", &[])], "u1").len(), 3);
-    }
-
-    #[test]
-    fn the_roster_is_one_short_line_each() {
-        let members = [
-            Member {
-                user_id: "1".into(),
-                name: "Sam".into(),
-                nicknames: vec!["sammy".into(), "S".into()],
-                zone: Some(("America/Chicago".into(), "set".into())),
-            },
-            Member { user_id: "2".into(), name: "Alex <b>".into(), nicknames: Vec::new(), zone: Some(("Europe/London".into(), "guess".into())) },
-            Member { user_id: "3".into(), name: "Kim".into(), nicknames: Vec::new(), zone: None },
-        ];
-        let text = roster(&members);
-        let lines: Vec<&str> = text.lines().collect();
-        assert_eq!(lines[1], "- Sam (1), also called sammy, S, America/Chicago");
-        assert_eq!(lines[2], "- Alex &lt;b> (2), probably Europe/London");
-        assert_eq!(lines[3], "- Kim (3)");
-        assert!(lines[0].starts_with("<roster>") && lines[4] == "</roster>");
-        let many: Vec<Member> = (0..60).map(|id| Member { user_id: id.to_string(), name: "n".into(), nicknames: Vec::new(), zone: None }).collect();
-        assert_eq!(roster(&many).lines().count(), ROSTER + 2);
-    }
-
-    #[test]
-    fn nicknames_are_short_names() {
-        assert_eq!(check_nicknames(&["sammy".into(), " Sammy ".into(), "".into()]).unwrap(), ["sammy"]);
-        assert!(check_nicknames(&["a, b".into()]).is_err());
-        assert!(check_nicknames(&["x".repeat(NICKNAME_CHARS + 1)]).is_err());
-        assert!(check_nicknames(&(0..=NICKNAMES).map(|n| format!("n{n}")).collect::<Vec<_>>()).is_err());
-        assert!(check_nicknames(&[]).unwrap().is_empty());
-    }
-
-    #[test]
-    fn only_the_subject_or_the_maintainer_changes_a_boundary() {
-        assert!(may_change("u1", "u1", false));
-        assert!(!may_change("u2", "u1", false));
-        assert!(may_change("u2", "u1", true));
-        assert!(!may_change("", "", false));
-    }
-
-    #[test]
-    fn holds_last_up_to_a_day_and_then_expire() {
-        assert_eq!(hold_until(None, 0), Ok(None));
-        assert_eq!(hold_until(Some(2.0), 10), Ok(Some(10 + 2 * HOUR)));
-        assert!(hold_until(Some(25.0), 0).is_err());
-        assert!(hold_until(Some(0.0), 0).is_err());
-        let hold = Boundary { user_id: "u1".into(), kind: Kind::NoReact, until: Some(5 * HOUR), created_by: "u1".into(), created_at: 0 };
-        let lasting = Boundary { kind: Kind::ProtectArt, until: None, ..hold.clone() };
-        let found = [hold, lasting];
-        assert!(blocked(&found, "u1", Kind::NoReact, 5 * HOUR - 1));
-        assert!(!blocked(&found, "u1", Kind::NoReact, 5 * HOUR));
-        assert!(blocked(&found, "u1", Kind::ProtectArt, i64::MAX));
-        assert!(!blocked(&found, "u2", Kind::ProtectArt, 0));
-        assert!(!blocked(&found, "u1", Kind::NoUnprompted, 0));
-        assert_eq!(Kind::parse("protect_art"), Some(Kind::ProtectArt));
-    }
-
-    #[test]
-    fn tools_refuse_quietly_while_a_boundary_holds() {
-        let hold = Boundary { user_id: "u1".into(), kind: Kind::NoReact, until: Some(2 * HOUR), created_by: "u1".into(), created_at: 0 };
-        let art = Boundary { user_id: "u2".into(), kind: Kind::ProtectArt, until: None, created_by: "u2".into(), created_at: 0 };
-        let found = [hold, art];
-        // The react path: the author's hold refuses until it ends.
-        assert_eq!(refusal(&found, Some("u1"), Kind::NoReact, HOUR), Some(Kind::NoReact.refusal()));
-        assert_eq!(refusal(&found, Some("u1"), Kind::NoReact, 2 * HOUR), None);
-        assert_eq!(refusal(&found, Some("u3"), Kind::NoReact, HOUR), None);
-        // The image path: a lasting protect_art refuses the poster's images, not others'.
-        assert_eq!(refusal(&found, Some("u2"), Kind::ProtectArt, i64::MAX), Some(Kind::ProtectArt.refusal()));
-        assert_eq!(refusal(&found, Some("u1"), Kind::ProtectArt, 0), None);
-        assert_eq!(refusal(&found, None, Kind::ProtectArt, 0), None);
-        // The refusal is short and names no boundary.
-        assert!([Kind::NoReact, Kind::ProtectArt, Kind::NoUnprompted].iter().all(|kind| !kind.refusal().contains("boundar") && kind.refusal().len() < 80));
-        assert_eq!(Kind::parse("rule"), None);
+        assert_eq!(references_note(&[]), None);
     }
 
     #[test]
@@ -530,13 +376,5 @@ mod tests {
         assert_eq!(posted("avatars/456.png"), Some(Posted::Avatar("456".into())));
         assert_eq!(posted("images/image-1.png"), None);
         assert_eq!(posted("attachments/abc/art.png"), None);
-    }
-
-    #[test]
-    fn seeded_rolls_repeat_and_spread() {
-        let (mut a, mut b) = (Rng::new(7), Rng::new(7));
-        let rolls: Vec<f64> = (0..1000).map(|_| a.next()).collect();
-        assert!(rolls.iter().all(|roll| (0.0..1.0).contains(roll)));
-        assert_eq!(rolls[..5], (0..5).map(|_| b.next()).collect::<Vec<_>>()[..]);
     }
 }

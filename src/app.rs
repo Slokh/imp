@@ -52,10 +52,8 @@ pub struct App {
     /// Who posted the images imp saved, by a hash of their bytes, so a copy or crop of a protected
     /// image is still known as theirs (see memory::Kind::ProtectArt).
     posted: Mutex<HashMap<u64, String>>,
-    /// The noticer's latest look at each channel and when it looked, so a direct reply reads it at no cost.
-    pub noticed: Mutex<HashMap<String, (i64, crate::noticer::Noticed)>>,
-    /// Each channel's burst of people's messages the noticer waits on (attention.rs).
-    pub bursts: Mutex<HashMap<String, crate::attention::Burst>>,
+    /// What imp is doing on its own in each channel (hangout.rs).
+    pub hangouts: Mutex<HashMap<Id, crate::hangout::Place>>,
     /// Each server's memories and when they were read, for matching every message against them.
     pub memories: Mutex<HashMap<String, KeptMemories>>,
 }
@@ -85,6 +83,8 @@ pub struct Scheduled {
 }
 
 pub struct Turn {
+    /// Nobody asked for it, so it only looks things up and talks (tools::call).
+    pub unprompted: bool,
     pub channel: Id,
     pub files: Mutex<Vec<File>>,
     pub request: Id,
@@ -134,8 +134,7 @@ impl App {
             pauses: Mutex::default(),
             rosters: Mutex::default(),
             posted: Mutex::default(),
-            noticed: Mutex::default(),
-            bursts: Mutex::default(),
+            hangouts: Mutex::default(),
             memories: Mutex::default(),
             replay_times: Mutex::new(HashMap::new()),
             replay_usd: Mutex::default(),
@@ -289,9 +288,10 @@ impl App {
         self.workspaces.lock().expect("workspaces lock").remove(session);
     }
 
-    pub fn begin(&self, session: &str, channel: Id, request: Id) -> std::io::Result<Arc<Turn>> {
+    pub fn begin(&self, session: &str, channel: Id, request: Id, unprompted: bool) -> std::io::Result<Arc<Turn>> {
         let (root, workspace) = self.workspace(session)?;
         let turn = Arc::new(Turn {
+            unprompted,
             channel,
             files: Mutex::new(Vec::new()),
             generated: Mutex::default(),
