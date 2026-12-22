@@ -7,12 +7,12 @@ mod config;
 mod db;
 mod discord;
 mod fetch;
+mod hangout;
 mod image;
 mod llm;
 mod memory;
 mod menu;
 mod mercator;
-mod mind;
 mod noticer;
 mod postgres;
 mod reader;
@@ -175,17 +175,6 @@ async fn run(backfill: bool, mut replay: Option<replay::Options>) -> Result<(), 
     app.load_maintainer(app.db().setting("maintainer").await?);
     app.load_ambient(app.db().setting("ambient").await?);
     app.load_pauses(app.db().setting("ambient_paused").await?);
-    if !quiet {
-        // People's past uses of memories kept before memory_mentions existed count once.
-        let backfill_app = Arc::clone(&app);
-        nanocode_executor::spawn(async move {
-            match backfill_app.db().backfill_all_mentions(agent::now() - mind::BACKFILL_MS).await {
-                Ok(count) if count > 0 => log(json!({ "event": "memory.backfilled", "memories": count })),
-                Ok(_) => {}
-                Err(error) => log(json!({ "event": "memory.unbackfilled", "error": error })),
-            }
-        });
-    }
     if app.config.noticer_model.is_none() {
         log(json!({ "event": "noticer.off" }));
     }
@@ -247,7 +236,8 @@ async fn run(backfill: bool, mut replay: Option<replay::Options>) -> Result<(), 
                     let stickers: Vec<String> = message.sticker_items.iter().map(|sticker| sticker.id.to_string()).collect();
                     nanocode_executor::spawn(async move {
                         triggers.on_message(&stored).await;
-                        attention::on_message(&triggers, &stored, &stickers).await;
+                        attention::on_message(triggers.app(), &stored, &stickers).await;
+                        hangout::on_message(&triggers, &stored, addressed).await;
                     });
                 }
             }
@@ -266,12 +256,16 @@ async fn run(backfill: bool, mut replay: Option<replay::Options>) -> Result<(), 
                     let _ = app.db().delete_message(&id.to_string()).await;
                 }
             }
-            // Kept as signals; a reaction on imp's callback (or imp's own with a memory's emoji) also counts for the memory.
+            // Kept as signals; one on something imp brought up or said on its own also says how it landed.
             DispatchEvent::ReactionAdd(reaction) if reaction.guild_id.is_some() && !app.config.dry => {
                 let saved = save_reaction(&app, &reaction.0, true).await;
                 if let (false, Some(guild)) = (quiet, reaction.guild_id) {
                     let app = Arc::clone(&app);
-                    nanocode_executor::spawn(async move { attention::on_reaction(&app, &saved, &guild.to_string()).await });
+                    nanocode_executor::spawn(async move {
+                        let guild = guild.to_string();
+                        attention::on_reaction(&app, &saved, &guild).await;
+                        hangout::on_reaction(&app, &saved, &guild).await;
+                    });
                 }
             }
             DispatchEvent::ReactionRemove(reaction) if reaction.guild_id.is_some() && !app.config.dry => drop(save_reaction(&app, &reaction.0, false).await),

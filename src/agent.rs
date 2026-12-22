@@ -21,7 +21,7 @@ use crate::{
     config::Model,
     db::{PendingTurn, TurnStatus},
     discord::{Id, components, rest::File},
-    menu, text, tools,
+    hangout, menu, text, tools,
 };
 
 const INSTRUCTIONS: &str = include_str!("instructions.md");
@@ -125,6 +125,11 @@ fn schedule_of(request: &str) -> Option<&str> {
     request.strip_prefix('s')?.split('.').next().filter(|id| !id.is_empty() && id.bytes().all(|byte| byte.is_ascii_digit()))
 }
 
+/// The message a turn nobody asked for (request id a<message>) is about.
+fn unprompted(request: &str) -> Option<Id> {
+    request.strip_prefix('a')?.parse().ok()
+}
+
 /// How soon a message trigger may fire again when it sets no every_minutes.
 const TRIGGER_COOLDOWN: i64 = 60 * 60_000;
 
@@ -179,8 +184,6 @@ pub struct Agents {
     /// Recent messages addressed to imp. Each gets its own turn, so a later turn's catch-up
     /// on the channel leaves them out rather than answering them a second time.
     asked: Mutex<VecDeque<String>>,
-    /// Servers where an unprompted act is under way, so two looks at once can't both act.
-    chiming: Mutex<std::collections::HashSet<String>>,
 }
 
 #[derive(Clone)]
@@ -415,7 +418,6 @@ impl Agents {
             sessions: Mutex::new(HashMap::new()),
             intakes: Mutex::new(HashMap::new()),
             asked: Mutex::default(),
-            chiming: Mutex::default(),
             store,
         })
     }
@@ -427,15 +429,6 @@ impl Agents {
     /// Whether a message was addressed to imp (it gets, or got, a turn of its own).
     pub fn was_asked(&self, id: &str) -> bool {
         self.asked.lock().expect("asked lock").iter().any(|asked| asked == id)
-    }
-
-    /// Claims a server for an unprompted act; false when one is already under way there.
-    pub fn start_chime(&self, guild: &str) -> bool {
-        self.chiming.lock().expect("chiming lock").insert(guild.to_owned())
-    }
-
-    pub fn end_chime(&self, guild: &str) {
-        self.chiming.lock().expect("chiming lock").remove(guild);
     }
 
     /// The session a reply chain's turns run in now.
@@ -504,7 +497,10 @@ impl Agents {
             Some(parent) => self.app.db().ancestors(parent).await.unwrap_or_default(),
             None => Vec::new(),
         };
-        let thread = thread_root(&stored.id, stored.reply_to.as_deref(), &ancestors);
+        // A chain through something imp said on its own goes on in the session it said it in.
+        let above: Vec<String> = stored.reply_to.iter().cloned().chain(ancestors.iter().map(|above| above.id.clone())).collect();
+        let joined = if above.is_empty() { None } else { self.app.db().joined_thread(&above).await.ok().flatten() };
+        let thread = joined.unwrap_or_else(|| thread_root(&stored.id, stored.reply_to.as_deref(), &ancestors));
         let session = self.session_of(channel, &thread);
         self.app.place(&session, channel, &thread);
         let (prompt, images) = self.prompt(message, stored, &session, &ancestors).await;
@@ -526,6 +522,73 @@ impl Agents {
         Ok(())
     }
 
+    /// Starts a turn nobody asked for, about a message in a conversation (hangout.rs). It sees
+    /// everything said since its session last looked, except its own lines there. False when that
+    /// message already had one.
+    pub async fn join(self: &Arc<Self>, channel: Id, target: &crate::db::Message, thread: &str, own: &[String], note: &str) -> Result<bool, String> {
+        let id: Id = target.id.parse().map_err(|_| "bad message id")?;
+        let message = self.app.rest.message(channel, id).await.map_err(|error| error.to_string())?;
+        let session = self.session_of(channel, thread);
+        self.app.place(&session, channel, thread);
+        let db = self.app.db();
+        let seen = db.seen_at(&session).await?;
+        let mut chat = db.recent(&channel.to_string(), seen, None, self.app.config.context_messages).await?;
+        if let Some(last) = chat.last() {
+            db.save_seen_at(&session, last.created_at).await?;
+        }
+        chat.retain(|entry| !own.contains(&entry.id));
+        let (mut lines, _) = self.header(channel, &session, &target.author_id).await;
+        lines.extend(chat.iter().map(|entry| text::render(entry, "chat")));
+        let (mut saved, mut images) = self.save_files(&message, &session).await;
+        if let Some(parent) = message.referenced_message.as_deref() {
+            let (above, above_images) = self.save_files(parent, &session).await;
+            saved.extend(above);
+            images.extend(above_images);
+        }
+        images.truncate(SHOWN_IMAGES);
+        if !saved.is_empty() {
+            lines.push(format!("Files, custom emojis and stickers of message {id} and the one it replies to, saved in the workspace: {}", saved.join(", ")));
+        }
+        let stickers: Vec<String> = message.sticker_items.iter().map(|sticker| sticker.id.to_string()).collect();
+        let said = [crate::memory::Said::new(&target.content, &stickers)];
+        lines.extend(crate::attention::recall(&self.app, channel, &session, &target.author_id, &said).await);
+        lines.push(note.to_owned());
+        let turn =
+            PendingTurn { channel_id: channel.to_string(), images, prompt: lines.join("\n"), request_id: format!("a{id}"), thread_id: thread.to_owned() };
+        let started = db.start_turn(&turn, now()).await?;
+        if started {
+            self.submit(channel, turn);
+        }
+        Ok(started)
+    }
+
+    /// Runs a turn nobody asked for. It is quiet about itself: no typing, no retry, and when it
+    /// fails or the moment has passed, nothing is posted.
+    async fn hang_out(self: &Arc<Self>, session: &str, channel: Id, target: Id, turn: &PendingTurn, live: &mut Option<Live>, running: &Mutex<Running>) {
+        let since = now();
+        let silent = (String::new(), Vec::new());
+        let (text, files) = match self.run(&self.runtime, session, &turn.request_id, turn, live, running).await {
+            Ok((text, _)) if hangout::passed(&text) => silent,
+            Ok((text, files)) => match hangout::still_welcome(self, channel, since, &text).await {
+                Ok(()) => (text, files),
+                Err(skip) => {
+                    crate::log(json!({ "event": "hangout.dropped", "channel": channel, "request": turn.request_id, "skip": skip.as_str() }));
+                    silent
+                }
+            },
+            Err(error) => {
+                crate::log(json!({ "event": "turn.failed", "session": session, "channel": channel, "request": turn.request_id, "error": error }));
+                let _ = self.app.db().fail_turn(&turn.request_id, &error).await;
+                if let Some(open) = live.take() {
+                    let _ = open.agent.shutdown().await;
+                }
+                silent
+            }
+        };
+        let posted = self.deliver(channel, &turn.request_id, &text, files, false).await.unwrap_or_default();
+        hangout::finished(self, channel, target, turn, &posted).await;
+    }
+
     pub async fn resume(self: &Arc<Self>, guild_channels: impl Fn(Id) -> bool) {
         let pending = match self.app.db().pending_turns().await {
             Ok(pending) => pending,
@@ -533,6 +596,11 @@ impl Agents {
         };
         for turn in pending {
             let Ok(channel) = turn.channel_id.parse::<Id>() else { continue };
+            // The moment a turn nobody asked for was about is gone.
+            if unprompted(&turn.request_id).is_some() {
+                let _ = self.app.db().undelivered_turn(&turn.request_id, &turn.channel_id, "cut short by a restart", now()).await;
+                continue;
+            }
             if guild_channels(channel) {
                 crate::log(json!({ "event": "turn.resumed", "request": turn.request_id }));
                 self.submit(channel, turn);
@@ -587,6 +655,12 @@ impl Agents {
             };
 
             if matches!(self.app.db().turn_status(&turn.request_id).await, Ok(Some(TurnStatus::Delivered | TurnStatus::Undelivered))) {
+                continue;
+            }
+
+            if let Some(target) = unprompted(&turn.request_id) {
+                self.hang_out(&session, channel, target, &turn, &mut live, &running).await;
+                self.restart_if_due().await;
                 continue;
             }
 
@@ -645,17 +719,21 @@ impl Agents {
             if let Some(schedule) = schedule_of(&turn.request_id) {
                 self.schedule_outcome(channel, schedule, failed.or(refused).as_deref()).await;
             }
-            if self.app.restart.load(std::sync::atomic::Ordering::SeqCst) {
-                // Kubernetes starts imp again on the new model; turns cut short resume from the database.
-                nanocode_executor::sleep(Duration::from_secs(2)).await;
-                std::process::exit(0);
-            }
+            self.restart_if_due().await;
         }
 
         if let Some(open) = live {
             let _ = open.agent.shutdown().await;
         }
         self.app.forget_workspace(&session);
+    }
+
+    /// Kubernetes starts imp again on the new model; turns cut short resume from the database.
+    async fn restart_if_due(&self) {
+        if self.app.restart.load(std::sync::atomic::Ordering::SeqCst) {
+            nanocode_executor::sleep(Duration::from_secs(2)).await;
+            std::process::exit(0);
+        }
     }
 
     /// Adds 👀 to the message a turn answers once it has run for EYES, so a long answer
@@ -728,7 +806,7 @@ impl Agents {
         lines.push(text::render_in(&message, "message", Some(&zone)));
         let mut said = vec![crate::memory::Said::new(&message.content, &[])];
         said.extend(ancestors.first().map(|parent| crate::memory::Said::new(&parent.content, &[])));
-        lines.extend(crate::attention::recall(&self.app, channel, &session, &message.author_id, &said, &message.id).await);
+        lines.extend(crate::attention::recall(&self.app, channel, &session, &message.author_id, &said).await);
         let replayed = PendingTurn { prompt: lines.join("\n"), ..turn.clone() };
         let running = Mutex::new(Running::default());
         let mut live = None;
@@ -778,7 +856,8 @@ impl Agents {
         live: &mut Option<Live>,
         running: &Mutex<Running>,
     ) -> Result<(String, Vec<File>), String> {
-        let request: Id = menu::answers(&turn.request_id).unwrap_or_default();
+        let joining = unprompted(&turn.request_id);
+        let request: Id = menu::answers(&turn.request_id).or(joining).unwrap_or_default();
         let channel: Id = turn.channel_id.parse().unwrap_or_default();
         if live.is_none() {
             *live = Some(self.open(runtime, session).await?);
@@ -786,12 +865,15 @@ impl Agents {
         let Live { agent, events } = live.as_mut().expect("opened");
         while events.try_recv().is_some() {}
 
-        let state = self.app.begin(session, channel, request).map_err(|error| error.to_string())?;
+        let state = self.app.begin(session, channel, request, joining.is_some()).map_err(|error| error.to_string())?;
         let mut seen = Seen::default();
         let outcome = async {
             let prompt = input(&turn.prompt, &turn.images);
             let started = agent.prompt(PromptRequest::new(prompt).request_id(key)).await.map_err(|error| error.to_string())?;
-            running.lock().expect("running lock").control = Some(started.control());
+            // Someone who asks imp something gets a turn of their own, not one that may end in silence.
+            if joining.is_none() {
+                running.lock().expect("running lock").control = Some(started.control());
+            }
 
             let mut result = std::pin::pin!(started.result());
             let result = loop {
@@ -862,7 +944,7 @@ impl Agents {
     }
 
     /// Posts one message of a turn's reply: body is its content, or its components. The first is a
-    /// reply to the message it answers, or for a scheduled turn a new message that may ping only the
+    /// reply to the message it answers (which pings no one when nobody asked), or for a scheduled turn a new message that may ping only the
     /// person who scheduled it and the people it names.
     async fn post(&self, channel: Id, request_id: &str, body: Value, post: &Post<'_>, files: &[File], nonce: &str) -> Result<Option<Id>, String> {
         let answers = menu::answers(request_id).filter(|_| post.first);
@@ -873,7 +955,7 @@ impl Agents {
             "enforce_nonce": true,
             "nonce": nonce,
         });
-        if let Some(message) = answers {
+        if let Some(message) = answers.or(unprompted(request_id).filter(|_| post.first)) {
             payload["message_reference"] = json!({ "fail_if_not_exists": false, "message_id": message.to_string() });
         }
         for (field, value) in body.as_object().into_iter().flatten() {
@@ -1312,7 +1394,7 @@ impl Agents {
         let stickers = |message: &DiscordMessage| message.sticker_items.iter().map(|sticker| sticker.id.to_string()).collect::<Vec<_>>();
         let mut said = vec![crate::memory::Said::new(&stored.content, &stickers(message))];
         said.extend(message.referenced_message.as_deref().map(|parent| crate::memory::Said::new(&parent.content, &stickers(parent))));
-        lines.extend(crate::attention::recall(&self.app, channel, key, &stored.author_id, &said, &stored.id).await);
+        lines.extend(crate::attention::recall(&self.app, channel, key, &stored.author_id, &said).await);
         (lines.join("\n"), images)
     }
 
@@ -1566,6 +1648,13 @@ mod tests {
     fn scheduled_mentions_are_unique() {
         assert_eq!(scheduled_mentions("s4.100.7_7_8_9_8"), ["7", "8", "9"]);
         assert!(scheduled_mentions("123").is_empty());
+    }
+
+    #[test]
+    fn unprompted_requests_name_their_message() {
+        assert_eq!((unprompted("a42"), unprompted("42"), unprompted("s4.2.1")), (Some(42), None, None));
+        // No menu, no eyes and no ping: they go by who asked.
+        assert_eq!(menu::answers("a42"), None);
     }
 
     #[test]

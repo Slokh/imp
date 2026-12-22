@@ -26,6 +26,7 @@ const guild = {
   roles: [role('1', '@everyone', everyone), role('5', 'mods', '0')],
   channels: [
     channel('10', 'general'),
+    channel('12', 'random'),
     channel('11', 'mods', [{ id: '1', type: 0, allow: '0', deny: VIEW.toString() }, { id: '5', type: 0, allow: VIEW.toString(), deny: '0' }]),
   ],
   threads: [],
@@ -152,6 +153,7 @@ async function script(dispatch) {
   await wait(500)
   if (mode === 'resume') return
   if (mode === 'menu') return menu(dispatch)
+  if (mode === 'hangout') return hangout(dispatch)
   dispatch('MESSAGE_CREATE', message('1001', '10', alex, 'board game night moved to thursday 8pm at my place'))
   dispatch('MESSAGE_CREATE', message('1002', '11', sam, 'mods only: we are banning the spam bot account tomorrow'))
   dispatch('MESSAGE_CREATE', message('1003', '10', sam, 'nice, I will bring snacks'))
@@ -193,8 +195,10 @@ async function script(dispatch) {
 const REFUSED = 'Discord refuses this one'
 const PLAN = 'Go on the 14th.\n<details><summary>Friday | arrive</summary>\n- Train at 5\n</details>\n<details><summary>Saturday</summary>\n- Hike\n</details>'
 function claude(response, request) {
+  if (mode === 'hangout') asks.push(request)
+  if (!request.stream) return json(response, { content: [{ type: 'text', text: JSON.stringify(notice(request)) }], usage: { input_tokens: 10, output_tokens: 5 } })
   const asked = JSON.stringify(request.messages.filter((entry) => entry.role === 'user').at(-1))
-  const reply = asked.includes('refuse') ? REFUSED : asked.includes('picked \\"Try again') ? 'Second try.' : asked.includes('picked \\"Go into') ? 'Much more detail.' : PLAN
+  const reply = mode === 'hangout' ? hangoutReply(asked) : asked.includes('refuse') ? REFUSED : asked.includes('picked \\"Try again') ? 'Second try.' : asked.includes('picked \\"Go into') ? 'Much more detail.' : PLAN
   const usage = { input_tokens: 10, output_tokens: 5, cache_creation_input_tokens: 0, cache_read_input_tokens: 0 }
   const events = [
     { type: 'message_start', message: { id: 'msg_1', type: 'message', role: 'assistant', model: request.model, content: [], stop_reason: null, stop_sequence: null, usage } },
@@ -254,6 +258,83 @@ async function menu(dispatch) {
   dispatch('MESSAGE_CREATE', message('3002', '10', alex, '<@900> refuse'))
   const plain = await reply(4)
   check('refused components go out plain', plain.content === REFUSED && !plain.components)
+  out({ done: true })
+  process.exit(0)
+}
+
+// MODE=hangout: canned replies too. imp joins a conversation nobody asked it into, answers without an @, and leaves.
+const asks = []
+const LINE = 'The old mill floods in spring.'
+const hangoutReply = (asked) => !asked.includes('<joining') ? 'Since 1987, I think.' : asked.includes('here=') ? 'Yes way.' : asked.includes('quiet topic') ? 'pass' : LINE
+const last = (text, tag) => [...text.matchAll(new RegExp('<' + tag + ' [^>]*message_id="(\\d+)"', 'g'))].at(-1)?.[1]
+function notice(request) {
+  const chat = request.messages[0].content
+  if (!request.system.includes('marked new')) return { bad_time: chat.includes('funeral'), join: true, message_id: last(chat, 'chat'), why: 'knows the place', emoji: null }
+  const heard = chat.split('<new ').slice(1).join()
+  return { to_you: /no way|stop/.test(heard), reply: heard.includes('no way'), message_id: last(chat, 'new') }
+}
+
+async function hangout(dispatch) {
+  const check = (what, held) => {
+    out({ check: what, held })
+    if (!held) process.exit(1)
+  }
+  let id = 6000
+  const say = (channel, author, content, extra = {}) => {
+    const said = message(String(id++), channel, author, content, { timestamp: new Date().toISOString().replace('Z', '000+00:00'), ...extra })
+    dispatch('MESSAGE_CREATE', said)
+    return said
+  }
+  const talk = async (channel, lines) => {
+    let said
+    for (const [index, line] of lines.entries()) {
+      said = say(channel, index % 2 ? sam : alex, line)
+      await wait(20)
+    }
+    return said
+  }
+  const checks = () => asks.filter((ask) => !ask.stream).length
+  const turns = () => asks.length - checks()
+  snowflake = 6500n
+
+  const venue = await talk('10', ['venue ideas?', 'the old mill', 'is it nice', 'looks nice', 'book it'])
+  await until(() => sent.length === 1, 20_000)
+  check('joins with one line', sent[0].content === LINE && !sent[0].components && sent[0].message_reference.message_id === venue.id)
+  check('pings no one', sent[0].allowed_mentions.replied_user === false)
+  check('one check, one turn', checks() === 1 && turns() === 1)
+
+  id = 7000
+  snowflake = 7500n
+  const doubt = say('10', alex, 'lol no way')
+  await until(() => sent.length === 2, 20_000)
+  check('answers without an @', sent[1].content === 'Yes way.' && sent[1].message_reference.message_id === doubt.id && checks() === 2)
+  check('remembers its line', JSON.stringify(asks.at(-1).messages).includes(LINE))
+
+  id = 8000
+  snowflake = 8500n
+  say('10', sam, 'since when', { type: 19, message_reference: { message_id: sent[1].id, channel_id: '10', guild_id: '1' }, referenced_message: byId.get(sent[1].id) })
+  await until(() => sent.length === 3, 20_000)
+  check('a reply to it goes on in the same session', JSON.stringify(asks.at(-1).messages).includes('Yes way.') && checks() === 2)
+
+  id = 9000
+  say('10', alex, 'ok stop')
+  await until(() => checks() === 3, 20_000)
+  await wait(1_000)
+  await talk('10', ['anyway', 'so the mill', 'yes', 'booked', 'great'])
+  await wait(6_000)
+  check('leaves when told to', checks() === 3 && sent.length === 3)
+
+  await talk('12', ['a quiet topic', 'yes', 'hm', 'right', 'ok'])
+  await until(() => turns() === 4, 20_000)
+  await wait(1_000)
+  await talk('12', ['more', 'of it', 'still'])
+  await wait(6_000)
+  check('may stay quiet, once per conversation', sent.length === 3 && checks() === 4 && turns() === 4)
+
+  await talk('11', ['the funeral is friday', 'so sorry', 'thanks', 'we are here', 'thank you'])
+  await until(() => checks() === 5, 20_000)
+  await wait(3_000)
+  check('stays out of a bad time', sent.length === 3 && turns() === 4)
   out({ done: true })
   process.exit(0)
 }

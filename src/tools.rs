@@ -496,7 +496,7 @@ fn definitions() -> Vec<(&'static str, &'static str, Value)> {
         ),
         (
             "ambient",
-            "Ambient: where your maintainer turns it on, you notice the conversation in the background and now and then react or add a short line nobody asked for. \
+            "Ambient: where your maintainer turns it on, you notice when people are really talking and now and then join in on your own: a short line or a reaction, then you stay a few minutes and answer without an @. \
              Modes: off (nothing, the default), react (reactions only) or on (reactions and short lines). status says where it is on and what is paused. \
              off, react and on set the mode where scope says, and only your maintainer can: for anyone else it fails, so say only they can. \
              Do just what they asked: \"enable everywhere\" is on with scope everywhere; \"disable everywhere\" is off with scope everywhere; \"enable only in #a\" or \"disable everywhere except #a\" is on with scope only; \
@@ -634,7 +634,23 @@ impl Tool for HostTool {
 /// The same call failing this often in one turn is refused, so a stuck loop stops early.
 const SAME_FAILURES: u32 = 5;
 
+/// What a turn nobody asked for may use: it looks things up and reacts, and never posts, spends or
+/// changes anything else.
+fn uninvited_may(name: &str, input: &Value) -> bool {
+    let action = string(input, "action").unwrap_or_default();
+    match name {
+        "discord_search" | "discord_read" | "discord_sql" | "discord_attachment" | "discord_avatar" | "discord_react" | "fetch_url" | "crop_image"
+        | "imp_debug" => true,
+        "ambient" => matches!(action, "status" | "pause"),
+        "server_memory" => action == "boundary",
+        _ => false,
+    }
+}
+
 pub async fn call(app: &App, turn: &Turn, name: &str, input: &Value) -> Result<Value, String> {
+    if turn.unprompted && !uninvited_may(name, input) {
+        return Err("Nobody asked you for this, so you can only look things up, react and say one short line.".into());
+    }
     if app.config.dry && crate::replay::changes(name, input) {
         return Ok(json!({ "replay": true, "note": "This is a replay, so the action wasn't taken. Answer as if it worked." }));
     }
@@ -1528,10 +1544,6 @@ async fn memory(app: &App, turn: &Turn, input: &Value) -> Result<Value, String> 
                 .ok_or(format!("This server already keeps {} memories; forget some first", crate::db::MEMORIES))?;
             crate::log(json!({ "event": "memory.kept", "id": id, "aliases": aliases.len(), "request": turn.request }));
             app.memories_changed(&server);
-            // People may have had the bit before anyone asked imp to keep it: their past uses count.
-            if let Err(error) = db.backfill_mentions(&id, &server, &aliases, now - crate::mind::BACKFILL_MS).await {
-                crate::log(json!({ "event": "memory.unbackfilled", "id": id, "error": error }));
-            }
             Ok(json!({ "id": id, "remembered": true }))
         }
         Some("list") => {
@@ -1864,7 +1876,11 @@ async fn debug(app: &App, turn: &Turn, input: &Value) -> Result<Value, String> {
         Some(answered) if message.bot => answered.clone(),
         _ => message.id.clone(),
     };
-    let thread = app.db().turn_thread(&request).await?.unwrap_or_default();
+    // Or it was one nobody asked for, about that message.
+    let thread = match app.db().turn_thread(&request).await? {
+        Some(thread) => thread,
+        None => app.db().turn_thread(&format!("a{request}")).await?.unwrap_or_default(),
+    };
     let prefix = if thread.is_empty() { String::new() } else { format!("imp-{}-{thread}-%", message.channel_id) };
     let mut trace = app.db().trace(&request, &prefix).await?;
     trace["request"] = json!(request);

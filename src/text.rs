@@ -110,7 +110,7 @@ pub fn escape(value: &str) -> String {
 }
 
 /// The tags imp's prompts use, with a plain word for each. A reply never names them.
-const PROMPT_TAGS: [(&str, &str); 11] = [
+const PROMPT_TAGS: [(&str, &str); 12] = [
     ("server_notes", "notes"),
     ("person_notes", "notes"),
     ("running_jokes", "running jokes"),
@@ -122,6 +122,7 @@ const PROMPT_TAGS: [(&str, &str); 11] = [
     ("chat", "chat"),
     ("message", "message"),
     ("scheduled", "schedule"),
+    ("joining", "conversation"),
 ];
 
 /// Takes the prompt's tags out of a reply before it posts: an echoed block loses its tags, and a

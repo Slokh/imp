@@ -1,19 +1,35 @@
-//! Ambient initiative: where the maintainer turned it on, imp notices the conversation in the
-//! background (noticer.rs) and now and then reacts or adds a short line nobody asked for. Each
-//! channel has a mode: off, react (reactions only) or on.
-//! Code keeps the manners: a proposal goes stale when people kept talking, imp never double-texts,
-//! and daily ceilings and variety hold for reactions as for lines. Anyone can pause it in a channel
-//! for a few hours ("imp, chill").
+//! Ambient initiative: where the maintainer turned it on, imp now and then joins a conversation
+//! nobody asked it into, stays a few minutes and leaves (hangout.rs), or just reacts. Each channel
+//! has a mode: off, react (reactions only) or on.
+//! Code keeps the manners, and checks them before anything is paid for: a real conversation has to
+//! be going, each is looked at once, being ignored makes imp wait longer, and daily ceilings and a
+//! budget hold for the whole server. Anyone can pause it in a channel for a few hours ("imp, chill").
 
 use std::collections::BTreeMap;
 
-/// At most one uninvited line per channel in this long.
-pub const CHANNEL_GAP_MS: i64 = 2 * 3_600_000;
-/// At most this many uninvited lines per server in a day.
+use crate::db::Message;
+
+/// How long imp waits before joining another conversation in a channel: after one where people
+/// answered it, after one where they ignored it, and after ignoring it twice or more in a row.
+const CHANNEL_GAPS_MS: [i64; 3] = [2 * 3_600_000, 4 * 3_600_000, 12 * 3_600_000];
+/// At most this many conversations joined per server in a day.
 pub const SERVER_DAILY: usize = 6;
 pub const DAY_MS: i64 = 24 * 3_600_000;
-/// People's messages a channel needs since imp's last uninvited line there.
-pub const HUMANS_BETWEEN: i64 = 8;
+/// What the whole server's ambient may cost in a day, and the room one more turn needs in it. A
+/// turn that searches the web can go over by what it costs; the next one then waits.
+pub const DAILY_USD: f64 = 0.30;
+const TURN_USD: f64 = 0.05;
+/// A conversation is going when this many messages from this many people, passing the word back and
+/// forth this many times, came in this long.
+pub const TALK_MS: i64 = 10 * 60_000;
+const TALK_MESSAGES: usize = 5;
+const TALK_PEOPLE: usize = 2;
+const TALK_TURNS: usize = 3;
+/// Quiet this long ends a conversation.
+const LULL_MS: i64 = 30 * 60_000;
+/// How long imp stays in a conversation it joined, and the most lines it says there.
+pub const STAY_MS: i64 = 10 * 60_000;
+pub const STAY_LINES: usize = 4;
 /// At most one unprompted reaction per channel in this long, and this many per server in a day.
 pub const REACT_GAP_MS: i64 = 20 * 60_000;
 pub const REACTIONS_DAILY: usize = 12;
@@ -47,7 +63,7 @@ impl Mode {
         }
     }
 
-    /// Whether imp may act on a proposal of this kind here.
+    /// Whether imp may do this unprompted here.
     pub const fn permits(self, kind: Kind) -> bool {
         matches!((self, kind), (Self::On, _) | (Self::React, Kind::React))
     }
@@ -135,10 +151,17 @@ impl Modes {
     }
 }
 
-/// An unprompted act.
+/// What the ledger keeps.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
+    /// imp joined a conversation with a line.
     Line,
+    /// It said something more while it stayed.
+    Follow,
+    /// People answered or reacted to it.
+    Answered,
+    /// The cheap model read a conversation.
+    Check,
     React,
 }
 
@@ -146,12 +169,15 @@ impl Kind {
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Line => "line",
+            Self::Follow => "follow",
+            Self::Answered => "answered",
+            Self::Check => "check",
             Self::React => "react",
         }
     }
 
     pub fn parse(text: &str) -> Self {
-        if text == "react" { Self::React } else { Self::Line }
+        [Self::Follow, Self::Answered, Self::Check, Self::React].into_iter().find(|kind| kind.as_str() == text).unwrap_or(Self::Line)
     }
 }
 
@@ -165,22 +191,19 @@ pub struct Initiative {
     pub at: i64,
 }
 
-/// Why a proposal didn't happen.
+/// Why imp stayed out.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Skip {
     Mode,
     Paused,
-    Serious,
-    NotInMind,
     Engaged,
     Boundary,
-    DoubleText,
     ChannelGap,
     ServerLimit,
-    TooSoon,
+    Budget,
     SameEmoji,
-    Busy,
-    Stale,
+    /// People moved on while it was thinking.
+    Late,
 }
 
 impl Skip {
@@ -188,62 +211,89 @@ impl Skip {
         match self {
             Self::Mode => "mode",
             Self::Paused => "paused",
-            Self::Serious => "serious",
-            Self::NotInMind => "not_in_mind",
             Self::Engaged => "engaged",
             Self::Boundary => "boundary",
-            Self::DoubleText => "double_text",
             Self::ChannelGap => "channel_gap",
             Self::ServerLimit => "server_limit",
-            Self::TooSoon => "too_soon",
+            Self::Budget => "budget",
             Self::SameEmoji => "same_emoji",
-            Self::Busy => "busy",
-            Self::Stale => "stale",
+            Self::Late => "late",
         }
     }
 }
 
-/// The manners an unprompted act keeps, from the server's acts in the last day and how many of
-/// people's messages the channel had since imp's last uninvited line there (None: there was none).
-/// A line waits until someone posted after imp's last one (no double-texting), then for the
-/// channel gap, the server's daily ceiling and a stretch of conversation. A reaction keeps its own
-/// gap and ceiling, and never repeats the same emoji on the same person within a day.
-pub fn may_act(kind: Kind, channel: &str, user: &str, emoji: &str, now: i64, acts: &[Initiative], humans_since_line: Option<i64>) -> Result<(), Skip> {
-    let today: Vec<&Initiative> = acts.iter().filter(|act| now - act.at < DAY_MS && act.kind == kind).collect();
-    match kind {
-        Kind::Line => {
-            if humans_since_line == Some(0) {
-                return Err(Skip::DoubleText);
-            }
-            if today.iter().any(|act| act.channel == channel && now - act.at < CHANNEL_GAP_MS) {
-                return Err(Skip::ChannelGap);
-            }
-            if today.len() >= SERVER_DAILY {
-                return Err(Skip::ServerLimit);
-            }
-            if humans_since_line.is_some_and(|humans| humans < HUMANS_BETWEEN) {
-                return Err(Skip::TooSoon);
-            }
+/// The conversation at the end of these messages (oldest first): everything since people were last
+/// quiet for LULL_MS. Bots don't keep one going.
+pub fn conversation(messages: &[Message]) -> &[Message] {
+    let mut start = messages.len();
+    let mut next: Option<i64> = None;
+    for (index, message) in messages.iter().enumerate().rev().filter(|(_, message)| !message.bot) {
+        if next.is_some_and(|next| next - message.created_at >= LULL_MS) {
+            break;
         }
-        Kind::React => {
-            if today.iter().any(|act| act.channel == channel && now - act.at < REACT_GAP_MS) {
-                return Err(Skip::ChannelGap);
+        next = Some(message.created_at);
+        start = index;
+    }
+    &messages[start..]
+}
+
+/// Whether people are really talking to each other right now, not one person posting alone.
+pub fn talking(messages: &[Message], now: i64) -> bool {
+    let people: Vec<&str> =
+        messages.iter().filter(|message| !message.bot && now - message.created_at < TALK_MS).map(|message| message.author_id.as_str()).collect();
+    let distinct: std::collections::BTreeSet<&str> = people.iter().copied().collect();
+    let turns = 1 + people.windows(2).filter(|pair| pair[0] != pair[1]).count();
+    people.len() >= TALK_MESSAGES && distinct.len() >= TALK_PEOPLE && turns >= TALK_TURNS
+}
+
+/// Whether the cheap model already read this conversation.
+pub fn looked_at(channel: &str, began: i64, acts: &[Initiative]) -> bool {
+    acts.iter().any(|act| act.kind == Kind::Check && act.channel == channel && act.at >= began)
+}
+
+/// Whether there is room in the day's budget for one more turn.
+pub fn affordable(spent: f64) -> Result<(), Skip> {
+    if spent + TURN_USD > DAILY_USD { Err(Skip::Budget) } else { Ok(()) }
+}
+
+/// Whether imp may join a conversation in this channel, from the server's acts in the last days
+/// (oldest first).
+pub fn may_join(channel: &str, now: i64, acts: &[Initiative]) -> Result<(), Skip> {
+    let mut last = None;
+    let mut ignored = 0;
+    for act in acts.iter().filter(|act| act.channel == channel) {
+        match act.kind {
+            Kind::Line => {
+                last = Some(act.at);
+                ignored += 1;
             }
-            if today.len() >= REACTIONS_DAILY {
-                return Err(Skip::ServerLimit);
-            }
-            if today.iter().any(|act| act.user == user && act.emoji == emoji) {
-                return Err(Skip::SameEmoji);
-            }
+            Kind::Answered => ignored = 0,
+            _ => {}
         }
+    }
+    if last.is_some_and(|last| now - last < CHANNEL_GAPS_MS[ignored.min(CHANNEL_GAPS_MS.len() - 1)]) {
+        return Err(Skip::ChannelGap);
+    }
+    if acts.iter().filter(|act| act.kind == Kind::Line && now - act.at < DAY_MS).count() >= SERVER_DAILY {
+        return Err(Skip::ServerLimit);
     }
     Ok(())
 }
 
-/// Whether people posted after the noticer's snapshot ended (bots don't count): then the moment
-/// it judged has passed.
-pub fn stale(snapshot_end: i64, newer: &[crate::db::Message]) -> bool {
-    newer.iter().any(|message| !message.bot && message.created_at > snapshot_end)
+/// Whether imp may react unprompted: reactions keep their own gap and ceiling, and never repeat
+/// the same emoji on the same person within a day.
+pub fn may_react(channel: &str, user: &str, emoji: &str, now: i64, acts: &[Initiative]) -> Result<(), Skip> {
+    let today: Vec<&Initiative> = acts.iter().filter(|act| act.kind == Kind::React && now - act.at < DAY_MS).collect();
+    if today.iter().any(|act| act.channel == channel && now - act.at < REACT_GAP_MS) {
+        return Err(Skip::ChannelGap);
+    }
+    if today.len() >= REACTIONS_DAILY {
+        return Err(Skip::ServerLimit);
+    }
+    if today.iter().any(|act| act.user == user && act.emoji == emoji) {
+        return Err(Skip::SameEmoji);
+    }
+    Ok(())
 }
 
 /// The longest pause anyone can ask for, and the pause when they give no length, in hours.
@@ -389,53 +439,96 @@ mod tests {
         Initiative { channel: channel.into(), kind, user: user.into(), emoji: emoji.into(), at }
     }
 
-    #[test]
-    fn no_double_texting_and_lines_keep_their_limits() {
-        let now = 100 * HOUR;
-        let line = |channel: &str, hours_ago: i64| act(Kind::Line, channel, "u", "", now - hours_ago * HOUR);
-        assert_eq!(may_act(Kind::Line, "a", "u", "", now, &[], None), Ok(()));
-        // Nobody spoke since imp's last line: never a second one, however long ago it was.
-        assert_eq!(may_act(Kind::Line, "a", "u", "", now, &[line("a", 30)], Some(0)), Err(Skip::DoubleText));
-        assert_eq!(may_act(Kind::Line, "a", "u", "", now, &[line("a", 30)], Some(HUMANS_BETWEEN - 1)), Err(Skip::TooSoon));
-        assert_eq!(may_act(Kind::Line, "a", "u", "", now, &[line("a", 1)], Some(50)), Err(Skip::ChannelGap));
-        assert_eq!(may_act(Kind::Line, "a", "u", "", now, &[line("a", 2)], Some(50)), Ok(()));
-        let busy: Vec<_> = (3..3 + SERVER_DAILY as i64).map(|hours| line("b", hours)).collect();
-        assert_eq!(may_act(Kind::Line, "a", "u", "", now, &busy, Some(50)), Err(Skip::ServerLimit));
-        // Reactions don't count against lines.
-        let reactions: Vec<_> = (0..20).map(|n| act(Kind::React, "b", "u", "👍", now - n * HOUR)).collect();
-        assert_eq!(may_act(Kind::Line, "a", "u", "", now, &reactions, None), Ok(()));
-    }
+    const MINUTE: i64 = 60_000;
 
-    #[test]
-    fn reactions_have_a_ceiling_and_variety() {
-        let now = 100 * HOUR;
-        let react = |channel: &str, user: &str, emoji: &str, minutes_ago: i64| act(Kind::React, channel, user, emoji, now - minutes_ago * 60_000);
-        assert_eq!(may_act(Kind::React, "a", "u1", "😂", now, &[], None), Ok(()));
-        assert_eq!(may_act(Kind::React, "a", "u1", "😂", now, &[react("a", "u2", "🔥", 5)], None), Err(Skip::ChannelGap));
-        // The same emoji on the same person within a day: no.
-        assert_eq!(may_act(Kind::React, "a", "u1", "😂", now, &[react("b", "u1", "😂", 600)], None), Err(Skip::SameEmoji));
-        assert_eq!(may_act(Kind::React, "a", "u1", "🔥", now, &[react("b", "u1", "😂", 600)], None), Ok(()));
-        assert_eq!(may_act(Kind::React, "a", "u1", "😂", now, &[react("b", "u1", "😂", 24 * 60)], None), Ok(()));
-        let many: Vec<_> = (0..REACTIONS_DAILY as i64).map(|n| react("b", &format!("u{n}"), "🔥", 30 + n)).collect();
-        assert_eq!(may_act(Kind::React, "a", "u1", "😂", now, &many, None), Err(Skip::ServerLimit));
-    }
-
-    #[test]
-    fn a_proposal_goes_stale_when_people_kept_talking() {
-        let message = |at: i64, bot: bool| crate::db::Message {
+    fn message(author: &str, at: i64) -> Message {
+        Message {
             attachments: Vec::new(),
-            author_id: "u".into(),
-            author_name: "u".into(),
-            bot,
+            author_id: author.into(),
+            author_name: author.into(),
+            bot: author == "bot",
             channel_id: "c".into(),
             content: String::new(),
             created_at: at,
             guild_id: None,
             id: at.to_string(),
             reply_to: None,
+        }
+    }
+
+    #[test]
+    fn only_people_talking_to_each_other_is_a_conversation() {
+        let now = 1_000 * MINUTE;
+        let chat = |authors: &[&str]| -> Vec<Message> {
+            authors.iter().enumerate().map(|(n, author)| message(author, now - (authors.len() - n) as i64 * MINUTE)).collect()
         };
-        assert!(!stale(10, &[]));
-        assert!(!stale(10, &[message(10, false), message(11, true)]));
-        assert!(stale(10, &[message(11, false)]));
+        assert!(talking(&chat(&["a", "a", "b", "b", "a"]), now));
+        assert!(!talking(&chat(&["a", "b", "a", "b"]), now), "too few messages");
+        assert!(!talking(&chat(&["a", "a", "a", "a", "a", "a"]), now), "one person");
+        assert!(!talking(&chat(&["a", "a", "a", "a", "b"]), now), "one remark after a monologue");
+        assert!(!talking(&chat(&["a", "bot", "b", "bot", "a", "bot"]), now), "bots don't count");
+        assert!(!talking(&chat(&["a", "b", "a", "b", "a"]), now + TALK_MS), "over by now");
+    }
+
+    #[test]
+    fn a_conversation_starts_after_the_last_long_quiet() {
+        let chat = [message("a", 0), message("b", 40 * MINUTE), message("a", 50 * MINUTE), message("bot", 60 * MINUTE), message("b", 79 * MINUTE)];
+        assert_eq!(conversation(&chat)[0].created_at, 40 * MINUTE);
+        // A bot posting in the quiet doesn't bridge it.
+        let bridged = [message("a", 0), message("bot", 20 * MINUTE), message("b", 40 * MINUTE)];
+        assert_eq!(conversation(&bridged)[0].created_at, 40 * MINUTE);
+        assert!(conversation(&[]).is_empty());
+        // Each is looked at once.
+        let looked = |at: i64| looked_at("c", 40 * MINUTE, &[act(Kind::Check, "c", "", "", at)]);
+        assert!(looked(45 * MINUTE) && !looked(30 * MINUTE));
+        assert!(!looked_at("other", 40 * MINUTE, &[act(Kind::Check, "c", "", "", 45 * MINUTE)]));
+    }
+
+    #[test]
+    fn being_ignored_makes_imp_wait_longer() {
+        let now = 100 * HOUR;
+        let line = |hours: i64| act(Kind::Line, "a", "u", "", now - hours * HOUR);
+        let answered = |hours: i64| act(Kind::Answered, "a", "u", "", now - hours * HOUR);
+        let gap = Err(Skip::ChannelGap);
+        assert_eq!(may_join("a", now, &[]), Ok(()));
+        // Answered: two hours. Ignored: four. Ignored twice in a row: twelve.
+        assert_eq!((may_join("a", now, &[line(1), answered(1)]), may_join("a", now, &[line(2), answered(2)])), (gap, Ok(())));
+        assert_eq!((may_join("a", now, &[line(3)]), may_join("a", now, &[line(4)])), (gap, Ok(())));
+        assert_eq!((may_join("a", now, &[line(20), line(11)]), may_join("a", now, &[line(20), line(12)])), (gap, Ok(())));
+        // An answer starts it over, and another channel's lines don't hold this one.
+        assert_eq!(may_join("a", now, &[line(20), line(10), answered(10), line(4)]), Ok(()));
+        assert_eq!(may_join("b", now, &[line(1)]), Ok(()));
+        let busy: Vec<_> = (0..SERVER_DAILY).map(|_| line(13)).collect();
+        assert_eq!(may_join("b", now, &busy), Err(Skip::ServerLimit));
+        // Reactions, checks and later lines in a stay don't count as joining.
+        let rest: Vec<_> = [Kind::React, Kind::Check, Kind::Follow].into_iter().cycle().take(20).map(|kind| act(kind, "a", "u", "", now)).collect();
+        assert_eq!(may_join("a", now, &rest), Ok(()));
+    }
+
+    #[test]
+    fn the_day_has_a_budget() {
+        assert_eq!((affordable(0.0), affordable(0.24)), (Ok(()), Ok(())));
+        assert_eq!((affordable(0.26), affordable(1.0)), (Err(Skip::Budget), Err(Skip::Budget)));
+    }
+
+    #[test]
+    fn the_ledger_reads_back_every_kind() {
+        for kind in [Kind::Line, Kind::Follow, Kind::Answered, Kind::Check, Kind::React] {
+            assert_eq!(Kind::parse(kind.as_str()), kind);
+        }
+    }
+
+    #[test]
+    fn reactions_have_a_ceiling_and_variety() {
+        let now = 100 * HOUR;
+        let react = |channel: &str, user: &str, emoji: &str, minutes_ago: i64| act(Kind::React, channel, user, emoji, now - minutes_ago * MINUTE);
+        assert_eq!(may_react("a", "u1", "😂", now, &[]), Ok(()));
+        assert_eq!(may_react("a", "u1", "😂", now, &[react("a", "u2", "🔥", 5)]), Err(Skip::ChannelGap));
+        // The same emoji on the same person within a day: no.
+        assert_eq!(may_react("a", "u1", "😂", now, &[react("b", "u1", "😂", 600)]), Err(Skip::SameEmoji));
+        assert_eq!(may_react("a", "u1", "🔥", now, &[react("b", "u1", "😂", 600)]), Ok(()));
+        assert_eq!(may_react("a", "u1", "😂", now, &[react("b", "u1", "😂", 24 * 60)]), Ok(()));
+        let many: Vec<_> = (0..REACTIONS_DAILY as i64).map(|n| react("b", &format!("u{n}"), "🔥", 30 + n)).collect();
+        assert_eq!(may_react("a", "u1", "😂", now, &many), Err(Skip::ServerLimit));
     }
 }
