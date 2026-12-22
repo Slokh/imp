@@ -1811,13 +1811,7 @@ async fn ambient(app: &App, turn: &Turn, input: &Value) -> Result<Value, String>
 
 /// Whether OpenRouter lists a model id, so a typo can't leave imp on a model that fails every turn.
 pub(crate) async fn openrouter_has(id: &str) -> Result<bool, String> {
-    let client = nanocode_http::Client::builder().build().map_err(|error| error.to_string())?;
-    let request = client.get("https://openrouter.ai/api/v1/models").send();
-    let response = nanocode_executor::timeout(std::time::Duration::from_secs(20), request)
-        .await
-        .map_err(|_| "OpenRouter's model list timed out")?
-        .map_err(|error| error.to_string())?;
-    let listed: Value = serde_json::from_str(&response.text().await.map_err(|error| error.to_string())?).map_err(|error| error.to_string())?;
+    let listed = crate::llm::openrouter_models().await?;
     Ok(listed["data"].as_array().is_some_and(|models| models.iter().any(|model| model["id"].as_str() == Some(id))))
 }
 
