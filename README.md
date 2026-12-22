@@ -87,6 +87,8 @@ This starts Postgres and imp. CI also publishes an image from `main` (`ghcr.io/s
 
 ## Deploy
 
+This is how the maintainer's own instance ships; a fork can skip it and run with Docker Compose as above. Without the variables below the deploy job fails and nothing else is affected.
+
 On a push to `main`, CI copies the image to ECR and rolls it out on the k3s host through AWS Systems Manager. It reads these repository variables (Settings → Secrets and variables → Actions → Variables) and fails if one is unset:
 
 - `IMP_DEPLOY_ROLE`: the IAM role ARN GitHub's OIDC token assumes
@@ -108,3 +110,7 @@ MODE=hangout tests/smoke/run.sh   # joining a conversation unasked, the same way
 ```
 
 `imp replay --max-usd USD` reruns a sample of real turns in dry-run mode and has a judge model compare each new reply with the one people saw. Each rerun costs about as much as a real turn.
+
+## License
+
+MIT; see [LICENSE](LICENSE). The bundled DejaVu fonts keep their own license in `assets/fonts/LICENSE`.
