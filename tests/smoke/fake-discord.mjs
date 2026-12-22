@@ -48,6 +48,8 @@ function remember(value) {
 }
 
 const sent = []
+const deleted = []
+const answers = []
 const server = http.createServer((request, response) => {
   let body = ''
   request.on('data', (chunk) => (body += chunk))
@@ -70,6 +72,17 @@ const server = http.createServer((request, response) => {
     if (request.method === 'GET' && url.includes('/threads/archived')) return json(response, { threads: [], members: [], has_more: false })
     if (request.method === 'GET' && url.includes('/messages')) return json(response, [])
     if (request.method === 'POST' && url.endsWith('/typing')) return empty(response)
+    if (request.method === 'POST' && url === '/v1/messages') return claude(response, JSON.parse(body))
+    if (request.method === 'DELETE' && single) {
+      deleted.push(single[1])
+      byId.delete(single[1])
+      dispatchAll?.('MESSAGE_DELETE', { id: single[1], channel_id: url.split('/')[2], guild_id: '1' })
+      return empty(response)
+    }
+    if (request.method === 'POST' && url.endsWith('/callback')) {
+      answers.push(JSON.parse(body))
+      return empty(response)
+    }
     if (request.method === 'PUT' && url.includes('/reactions/')) {
       out({ rest: 'react', url: decodeURIComponent(url) })
       return empty(response)
@@ -79,13 +92,14 @@ const server = http.createServer((request, response) => {
       const payload = multipart ? JSON.parse(body.split('\r\n\r\n')[1].split('\r\n--')[0]) : JSON.parse(body)
       const files = multipart ? [...body.matchAll(/filename="([^"]+)"/g)].map((match) => match[1]) : []
       const fileText = multipart ? body.split('\r\n\r\n').slice(2).map((part) => part.split('\r\n--')[0]).join(' | ') : ''
-      out({ rest: 'send', channel: url.split('/')[2], reply_to: payload.message_reference?.message_id, content: payload.content, poll: payload.poll?.question?.text, mentions: payload.allowed_mentions, files, fileText: fileText.slice(0, 200) })
+      if (payload.components && JSON.stringify(payload.components).includes(REFUSED)) return (response.writeHead(400), response.end('{"message":"Invalid Form Body"}'))
+      out({ rest: 'send', channel: url.split('/')[2], reply_to: payload.message_reference?.message_id, content: payload.content, components: payload.components, poll: payload.poll?.question?.text, mentions: payload.allowed_mentions, files, fileText: fileText.slice(0, 200) })
       sent.push(payload)
       const id = nextId()
       payload.id = id
       // Discord echoes the bot's own messages through the gateway, so imp archives its replies.
       const reference = payload.message_reference?.message_id
-      const own = message(id, url.split('/')[2], bot, payload.content ?? '', reference ? { message_reference: { message_id: reference, channel_id: url.split('/')[2], guild_id: '1' }, type: 19 } : {})
+      const own = message(id, url.split('/')[2], bot, payload.content ?? '', { flags: payload.flags ?? 0, components: payload.components ?? [], ...(reference ? { message_reference: { message_id: reference, channel_id: url.split('/')[2], guild_id: '1' }, type: 19 } : {}) })
       dispatchAll?.('MESSAGE_CREATE', own)
       return json(response, { id })
     }
@@ -137,6 +151,7 @@ const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
 async function script(dispatch) {
   await wait(500)
   if (mode === 'resume') return
+  if (mode === 'menu') return menu(dispatch)
   dispatch('MESSAGE_CREATE', message('1001', '10', alex, 'board game night moved to thursday 8pm at my place'))
   dispatch('MESSAGE_CREATE', message('1002', '11', sam, 'mods only: we are banning the spam bot account tomorrow'))
   dispatch('MESSAGE_CREATE', message('1003', '10', sam, 'nice, I will bring snacks'))
@@ -170,6 +185,75 @@ async function script(dispatch) {
     type: 19, message_reference: { message_id: answer.id, channel_id: '10', guild_id: '1' }, referenced_message: byId.get(answer.id),
   }))
   await until(() => sent.some((payload) => payload.message_reference?.message_id === '2007'), 120_000)
+  out({ done: true })
+  process.exit(0)
+}
+
+// MODE=menu: canned model replies, so the run needs no API key. Picks everything in a reply's menu.
+const REFUSED = 'Discord refuses this one'
+const PLAN = 'Go on the 14th.\n<details><summary>Friday | arrive</summary>\n- Train at 5\n</details>\n<details><summary>Saturday</summary>\n- Hike\n</details>'
+function claude(response, request) {
+  const asked = JSON.stringify(request.messages.filter((entry) => entry.role === 'user').at(-1))
+  const reply = asked.includes('refuse') ? REFUSED : asked.includes('picked \\"Try again') ? 'Second try.' : asked.includes('picked \\"Go into') ? 'Much more detail.' : PLAN
+  const usage = { input_tokens: 10, output_tokens: 5, cache_creation_input_tokens: 0, cache_read_input_tokens: 0 }
+  const events = [
+    { type: 'message_start', message: { id: 'msg_1', type: 'message', role: 'assistant', model: request.model, content: [], stop_reason: null, stop_sequence: null, usage } },
+    { type: 'content_block_start', index: 0, content_block: { type: 'text', text: '' } },
+    { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: reply } },
+    { type: 'content_block_stop', index: 0 },
+    { type: 'message_delta', delta: { stop_reason: 'end_turn', stop_sequence: null }, usage },
+    { type: 'message_stop' },
+  ]
+  response.writeHead(200, { 'content-type': 'text/event-stream' })
+  // Slow enough that a second click lands while the turn runs.
+  const text = events.map((event) => 'event: ' + event.type + '\ndata: ' + JSON.stringify(event) + '\n\n').join('')
+  setTimeout(() => response.end(text), 1000)
+}
+
+async function menu(dispatch) {
+  const check = (what, held) => {
+    out({ check: what, held })
+    if (!held) process.exit(1)
+  }
+  const reply = async (count) => {
+    await until(() => sent.length === count, 20_000)
+    return sent.at(-1)
+  }
+  const items = (payload) => payload.components.at(-1).components[0].groups.flatMap((group) => group.components)
+  let picks = 0
+  const pick = async (user, payload, label) => {
+    const before = answers.length
+    const custom_id = items(payload).find((item) => item.label === label).custom_id
+    dispatch('INTERACTION_CREATE', {
+      id: String(8000 + picks++), application_id: '900', type: 3, token: 'token', version: 1, guild_id: '1', channel_id: '10', channel: { id: '10', type: 0 }, member: { ...member(user), permissions: '0' },
+      message: byId.get(payload.id), data: { component_type: 26, custom_id, id: 1 }, locale: 'en-US', guild_locale: 'en-US', app_permissions: '0', entitlements: [], authorizing_integration_owners: {}, context: 0,
+    })
+    await until(() => answers.length > before, 5_000)
+    return answers.at(-1)
+  }
+
+  dispatch('MESSAGE_CREATE', message('3001', '10', alex, '<@900> plan our trip'))
+  const plan = await reply(1)
+  check('sections and a menu', plan.flags === 32772 && plan.components.map((part) => part.type).join() === '10,24,1' && plan.components[1].items.length === 2)
+  check('only the asker tries again', (await pick(sam, plan, 'Try again')).data?.flags === 64)
+  check('only the asker deletes', (await pick(sam, plan, 'Delete reply')).data?.flags === 64 && deleted.length === 0)
+  const reminder = await pick(sam, plan, 'Remind me tomorrow')
+  check('anyone is reminded', /^I'll bring this up here <t:\d+:F>\.$/.test(reminder.data?.content))
+  check('a second reminder is the first', (await pick(sam, plan, 'Remind me tomorrow')).data.content === reminder.data.content)
+  check('more detail is taken', (await pick(alex, plan, 'Go into more detail')).type === 6)
+  const more = await reply(2)
+  check('more detail follows up', more.components[0].content === 'Much more detail.' && more.message_reference.message_id === '3001' && deleted.length === 0)
+  check('a try again is taken', (await pick(alex, plan, 'Try again')).type === 6)
+  check('a second click does nothing', (await pick(alex, plan, 'Try again')).data?.flags === 64)
+  const again = await reply(3)
+  await until(() => deleted.length === 1, 5_000)
+  check('a try again replaces the reply', again.components[0].content === 'Second try.' && deleted[0] === plan.id)
+  await pick(alex, more, 'Delete reply')
+  await until(() => deleted.length === 2, 5_000)
+  check('delete removes the reply', deleted[1] === more.id)
+  dispatch('MESSAGE_CREATE', message('3002', '10', alex, '<@900> refuse'))
+  const plain = await reply(4)
+  check('refused components go out plain', plain.content === REFUSED && !plain.components)
   out({ done: true })
   process.exit(0)
 }

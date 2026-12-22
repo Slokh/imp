@@ -327,6 +327,11 @@ impl Cache {
         self.allows(guild, channel_id, user_id, Permissions::VIEW_CHANNEL | send)
     }
 
+    /// Whether this person can delete others' messages in the channel.
+    pub fn can_moderate(&self, guild: &Guild, channel_id: Id, user_id: Id) -> bool {
+        self.allows(guild, channel_id, user_id, Permissions::VIEW_CHANNEL | Permissions::MANAGE_MESSAGES)
+    }
+
     fn allows(&self, guild: &Guild, channel_id: Id, user_id: Id, wanted: Permissions) -> bool {
         let Some(channel) = guild.channels.get(&channel_id) else { return false };
         let Some(person) = guild.members.get(&user_id) else { return false };

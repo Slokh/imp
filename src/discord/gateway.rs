@@ -173,11 +173,22 @@ fn member_request_limited(text: &str) -> Option<(String, Duration)> {
     Some((guild, Duration::from_secs_f64(wait)))
 }
 
+/// An event whose message is made of components, with that message folded into content (components.rs).
+fn folded(text: String) -> String {
+    if !text.contains("\"components\":[{") || !(text.contains("\"t\":\"MESSAGE_") || text.contains("\"t\":\"INTERACTION_CREATE\"")) {
+        return text;
+    }
+    let Ok(mut event) = serde_json::from_str::<Value>(&text) else { return text };
+    let data = &mut event["d"];
+    super::components::fold(if data["message"].is_object() { &mut data["message"] } else { data });
+    event.to_string()
+}
+
 async fn next_event(socket: &mut Socket, limited: &mut Vec<(String, Duration)>) -> Result<Option<GatewayEvent>, Failure> {
     loop {
         let Some(message) = socket.next().await else { return Ok(None) };
         let text = match message.map_err(|error| Failure::Retry(error.to_string()))? {
-            Message::Text(text) => text.to_string(),
+            Message::Text(text) => folded(text.to_string()),
             Message::Close(frame) => {
                 let code = frame.as_ref().map_or(1000, |frame| u16::from(frame.code));
                 let reason = frame.map(|frame| frame.reason.to_string()).unwrap_or_default();
@@ -210,6 +221,47 @@ fn log(value: Value) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn read(event: Value) -> DispatchEvent {
+        let text = folded(event.to_string());
+        let event = GatewayEventDeserializer::from_json(&text).unwrap().deserialize(&mut serde_json::Deserializer::from_str(&text)).unwrap();
+        let GatewayEvent::Dispatch(7, event) = event else { panic!("not a dispatch") };
+        event
+    }
+
+    fn components_message() -> Value {
+        let menu = json!({ "type": 1, "id": 3, "components": [{ "type": 25, "id": 4, "groups": [{ "label": "This reply", "components": [{ "type": 26, "id": 5, "custom_id": "remind:1", "label": "Remind me", "style": 1 }] }] }] });
+        let section = json!({ "type": 24, "id": 2, "items": [{ "label": "Friday", "expanded": false, "components": [{ "type": 10, "id": 6, "content": "Train at 5" }] }] });
+        json!({
+            "attachments": [], "author": { "avatar": null, "bot": true, "discriminator": "0", "id": "123456789012345678", "username": "imp" },
+            "channel_id": "2", "components": [{ "type": 10, "id": 1, "content": "Go." }, section, menu], "content": "", "edited_timestamp": null, "embeds": [],
+            "flags": 32772, "id": "3", "mention_everyone": false, "mention_roles": [], "mentions": [], "pinned": false,
+            "timestamp": "2026-12-22T17:00:00.000000+00:00", "tts": false, "type": 0,
+        })
+    }
+
+    #[test]
+    fn a_message_of_components_arrives_with_its_words() {
+        let mut message = components_message();
+        message["guild_id"] = "1".into();
+        let DispatchEvent::MessageCreate(message) = read(json!({ "t": "MESSAGE_CREATE", "s": 7, "op": 0, "d": message })) else { panic!("not a message") };
+        assert_eq!(message.content, "Go.\n<details><summary>Friday</summary>\nTrain at 5\n</details>");
+    }
+
+    #[test]
+    fn a_pick_from_the_menu_arrives_with_its_message() {
+        let user = json!({ "avatar": null, "discriminator": "0", "id": "4", "username": "ana" });
+        let member = json!({ "avatar": null, "communication_disabled_until": null, "deaf": false, "flags": 0, "joined_at": "2026-01-01T00:00:00.000000+00:00", "mute": false, "nick": null, "pending": false, "permissions": "0", "premium_since": null, "roles": [], "user": user });
+        let pick = json!({
+            "app_permissions": "0", "application_id": "5", "authorizing_integration_owners": { "0": "1" }, "channel": { "id": "2", "type": 0 }, "channel_id": "2", "context": 0,
+            "data": { "component_type": 26, "custom_id": "remind:1", "id": 5 }, "entitlements": [], "guild_id": "1", "guild_locale": "en-US", "id": "6",
+            "locale": "en-US", "member": member, "message": components_message(), "token": "t", "type": 3, "version": 1,
+        });
+        let DispatchEvent::InteractionCreate(pick) = read(json!({ "t": "INTERACTION_CREATE", "s": 7, "op": 0, "d": pick })) else { panic!("not a pick") };
+        assert_eq!((pick.author_id().unwrap().get(), pick.guild_id.unwrap().get(), pick.message.as_ref().unwrap().id.get()), (4, 1, 3));
+        let Some(twilight_model::application::interaction::InteractionData::MessageComponent(data)) = &pick.data else { panic!("no data") };
+        assert_eq!(data.custom_id, "remind:1");
+    }
 
     #[test]
     fn reads_a_rate_limited_member_request() {

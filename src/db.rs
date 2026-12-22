@@ -1184,6 +1184,13 @@ impl Db {
         self.query(SqlAccess::Write, "imp.clear_zone", "DELETE FROM zones WHERE user_id = $1", &[user]).await.map(drop)
     }
 
+    /// 9:00 AM tomorrow in a zone.
+    pub async fn tomorrow_at_nine(&self, millis: i64, zone: &str) -> Result<i64> {
+        const SQL: &str = "SELECT (extract(epoch FROM (date_trunc('day', to_timestamp($1::bigint / 1000.0) AT TIME ZONE $2) + interval '1 day 9 hours') AT TIME ZONE $2) * 1000)::bigint::text";
+        let rows = self.query(SqlAccess::Read, "imp.tomorrow", SQL, &[&millis.to_string(), zone]).await?;
+        rows.first().and_then(|row| number(row, 0)).ok_or_else(|| "no time".into())
+    }
+
     /// A time in a zone, as "Tue 2026-12-08 12:57 UTC-05:00".
     pub async fn local(&self, millis: i64, zone: &str) -> Result<String> {
         let rows = self
@@ -1415,17 +1422,18 @@ impl Db {
         Ok(!self.query(SqlAccess::Write, "imp.drop_schedule", "DELETE FROM schedules WHERE id::text = $1 RETURNING id::text", &[id]).await?.is_empty())
     }
 
-    pub async fn start_turn(&self, turn: &PendingTurn, now: i64) -> Result<()> {
+    /// Keeps a turn as pending; false when it was already started.
+    pub async fn start_turn(&self, turn: &PendingTurn, now: i64) -> Result<bool> {
         let images = serde_json::to_string(&turn.images).unwrap_or_else(|_| "[]".to_owned());
         self.query(
             SqlAccess::Write,
             "imp.start_turn",
             "INSERT INTO turns (request_id, channel_id, status, prompt, images, created_at, thread_id)
-             VALUES ($1, $2, 'pending', $3, $4::jsonb, $5::bigint, $6) ON CONFLICT (request_id) DO NOTHING",
+             VALUES ($1, $2, 'pending', $3, $4::jsonb, $5::bigint, $6) ON CONFLICT (request_id) DO NOTHING RETURNING request_id",
             &[&turn.request_id, &turn.channel_id, &turn.prompt, &images, &now.to_string(), &turn.thread_id],
         )
         .await
-        .map(drop)
+        .map(|rows| !rows.is_empty())
     }
 
     pub async fn finish_turn(&self, request_id: &str, channel_id: &str, status: TurnStatus, now: i64) -> Result<()> {
@@ -1493,7 +1501,7 @@ impl Db {
             .query(
                 SqlAccess::Read,
                 "imp.trace_turn",
-                "SELECT status, coalesce(error, ''), created_at::text, coalesce(thread_id, '') FROM turns WHERE request_id = $1",
+                "SELECT status, coalesce(error, ''), created_at::text, coalesce(thread_id, '') FROM turns WHERE request_id = $1 OR request_id LIKE $1 || '~%' ORDER BY turns.created_at DESC",
                 &[request],
             )
             .await?;
@@ -1817,12 +1825,16 @@ mod tests {
 
             let turn =
                 PendingTurn { channel_id: "c".into(), images: vec!["data:x".into()], prompt: "hi".into(), request_id: "r".into(), thread_id: "t".into() };
-            db.start_turn(&turn, 1).await.unwrap();
+            assert!(db.start_turn(&turn, 1).await.unwrap());
+            assert!(!db.start_turn(&turn, 1).await.unwrap(), "a turn starts once");
             let turn_to_refuse = turn.clone();
 
             let winter = 1_765_216_620_000; // 2025-12-08T17:57:00Z
             assert_eq!(db.local(winter, "America/New_York").await.unwrap(), "Mon 2025-12-08 12:57 UTC-05:00");
             assert_eq!(db.local(winter, "Asia/Kolkata").await.unwrap(), "Mon 2025-12-08 23:27 UTC+05:30");
+            assert_eq!(db.tomorrow_at_nine(winter, "America/New_York").await.unwrap(), 1_765_288_800_000); // 14:00Z
+            // The clocks go forward overnight, so 9:00 AM comes an hour sooner.
+            assert_eq!(db.tomorrow_at_nine(1_772_902_800_000, "America/New_York").await.unwrap(), 1_772_974_800_000);
             assert!(db.set_zone("u1", "Mars/Olympus", "set", 1).await.is_err());
             assert!(db.set_zone("u1", "EST", "set", 1).await.is_err());
             db.set_zone("u1", "Europe/London", "guess", 1).await.unwrap();

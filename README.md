@@ -34,6 +34,7 @@ Discord gateway event
 - **Long questions over history.** `discord_ask` splits a long stretch of the archive into chunks that readers on the main model go through in parallel, and returns findings with the message IDs they rest on.
 - **Paid APIs.** With Mercator connected, the `mercator` tool reaches paid outside APIs (scrapers, transcription, data). Searching and describing are free. A run quotes its price first and pays only within the per-run, per-reply and per-day caps.
 - **Memory and initiative.** Memories people ask imp to keep stay out of the prompt until a message uses one; the turn then gets a note saying what it means. In channels the maintainer opts in with `ambient`, a noticer on a cheap model reads each burst of conversation once it settles and may have imp react or add a line. Code keeps the manners (src/ambient.rs): daily ceilings, no second uninvited line before someone else speaks, nothing once the conversation has moved on, and boundaries people set always hold.
+- **Replies.** Every answer carries a ⋯ menu: Try again (replaces the reply), Go into more detail, Remind me tomorrow (9:00 AM where the person is) and Delete reply. A long answer can fold its parts into sections that open when tapped. Both use Discord's components; a reply with a file that isn't an image goes out plain, so Discord still previews it, and so does one whose components Discord refuses.
 - **Costs.** Every turn logs what it cost in dollars, with the tools it called.
 
 ### Tools
@@ -42,7 +43,7 @@ Discord gateway event
 | --- | --- |
 | Archive | `discord_search`, `discord_read`, `discord_ask`, `discord_sql` (one read-only SELECT as a restricted Postgres role that sees only filtered views), `discord_attachment`, `discord_avatar` |
 | Acting in the server | `discord_react`, `discord_poll`, `discord_event`, `discord_message` (edit or delete its own messages), `discord_emoji`, `discord_profile` |
-| Files and images | `attach_file` (SVG is rendered to PNG), `crop_image`, `fetch_url`, `generate_image` (Gemini image models, through Gemini's API or OpenRouter) |
+| Files and images | `attach_file` (SVG is rendered to PNG; files can be spoilers), `crop_image`, `fetch_url`, `generate_image` (Gemini image models, through Gemini's API or OpenRouter) |
 | Web | `web_search`, `read_page`, `mercator` |
 | Time | `schedule`: one-off and recurring turns or plain posts, turns before a poll closes or an event starts, `watch` (checks a public URL on an interval without the model and starts a turn only when a condition holds or the watch expires) and `on_message` (fires on a matching message). `time_zone` keeps each person's zone |
 | Memory and upkeep | `server_store` (small values kept by key, such as scores and lists), `server_memory` (memories people ask imp to keep, the nicknames people give themselves, and boundaries people set about themselves), `ambient` (each channel's mode for imp's own initiative, which only the maintainer sets, and a pause anyone can ask for), `imp_debug` (imp reads its own turn record and transcript to explain what it did), `report_issue` (passes a bug or wish to the maintainer), `switch_model` |
@@ -99,6 +100,7 @@ cargo fmt --check
 cargo clippy --all-targets -- -D warnings
 IMP_TEST_DATABASE_URL=postgres://... cargo test   # the database test skips without it
 tests/smoke/run.sh   # real model turns against a fake Discord gateway and API (needs ANTHROPIC_API_KEY, DATABASE_URL and Node)
+MODE=menu tests/smoke/run.sh   # the reply menu, with canned model replies (needs only DATABASE_URL and Node)
 ```
 
 `imp replay --max-usd USD` reruns a sample of real turns in dry-run mode and has a judge model compare each new reply with the one people saw. Each rerun costs about as much as a real turn.

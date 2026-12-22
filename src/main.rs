@@ -10,6 +10,7 @@ mod fetch;
 mod image;
 mod llm;
 mod memory;
+mod menu;
 mod mercator;
 mod mind;
 mod noticer;
@@ -249,6 +250,9 @@ async fn run(backfill: bool, mut replay: Option<replay::Options>) -> Result<(), 
                         attention::on_message(&triggers, &stored, &stickers).await;
                     });
                 }
+            }
+            DispatchEvent::InteractionCreate(pick) if !quiet => {
+                nanocode_executor::spawn(menu::on_pick(Arc::clone(&agents), pick.0.clone()));
             }
             DispatchEvent::MessageUpdate(message) if message.guild_id.is_some() => {
                 let stored = app.cache().convert(&message.0);

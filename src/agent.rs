@@ -20,8 +20,8 @@ use crate::{
     app::App,
     config::Model,
     db::{PendingTurn, TurnStatus},
-    discord::{Id, rest::File},
-    text, tools,
+    discord::{Id, components, rest::File},
+    menu, text, tools,
 };
 
 const INSTRUCTIONS: &str = include_str!("instructions.md");
@@ -473,16 +473,7 @@ impl Agents {
                 asked.pop_front();
             }
         }
-        let ancestors = match stored.reply_to.as_deref() {
-            Some(parent) => self.app.db().ancestors(parent).await.unwrap_or_default(),
-            None => Vec::new(),
-        };
-        let thread = thread_root(&stored.id, stored.reply_to.as_deref(), &ancestors);
-        let session = self.session_of(channel, &thread);
-        self.app.place(&session, channel, &thread);
-        let (prompt, images) = self.prompt(&message, &stored, &session, &ancestors).await;
-
-        let turn = PendingTurn { channel_id: channel.to_string(), images, prompt, request_id: request.to_string(), thread_id: thread };
+        let (session, turn) = self.turn_for(&message, &stored).await;
         let handle = self.session(&session, channel);
         let control = {
             let mut running = handle.running.lock().expect("running lock");
@@ -504,6 +495,35 @@ impl Agents {
             crate::log(json!({ "event": "turn.unsaved", "request": turn.request_id, "error": error }));
         }
         self.submit(channel, turn);
+    }
+
+    /// The turn that answers a message, and the session of the reply chain it runs in.
+    async fn turn_for(&self, message: &DiscordMessage, stored: &crate::db::Message) -> (String, PendingTurn) {
+        let channel = message.channel_id.get();
+        let ancestors = match stored.reply_to.as_deref() {
+            Some(parent) => self.app.db().ancestors(parent).await.unwrap_or_default(),
+            None => Vec::new(),
+        };
+        let thread = thread_root(&stored.id, stored.reply_to.as_deref(), &ancestors);
+        let session = self.session_of(channel, &thread);
+        self.app.place(&session, channel, &thread);
+        let (prompt, images) = self.prompt(message, stored, &session, &ancestors).await;
+        (session, PendingTurn { channel_id: channel.to_string(), images, prompt, request_id: stored.id.clone(), thread_id: thread })
+    }
+
+    /// Answers a message again, for something picked in a reply's menu (menu.rs).
+    pub async fn pick(self: &Arc<Self>, guild: Id, channel: Id, message: Id, request_id: &str, pick: menu::Pick) -> Result<(), String> {
+        let mut message = self.app.rest.message(channel, message).await.map_err(|error| error.to_string())?;
+        // Discord leaves the server out of a message it is asked for.
+        message.guild_id = twilight_model::id::Id::new_checked(guild);
+        let stored = self.app.cache().convert(&message);
+        let (_, turn) = self.turn_for(&message, &stored).await;
+        let turn = PendingTurn { prompt: format!("{}\n{}", turn.prompt, menu::note(pick)), request_id: request_id.to_owned(), ..turn };
+        // Two quick clicks can both get this far; only the first starts it.
+        if self.app.db().start_turn(&turn, now()).await? {
+            self.submit(channel, turn);
+        }
+        Ok(())
     }
 
     pub async fn resume(self: &Arc<Self>, guild_channels: impl Fn(Id) -> bool) {
@@ -601,7 +621,7 @@ impl Agents {
             typing.abort();
             eyes.abort();
             if eyed.load(std::sync::atomic::Ordering::SeqCst)
-                && let Ok(request) = turn.request_id.parse::<Id>()
+                && let Some(request) = menu::answers(&turn.request_id)
             {
                 let _ = self.app.rest.unreact(channel, request, "👀").await;
             }
@@ -617,7 +637,11 @@ impl Agents {
                     (failed_reply(&error).to_owned(), Vec::new())
                 }
             };
-            let refused = self.deliver(channel, &turn.request_id, &text, files).await.err();
+            let posted = self.deliver(channel, &turn.request_id, &text, files, failed.is_some()).await;
+            if failed.is_none() && posted.as_ref().is_ok_and(|posted| !posted.is_empty()) {
+                menu::remove(&self.app, channel, menu::replaces(&turn.request_id)).await;
+            }
+            let refused = posted.err();
             if let Some(schedule) = schedule_of(&turn.request_id) {
                 self.schedule_outcome(channel, schedule, failed.or(refused).as_deref()).await;
             }
@@ -640,7 +664,7 @@ impl Agents {
         let eyed = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let app = Arc::clone(&self.app);
         let flag = Arc::clone(&eyed);
-        let request = request.parse::<Id>().ok().filter(|request| *request != 0);
+        let request = menu::answers(request);
         let handle = nanocode_executor::spawn(async move {
             let Some(request) = request else { return };
             nanocode_executor::sleep(EYES).await;
@@ -754,7 +778,7 @@ impl Agents {
         live: &mut Option<Live>,
         running: &Mutex<Running>,
     ) -> Result<(String, Vec<File>), String> {
-        let request: Id = turn.request_id.parse().unwrap_or_default();
+        let request: Id = menu::answers(&turn.request_id).unwrap_or_default();
         let channel: Id = turn.channel_id.parse().unwrap_or_default();
         if live.is_none() {
             *live = Some(self.open(runtime, session).await?);
@@ -837,31 +861,36 @@ impl Agents {
         .abort_handle()
     }
 
-    /// Posts a turn's first message: a reply to the message it answers, or for a scheduled
-    /// turn a new message that may ping only the person who scheduled it and the people it names.
-    async fn post(&self, channel: Id, request_id: &str, content: &str, files: &[File], nonce: &str) -> Result<Value, String> {
-        match request_id.parse::<Id>() {
-            Ok(request) if request != 0 => self.app.rest.reply(channel, request, content, files, nonce).await.map_err(|error| error.to_string()),
-            _ => {
-                let payload = json!({
-                    "allowed_mentions": { "parse": [], "users": scheduled_mentions(request_id) },
-                    "content": content,
-                    "enforce_nonce": true,
-                    "nonce": nonce,
-                });
-                self.app.rest.send(channel, &payload, files).await.map_err(|error| error.to_string())
-            }
+    /// Posts one message of a turn's reply: body is its content, or its components. The first is a
+    /// reply to the message it answers, or for a scheduled turn a new message that may ping only the
+    /// person who scheduled it and the people it names.
+    async fn post(&self, channel: Id, request_id: &str, body: Value, post: &Post<'_>, files: &[File], nonce: &str) -> Result<Option<Id>, String> {
+        let answers = menu::answers(request_id).filter(|_| post.first);
+        let users = if post.first { scheduled_mentions(request_id) } else { Vec::new() };
+        // Discord posts one message per nonce for a few minutes, so a reply sent again after a restart doesn't appear twice.
+        let mut payload = json!({
+            "allowed_mentions": { "parse": [], "replied_user": answers.is_some(), "users": users },
+            "enforce_nonce": true,
+            "nonce": nonce,
+        });
+        if let Some(message) = answers {
+            payload["message_reference"] = json!({ "fail_if_not_exists": false, "message_id": message.to_string() });
         }
+        for (field, value) in body.as_object().into_iter().flatten() {
+            payload[field] = value.clone();
+        }
+        let sent = self.app.rest.send(channel, &payload, files).await.map_err(|error| error.to_string())?;
+        Ok(sent["id"].as_str().and_then(|id| id.parse().ok()))
     }
 
     /// Posts a turn's reply and keeps whether all of it reached Discord; the error is Discord's refusal.
-    async fn deliver(&self, channel: Id, request: &str, text: &str, files: Vec<File>) -> Result<(), String> {
+    async fn deliver(&self, channel: Id, request: &str, text: &str, mut files: Vec<File>, failed: bool) -> Result<Vec<Id>, String> {
         let text = fix_links(&self.app, &text::strip_prompt_tags(text)).await;
-        let parts = text::split(&text, text::REPLY_LIMIT);
-        let posted = post_parts(&parts, &files, &nonce(request), &Reply { agents: self, channel, request }).await;
+        components::name_images(&mut files);
+        let posted = post_parts(&components::parts(&text), &files, &nonce(request), &Reply { agents: self, channel, request, failed }).await;
         let db = self.app.db();
         let saved = match &posted {
-            Ok(()) => db.finish_turn(request, &channel.to_string(), TurnStatus::Delivered, now()).await,
+            Ok(_) => db.finish_turn(request, &channel.to_string(), TurnStatus::Delivered, now()).await,
             Err(error) => db.undelivered_turn(request, &channel.to_string(), error, now()).await,
         };
         if let Err(error) = saved {
@@ -1260,7 +1289,8 @@ impl Agents {
                 .filter(|entry| entry.author_id != me && !self.asked.lock().expect("asked lock").contains(&entry.id))
                 .collect(),
         };
-        let _ = db.save_seen_at(key, created).await;
+        // A message answered again is older than what the session has seen since.
+        let _ = db.save_seen_at(key, seen.map_or(created, |seen| seen.max(created))).await;
         let chat = context(recent, ancestors, seen, &me, limit);
 
         let (saved, mut images) = self.save_files(message, session).await;
@@ -1377,17 +1407,20 @@ fn next_run(due: i64, every: i64, now: i64) -> i64 {
     if next > now { next } else { next + every * ((now - next) / every + 1) }
 }
 
-/// One message of a reply. The first answers the request; the rest follow it.
+/// One part of a reply. The first answers the request; the rest follow it, and the last carries the menu.
 struct Post<'a> {
     content: &'a str,
     files: &'a [File],
     first: bool,
+    last: bool,
+    /// The reply's messages already posted.
+    earlier: &'a [Id],
     nonce: String,
 }
 
-/// Where a reply's messages go: Discord, or a test's stand-in.
+/// Where a reply's parts go: Discord, or a test's stand-in. Gives the messages a part became.
 trait Poster {
-    fn send(&self, post: Post<'_>) -> impl Future<Output = Result<(), String>> + Send;
+    fn send(&self, post: Post<'_>) -> impl Future<Output = Result<Vec<Id>, String>> + Send;
 }
 
 /// Posts to Discord, logging what it refuses.
@@ -1395,56 +1428,82 @@ struct Reply<'a> {
     agents: &'a Agents,
     channel: Id,
     request: &'a str,
+    /// The reply only says the turn failed.
+    failed: bool,
 }
 
 impl Poster for Reply<'_> {
-    async fn send(&self, post: Post<'_>) -> Result<(), String> {
-        let sent = if post.first {
-            self.agents.post(self.channel, self.request, post.content, post.files, &post.nonce).await
-        } else {
-            let payload = json!({ "allowed_mentions": { "parse": [] }, "content": post.content, "enforce_nonce": true, "nonce": post.nonce });
-            self.agents.app.rest.send(self.channel, &payload, &[]).await.map_err(|error| error.to_string())
-        };
-        sent.map(drop).inspect_err(|error| {
-            crate::log(json!({ "event": "deliver.failed", "request": self.request, "files": post.files.len(), "error": error }));
-        })
+    async fn send(&self, post: Post<'_>) -> Result<Vec<Id>, String> {
+        let menu = if post.last { menu::row(self.request, post.earlier, self.failed) } else { None };
+        if let Some(components) = components::rich(post.content, post.files, menu) {
+            let body = json!({ "components": components, "flags": components::FLAG });
+            match self.agents.post(self.channel, self.request, body, &post, post.files, &post.nonce).await {
+                Ok(posted) => return Ok(posted.into_iter().collect()),
+                // The words matter more than the menu, so they go out plain.
+                Err(error) => crate::log(json!({ "event": "components.refused", "request": self.request, "files": post.files.len(), "error": error })),
+            }
+        }
+        let mut pieces = text::split(&components::flat(post.content), text::REPLY_LIMIT);
+        if pieces.is_empty() {
+            pieces.push(String::new());
+        }
+        let mut posted = Vec::new();
+        for (index, piece) in pieces.iter().enumerate() {
+            let body = json!({ "content": piece });
+            let (part, files, nonce) = match index {
+                0 => (&post, post.files, post.nonce.clone()),
+                _ => (
+                    &Post { content: piece, files: &[], first: false, last: false, earlier: &[], nonce: String::new() },
+                    &[][..],
+                    format!("{}.{index}", post.nonce),
+                ),
+            };
+            let sent = self.agents.post(self.channel, self.request, body, part, files, &nonce).await;
+            posted.extend(sent.inspect_err(|error| {
+                crate::log(json!({ "event": "deliver.failed", "request": self.request, "files": files.len(), "error": error }));
+            })?);
+        }
+        Ok(posted)
     }
 }
 
-/// Posts a reply's parts in order, stopping at the first one Discord won't take.
-async fn post_parts(parts: &[String], files: &[File], nonce: &str, to: &impl Poster) -> Result<(), String> {
+/// Posts a reply's parts in order, stopping at the first one Discord won't take. Gives the messages posted.
+async fn post_parts(parts: &[String], files: &[File], nonce: &str, to: &impl Poster) -> Result<Vec<Id>, String> {
     if parts.is_empty() && files.is_empty() {
-        return Ok(());
+        return Ok(Vec::new());
     }
     let first = parts.first().map_or("", String::as_str);
-    let post = |content, files| Post { content, files, first: true, nonce: nonce.to_owned() };
-    if let Err(error) = to.send(post(first, files)).await {
-        if files.is_empty() {
-            return Err(error);
-        }
+    let post = |content, files, last| Post { content, files, first: true, last, earlier: &[], nonce: nonce.to_owned() };
+    let only = parts.len() < 2;
+    let mut posted = match to.send(post(first, files, only)).await {
+        Ok(posted) => posted,
+        Err(error) if files.is_empty() => return Err(error),
         // Discord refuses an upload that is too large; the words still go out.
-        let names = files.iter().map(|file| file.name.as_str()).collect::<Vec<_>>().join(", ");
-        let note = format!("(Discord would not take {names}, most likely because it is too large to upload.)");
-        if first.is_empty() {
-            to.send(post(&note, &[])).await?;
-        } else {
-            to.send(post(first, &[])).await?;
-            to.send(Post { content: &note, files: &[], first: false, nonce: format!("{nonce}-f") }).await?;
+        Err(_) => {
+            let names = files.iter().map(|file| file.name.as_str()).collect::<Vec<_>>().join(", ");
+            let note = format!("(Discord would not take {names}, most likely because it is too large to upload.)");
+            if first.is_empty() {
+                to.send(post(&note, &[], only)).await?
+            } else {
+                let mut posted = to.send(post(first, &[], false)).await?;
+                let note = Post { content: &note, files: &[], first: false, last: only, earlier: &posted, nonce: format!("{nonce}-f") };
+                let noted = to.send(note).await?;
+                posted.extend(noted);
+                posted
+            }
         }
-    }
+    };
     for (index, part) in parts.iter().enumerate().skip(1) {
-        let post = Post { content: part, files: &[], first: false, nonce: format!("{nonce}-{index}") };
-        to.send(post).await.map_err(|error| format!("part {} of {}: {error}", index + 1, parts.len()))?;
+        let post = Post { content: part, files: &[], first: false, last: index + 1 == parts.len(), earlier: &posted, nonce: format!("{nonce}-{index}") };
+        let sent = to.send(post).await.map_err(|error| format!("part {} of {}: {error}", index + 1, parts.len()))?;
+        posted.extend(sent);
     }
-    Ok(())
+    Ok(posted)
 }
 
 /// The Discord nonce for a turn's messages (at most 25 characters).
 fn nonce(request: &str) -> String {
-    match request.parse::<Id>() {
-        Ok(request) if request != 0 => format!("r{request}"),
-        _ => format!("s{:08x}", fingerprint(request)),
-    }
+    menu::mark(request).unwrap_or_else(|| format!("s{:08x}", fingerprint(request)))
 }
 
 /// Who a scheduled turn (request id s<schedule>.<due>.<author>[_<ping>...]) may ping.
@@ -1523,15 +1582,17 @@ mod tests {
     }
 
     impl<F: Fn(&Post<'_>) -> bool + Sync> Poster for Fake<F> {
-        async fn send(&self, post: Post<'_>) -> Result<(), String> {
-            self.tried.lock().unwrap().push(format!("{} {} {}", post.nonce, post.files.len(), post.content));
-            if (self.refuse)(&post) { Err("403".to_owned()) } else { Ok(()) }
+        async fn send(&self, post: Post<'_>) -> Result<Vec<Id>, String> {
+            let mut tried = self.tried.lock().unwrap();
+            let menu = if post.last { format!(" menu after {:?}", post.earlier) } else { String::new() };
+            tried.push(format!("{} {} {}{menu}", post.nonce, post.files.len(), post.content));
+            if (self.refuse)(&post) { Err("403".to_owned()) } else { Ok(vec![tried.len() as Id]) }
         }
     }
 
-    async fn posting(parts: &[&str], files: &[&str], refuse: impl Fn(&Post<'_>) -> bool + Sync) -> (Vec<String>, Result<(), String>) {
+    async fn posting(parts: &[&str], files: &[&str], refuse: impl Fn(&Post<'_>) -> bool + Sync) -> (Vec<String>, Result<Vec<Id>, String>) {
         let parts: Vec<String> = parts.iter().map(|&part| part.to_owned()).collect();
-        let files: Vec<File> = files.iter().map(|&name| File { bytes: Vec::new(), name: name.to_owned() }).collect();
+        let files: Vec<File> = files.iter().map(|&name| File { bytes: Vec::new(), name: name.to_owned(), spoiler: false }).collect();
         let discord = Fake { refuse, tried: Mutex::default() };
         let ended = post_parts(&parts, &files, "n", &discord).await;
         (discord.tried.into_inner().unwrap(), ended)
@@ -1541,13 +1602,13 @@ mod tests {
     fn a_reply_discord_refuses_is_not_delivered() {
         nanocode_executor::Runtime::new().unwrap().block_on(async {
             let (tried, ended) = posting(&["one", "two"], &[], |_| false).await;
-            assert_eq!((tried, ended), (vec!["n 0 one".into(), "n-1 0 two".into()], Ok(())));
+            assert_eq!((tried, ended), (vec!["n 0 one".into(), "n-1 0 two menu after [1]".into()], Ok(vec![1, 2])));
             // Nothing after a refused part goes out on its own.
             let (tried, ended) = posting(&["one", "two"], &[], |post| post.first).await;
             assert_eq!((tried, ended), (vec!["n 0 one".into()], Err("403".into())));
             let (tried, ended) = posting(&["one", "two", "three"], &[], |post| post.content == "two").await;
             assert_eq!((tried.len(), ended), (2, Err("part 2 of 3: 403".into())));
-            assert_eq!(posting(&[], &[], |_| true).await, (Vec::new(), Ok(())));
+            assert_eq!(posting(&[], &[], |_| true).await, (Vec::new(), Ok(Vec::new())));
         });
     }
 
@@ -1555,10 +1616,10 @@ mod tests {
     fn words_still_go_out_without_a_refused_file() {
         nanocode_executor::Runtime::new().unwrap().block_on(async {
             let (tried, ended) = posting(&["one"], &["big.png"], |post| !post.files.is_empty()).await;
-            assert_eq!((tried.len(), tried[1].as_str(), ended), (3, "n 0 one", Ok(())));
-            assert!(tried[2].starts_with("n-f 0 (Discord would not take big.png"));
+            assert_eq!((tried.len(), tried[1].as_str(), ended), (3, "n 0 one", Ok(vec![2, 3])));
+            assert!(tried[2].starts_with("n-f 0 (Discord would not take big.png") && tried[2].ends_with("menu after [2]"));
             let (tried, ended) = posting(&[], &["big.png"], |post| !post.files.is_empty()).await;
-            assert_eq!((tried.len(), ended), (2, Ok(())));
+            assert_eq!((tried.len(), ended), (2, Ok(vec![2])));
             let (tried, ended) = posting(&["one"], &["big.png"], |_| true).await;
             assert_eq!((tried.len(), ended), (2, Err("403".into())));
         });

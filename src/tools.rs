@@ -280,6 +280,7 @@ fn definitions() -> Vec<(&'static str, &'static str, Value)> {
                     "images": { "type": "array", "items": { "type": "string" }, "maxItems": 4, "description": "Workspace paths of images to edit or use as references." },
                     "name": { "type": "string", "description": "File name for the result, without an extension." },
                     "aspect_ratio": { "type": "string", "enum": crate::image::ASPECTS, "description": "Shape of the image (default 1:1): 16:9 or 21:9 for scenes and landscapes, 4:5 or 9:16 for portraits and phone wallpapers." },
+                    "spoiler": { "type": "boolean", "description": "Hide it behind a spoiler cover until tapped: game or show spoilers, quiz answers, anything the asker wants hidden." },
                 },
                 "required": ["prompt"],
             }),
@@ -585,6 +586,7 @@ fn definitions() -> Vec<(&'static str, &'static str, Value)> {
                 "properties": {
                     "path": { "type": "string", "description": "Absolute path, or relative to the workspace." },
                     "name": { "type": "string", "description": "File name shown in Discord." },
+                    "spoiler": { "type": "boolean", "description": "Hide it behind a spoiler cover until tapped: game or show spoilers, quiz answers, anything the asker wants hidden." },
                 },
                 "required": ["path"],
             }),
@@ -943,7 +945,7 @@ async fn image(app: &App, turn: &Turn, input: &Value) -> Result<Value, String> {
             files.retain(|file| &file.name != earlier);
             files.len() < before
         });
-        files.push(File { bytes: made.bytes, name: name.clone() });
+        files.push(File { bytes: made.bytes, name: name.clone(), spoiler: input["spoiler"] == true });
         *generated = Some(name.clone());
         replaced
     };
@@ -1235,7 +1237,7 @@ async fn image_uri(app: &App, turn: &Turn, path: &str, side: u32) -> Result<Stri
 }
 
 /// The largest upload Discord takes from a bot in a server without boosts, less some room.
-const UPLOAD_BYTES: usize = 9 << 20;
+const UPLOAD_BYTES: usize = 19 << 20;
 
 /// An image re-encoded as JPEG, shrinking its longer side until it fits in limit bytes.
 fn fit_jpeg(bytes: &[u8], limit: usize) -> Result<Vec<u8>, String> {
@@ -1408,7 +1410,7 @@ async fn own_message(app: &App, turn: &Turn, input: &Value) -> Result<Value, Str
         Some("edit") => {
             let content = string(input, "text").ok_or("text is required to edit")?;
             let content = crate::agent::fix_links(app, &text::strip_prompt_tags(content)).await;
-            app.rest.edit(channel, message, &content).await.map_err(|error| error.to_string())?;
+            app.rest.rewrite(channel, message, &content).await.map_err(|error| error.to_string())?;
         }
         _ => return Err("action must be edit or delete".into()),
     }
@@ -2116,7 +2118,7 @@ async fn attach(turn: &Turn, input: &Value) -> Result<Value, String> {
         bytes = svg_png(turn, &full, bytes).await?;
         name = format!("{}.png", name.strip_suffix(".svg").or_else(|| name.strip_suffix(".SVG")).unwrap_or(&name));
     }
-    // Discord refuses bot uploads over 10 MB: an image that big goes out as a smaller JPEG.
+    // Discord refuses bot uploads over 20 MiB: an image that big goes out as a smaller JPEG.
     if bytes.len() > UPLOAD_BYTES && image_type(&bytes).is_some_and(|kind| kind != "image/gif") {
         let original = bytes.len();
         bytes = nanocode_executor::spawn_blocking(move || fit_jpeg(&bytes, UPLOAD_BYTES)).await.map_err(|error| error.to_string())??;
@@ -2124,9 +2126,11 @@ async fn attach(turn: &Turn, input: &Value) -> Result<Value, String> {
         crate::log(json!({ "event": "attach.shrunk", "from": original, "to": bytes.len() }));
     }
     let size = bytes.len();
+    let spoiler = input["spoiler"] == true;
     let mut files = turn.files.lock().expect("files lock");
     // generate_image attaches its result already; the same bytes go out once.
-    if let Some(same) = files.iter().find(|file| file.bytes == bytes) {
+    if let Some(same) = files.iter_mut().find(|file| file.bytes == bytes) {
+        same.spoiler |= spoiler;
         // Attaching generate_image's latest result on purpose keeps it: a later redo won't replace it.
         let mut generated = turn.generated.lock().expect("generated lock");
         if generated.as_deref() == Some(same.name.as_str()) {
@@ -2134,7 +2138,7 @@ async fn attach(turn: &Turn, input: &Value) -> Result<Value, String> {
         }
         return Ok(json!({ "attached": same.name, "bytes": size, "note": "Already attached to this reply; a later generate_image won't replace it" }));
     }
-    files.push(File { bytes, name: name.clone() });
+    files.push(File { bytes, name: name.clone(), spoiler });
     Ok(json!({ "attached": name, "bytes": size }))
 }
 

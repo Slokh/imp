@@ -141,7 +141,7 @@ ORDER BY at;" | run
     n=${2:-20}; [[ "$n" =~ ^[0-9]+$ ]] || exit 64
     sql "SELECT to_timestamp(t.created_at / 1000)::timestamp(0) AS at_utc, t.request_id, t.channel_id, t.thread_id, t.status,
        left(regexp_replace(m.content, '\s+', ' ', 'g'), 100) AS message
-FROM imp.turns t LEFT JOIN imp.messages m ON m.id = t.request_id
+FROM imp.turns t LEFT JOIN imp.messages m ON m.id = split_part(t.request_id, '~', 1)
 ORDER BY t.created_at DESC LIMIT $n;
 $legend" | run
     ;;
@@ -205,7 +205,7 @@ FROM imp.turns WHERE created_at > (extract(epoch FROM now() - interval '$since')
 \echo '--- by channel and person'
 SELECT coalesce(c.name, t.channel_id) AS channel, coalesce(m.author_name, CASE WHEN t.request_id LIKE 's%' THEN '(schedule)' END) AS who,
        count(*) AS turns, round(sum(coalesce(t.cost_usd, 0) + coalesce(t.tool_cost_usd, 0))::numeric, 2) AS usd
-FROM imp.turns t LEFT JOIN imp.channels c ON c.id = t.channel_id LEFT JOIN imp.messages m ON m.id = t.request_id
+FROM imp.turns t LEFT JOIN imp.channels c ON c.id = t.channel_id LEFT JOIN imp.messages m ON m.id = split_part(t.request_id, '~', 1)
 WHERE t.created_at > (extract(epoch FROM now() - interval '$since') * 1000)::bigint AND t.cost_usd IS NOT NULL
 GROUP BY 1, 2 ORDER BY usd DESC NULLS LAST LIMIT 15;
 \echo '--- by tool: turns that called it and what those turns cost in all'
@@ -217,7 +217,7 @@ GROUP BY 1 ORDER BY usd DESC LIMIT 15;
 SELECT to_timestamp(t.created_at / 1000)::timestamp(0) AS at_utc, round(t.cost_usd::numeric, 3) AS model_usd,
        round(t.tool_cost_usd::numeric, 3) AS subcalls_usd, c.name AS channel, m.author_name AS who,
        left(regexp_replace(m.content, '\s+', ' ', 'g'), 80) AS asked, t.tools
-FROM imp.turns t LEFT JOIN imp.channels c ON c.id = t.channel_id LEFT JOIN imp.messages m ON m.id = t.request_id
+FROM imp.turns t LEFT JOIN imp.channels c ON c.id = t.channel_id LEFT JOIN imp.messages m ON m.id = split_part(t.request_id, '~', 1)
 WHERE t.created_at > (extract(epoch FROM now() - interval '$since') * 1000)::bigint AND t.cost_usd IS NOT NULL
 ORDER BY coalesce(t.cost_usd, 0) + coalesce(t.tool_cost_usd, 0) DESC LIMIT 10;" | run
     ;;
@@ -240,7 +240,7 @@ SELECT coalesce(t.thread_id, '-') AS chain, to_char(to_timestamp(t.created_at / 
        left(regexp_replace(coalesce(m.content, t.prompt), '\s+', ' ', 'g'), 500) AS asked,
        left(coalesce(r.reply, '(no reply)'), 900) || CASE WHEN r.files > 0 THEN ' [' || r.files || ' file(s)]' ELSE '' END AS reply,
        left(coalesce(t.error, ''), 200) AS error
-FROM t LEFT JOIN imp.messages m ON m.id = t.request_id LEFT JOIN imp.messages p ON p.id = m.reply_to
+FROM t LEFT JOIN imp.messages m ON m.id = split_part(t.request_id, '~', 1) LEFT JOIN imp.messages p ON p.id = m.reply_to
 LEFT JOIN replies r ON r.reply_to = t.request_id LEFT JOIN imp.channels c ON c.id = t.channel_id
 ORDER BY min(t.created_at) OVER (PARTITION BY coalesce(t.thread_id, t.request_id)), t.created_at;
 SELECT 'next checkpoint: ' || coalesce(max(created_at), 0) FROM imp.turns WHERE created_at > $cut;" | run
