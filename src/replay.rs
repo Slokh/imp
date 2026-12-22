@@ -15,12 +15,14 @@ pub struct Options {
     pub sample: usize,
     pub since_days: i64,
     pub instructions: Option<String>,
+    /// No turn starts once this much is spent.
+    pub max_usd: f64,
 }
 
 impl Options {
-    /// From the arguments after "replay": --sample N, --days N, --instructions PATH.
+    /// From the arguments after "replay": --sample N, --days N, --instructions PATH, and --max-usd USD, which has no default: a replay spends real money.
     pub fn parse(args: &[String]) -> Result<Self, String> {
-        let mut options = Self { label: crate::agent::now().to_string(), sample: 10, since_days: 14, instructions: None };
+        let mut options = Self { label: crate::agent::now().to_string(), sample: 10, since_days: 14, instructions: None, max_usd: 0.0 };
         let mut args = args.iter();
         while let Some(arg) = args.next() {
             let mut value = || args.next().cloned().ok_or(format!("{arg} needs a value"));
@@ -29,12 +31,19 @@ impl Options {
                 "--sample" => options.sample = value()?.parse().map_err(|_| "--sample takes a number")?,
                 "--days" => options.since_days = value()?.parse().map_err(|_| "--days takes a number")?,
                 "--instructions" => options.instructions = Some(std::fs::read_to_string(value()?).map_err(|error| error.to_string())?),
+                "--max-usd" => options.max_usd = value()?.parse().map_err(|_| "--max-usd takes a number of dollars")?,
                 other => return Err(format!("unknown replay argument {other}")),
             }
+        }
+        if !(options.max_usd > 0.0 && options.max_usd.is_finite()) {
+            return Err("replays spend real money: say how much with --max-usd USD".into());
         }
         Ok(options)
     }
 }
+
+/// What a replayed turn whose cost isn't known counts as.
+pub const UNPRICED_USD: f64 = 0.50;
 
 /// The pause between replayed turns.
 const PAUSE: Duration = Duration::from_secs(15);
@@ -55,7 +64,7 @@ pub fn changes(name: &str, input: &Value) -> bool {
         "schedule" => matches!(action, "create" | "cancel"),
         "server_memory" => matches!(action, "remember" | "forget" | "nickname" | "boundary" | "lift"),
         "server_store" => matches!(action, "set" | "delete"),
-        "ambient" => matches!(action, "on" | "off" | "shadow" | "react" | "pause"),
+        "ambient" => matches!(action, "on" | "off" | "react" | "pause"),
         "time_zone" => matches!(action, "set" | "clear"),
         _ => false,
     }
@@ -77,6 +86,11 @@ pub async fn run(app: Arc<App>, agents: Arc<Agents>, options: Options) -> Result
     let (mut a, mut b, mut tie, mut busy) = (0, 0, 0, 0);
     let mut cost = 0.0;
     for turn in sample {
+        let spent = cost + *app.replay_usd.lock().expect("replay usd lock");
+        if spent >= options.max_usd {
+            crate::log(json!({ "event": "replay.capped", "run": run, "spent": spent, "max_usd": options.max_usd }));
+            break;
+        }
         // Replays share production's model account: go one turn at a time with a pause, and back
         // off when the account is busy, so people talking to imp meanwhile aren't refused.
         nanocode_executor::sleep(PAUSE).await;
@@ -121,7 +135,9 @@ pub async fn run(app: Arc<App>, agents: Arc<Agents>, options: Options) -> Result
             json!({ "event": "replay.turn", "run": run, "request": turn.pending.request_id, "asked": turn.asked.chars().take(300).collect::<String>(), "before": turn.reply.chars().take(600).collect::<String>(), "after": reply.chars().take(600).collect::<String>(), "verdict": verdict }),
         );
     }
-    crate::log(json!({ "event": "replay.summary", "run": run, "before_better": a, "after_better": b, "tie": tie, "judge_cost": cost }));
+    crate::log(
+        json!({ "event": "replay.summary", "run": run, "before_better": a, "after_better": b, "tie": tie, "judge_cost": cost, "turn_cost": *app.replay_usd.lock().expect("replay usd lock") }),
+    );
     // Kept lines are saved in the background: give them a moment before the process exits.
     nanocode_executor::sleep(Duration::from_secs(5)).await;
     Ok(())
@@ -133,4 +149,18 @@ pub struct Sampled {
     pub asker: String,
     pub asked: String,
     pub reply: String,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_replay_needs_a_spending_cap() {
+        let parse = |args: &[&str]| Options::parse(&args.iter().map(|&arg| arg.to_owned()).collect::<Vec<_>>());
+        assert!(parse(&["--sample", "3"]).is_err());
+        assert!(parse(&["--max-usd", "0"]).is_err());
+        assert!(parse(&["--max-usd", "inf"]).is_err());
+        assert_eq!(parse(&["--max-usd", "1.5"]).unwrap().max_usd, 1.5);
+    }
 }

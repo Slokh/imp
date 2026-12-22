@@ -1,4 +1,4 @@
-//! Repository rules that used to live as prose in AGENTS.md, checked instead.
+//! Repository rules, checked instead of written down.
 
 use std::{
     fs,
@@ -129,6 +129,164 @@ fn allowed_mentions_never_parse() {
         }
     }
     assert!(seen > 0, "found no allowed_mentions at all");
+}
+
+/// Tools read messages only through lookups that take a Readable (discord/cache.rs), so none can
+/// return one from a channel some reader of the current channel can't see.
+#[test]
+fn tools_read_messages_only_from_readable_channels() {
+    for (path, source) in rust_sources().into_iter().filter(|(path, _)| matches!(path.as_str(), "src/tools.rs" | "src/mercator.rs")) {
+        let source: String = source.split("#[cfg(test)]").next().unwrap_or_default().split_whitespace().collect();
+        for (raw, instead) in [
+            (".message(", "message_in, or author for who wrote it"),
+            (".recent(", "recent_in"),
+            (".ancestors(", "message_in"),
+            (".oldest(", "recent_in"),
+            (".guild_memories(", "memories"),
+        ] {
+            for (at, _) in source.match_indices(raw) {
+                assert!(source[..at].ends_with("app.rest"), "{path} calls {raw}…) on the archive, which ignores who can read the channel; use {instead}");
+            }
+        }
+    }
+}
+
+/// Server and member ids stay out of tracked text: an example id is an obvious placeholder.
+#[test]
+fn no_real_discord_ids() {
+    let mut found = Vec::new();
+    files(&root(), &mut found);
+    for path in found {
+        let relative = path.strip_prefix(root()).unwrap().display().to_string();
+        if relative.ends_with(".lock") || relative.ends_with("package-lock.json") || relative == ".env" {
+            continue;
+        }
+        let Ok(text) = fs::read_to_string(&path) else { continue };
+        for digits in text.split(|char: char| !char.is_ascii_digit()).filter(|digits| (17..=20).contains(&digits.len())) {
+            let mut distinct: Vec<u8> = digits.bytes().collect();
+            distinct.sort_unstable();
+            distinct.dedup();
+            let placeholder = distinct.len() <= 2 || digits.contains("23456789") || digits.parse() == Ok(i64::MAX);
+            assert!(placeholder, "{relative} holds {digits}, which looks like a real Discord id; use a placeholder such as 123456789012345678");
+        }
+    }
+}
+
+/// The columns a query sorts by while also returning them cast to text under the same name.
+fn sorts_as_text(source: &str) -> Vec<String> {
+    let macro_columns = source.split("concat!(\"SELECT ").nth(1).and_then(|rest| rest.split('"').next()).unwrap_or_default();
+    let mut found = Vec::new();
+    for (at, order) in source.match_indices("ORDER BY ") {
+        // Back to the SELECT this ORDER BY belongs to, past any subquery in between.
+        let (mut depth, mut columns) = (0, None);
+        for (start, char) in source[..at].char_indices().rev() {
+            match char {
+                ')' => depth += 1,
+                '(' if depth == 0 => {
+                    columns = source[..start].ends_with("select!").then_some(macro_columns);
+                    break;
+                }
+                '(' => depth -= 1,
+                'S' if depth == 0 && source[start..].starts_with("SELECT ") => {
+                    columns = Some(&source[start..at]);
+                    break;
+                }
+                _ => {}
+            }
+        }
+        let Some(columns) = columns else { continue };
+        let keys = source[at + order.len()..].split(['"', ';']).next().unwrap_or_default().split(" LIMIT ").next().unwrap_or_default();
+        for key in keys.split(',').filter_map(|key| key.split_whitespace().next()) {
+            let cast = |(at, _): (usize, &str)| !columns[..at].ends_with(|char: char| char.is_ascii_alphanumeric() || char == '_' || char == '.');
+            if columns.match_indices(&format!("{key}::text")).any(cast) {
+                found.push(key.to_owned());
+            }
+        }
+    }
+    found
+}
+
+/// "SELECT id::text ... ORDER BY id" sorts the text, so 10 comes before 9 and no index helps.
+#[test]
+fn queries_sort_by_the_column_not_its_text() {
+    for (path, source) in rust_sources() {
+        let found = sorts_as_text(&source);
+        assert!(found.is_empty(), "{path} sorts by the text of {found:?}; name the table, as in ORDER BY memories.id");
+    }
+}
+
+#[test]
+fn text_sorts_are_found() {
+    let select = "concat!(\"SELECT id, created_at::text \", $rest)";
+    let query = |rest: &str| sorts_as_text(&format!("{select} {rest}"));
+    assert_eq!(query("\"SELECT id::text FROM a WHERE b = ANY($1) ORDER BY id LIMIT 2\""), ["id"]);
+    assert_eq!(query("\"SELECT a_id::text FROM a ORDER BY rank(x, y) DESC, a_id\""), ["a_id"]);
+    assert_eq!(query("select!(\"FROM (SELECT * FROM a ORDER BY created_at DESC) recent ORDER BY created_at\")"), ["created_at"]);
+    for fine in
+        ["\"SELECT id::text FROM a ORDER BY a.id\"", "\"SELECT memory_id::text FROM a ORDER BY id\"", "\"SELECT string_agg(x, ' ' ORDER BY at) FROM a\""]
+    {
+        assert!(query(fine).is_empty(), "{fine}");
+    }
+}
+
+/// The names config.rs reads from the environment.
+fn configured() -> Vec<String> {
+    let source = fs::read_to_string(root().join("src/config.rs")).unwrap();
+    let source = source.split("#[cfg(test)]").next().unwrap();
+    let mut names: Vec<String> = ["env(\"", "required(\"", "number(\"", "dollars(\""]
+        .iter()
+        .flat_map(|call| source.split(call).skip(1).filter_map(|rest| rest.split('"').next()).map(str::to_owned).collect::<Vec<_>>())
+        .collect();
+    names.sort();
+    names.dedup();
+    names
+}
+
+/// Every setting is in .env.example, unless only the smoke run sets it, and .env.example has no dead ones.
+#[test]
+fn env_example_matches_the_config() {
+    let example = fs::read_to_string(root().join(".env.example")).unwrap();
+    let mut smoke = Vec::new();
+    files(&root().join("tests/smoke"), &mut smoke);
+    let smoke: String = smoke.iter().filter_map(|path| fs::read_to_string(path).ok()).collect();
+    let names = configured();
+    assert!(names.len() > 10, "found only {names:?} in config.rs");
+    for name in &names {
+        assert!(example.contains(&format!("{name}=")) || smoke.contains(name), ".env.example is missing {name}");
+    }
+    for line in example.lines() {
+        let Some((name, _)) = line.trim_start_matches("# ").split_once('=') else { continue };
+        let setting = name.bytes().all(|byte| byte.is_ascii_uppercase() || byte == b'_');
+        // Docker compose reads the password.
+        assert!(!setting || name == "POSTGRES_PASSWORD" || names.iter().any(|known| known == name), ".env.example sets {name}, which config.rs doesn't read");
+    }
+}
+
+/// The README's invite link asks for exactly the permissions it names.
+#[test]
+fn the_invite_link_matches_its_permissions() {
+    use twilight_model::guild::Permissions;
+    let readme = fs::read_to_string(root().join("README.md")).unwrap();
+    let step = readme.split("and these permissions: ").nth(1).expect("the invite step");
+    let named = step.split(':').next().unwrap().replace(" and ", ", ");
+    let wanted = named.split(", ").fold(Permissions::empty(), |all, name| {
+        all | match name {
+            "View Channels" => Permissions::VIEW_CHANNEL,
+            "Read Message History" => Permissions::READ_MESSAGE_HISTORY,
+            "Send Messages" => Permissions::SEND_MESSAGES,
+            "Send Messages in Threads" => Permissions::SEND_MESSAGES_IN_THREADS,
+            "Add Reactions" => Permissions::ADD_REACTIONS,
+            "Attach Files" => Permissions::ATTACH_FILES,
+            "Embed Links" => Permissions::EMBED_LINKS,
+            // Send Polls and Create Events, by bit: twilight may not name them.
+            "Create Polls" => Permissions::from_bits_retain(1 << 49),
+            "Create Events" => Permissions::from_bits_retain(1 << 44),
+            "Change Nickname" => Permissions::CHANGE_NICKNAME,
+            other => panic!("README.md's invite step names {other}; add its permission here"),
+        }
+    });
+    let link: u64 = step.split("permissions=").nth(1).unwrap().chars().take_while(char::is_ascii_digit).collect::<String>().parse().unwrap();
+    assert_eq!(link, wanted.bits(), "README.md's invite link doesn't match the permissions it names");
 }
 
 fn twelve_digits_before(text: &str, at: usize) -> bool {

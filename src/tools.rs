@@ -8,8 +8,8 @@ use serde_json::{Value, json};
 
 use crate::{
     app::{App, Turn},
-    db::{Message, SearchFilter},
-    discord::{Id, rest::File},
+    db::{Author, Message, SearchFilter},
+    discord::{Id, cache::Readable, rest::File},
     text,
 };
 
@@ -498,13 +498,13 @@ fn definitions() -> Vec<(&'static str, &'static str, Value)> {
         (
             "ambient",
             "Ambient: in channels your maintainer opts in, you notice the conversation in the background and now and then react or add a short line nobody asked for. \
-             Each channel has a mode: off (nothing, the default), shadow (you only note what you would have done, for your maintainer), react (reactions only) \
-             or on (reactions and short lines). status says each channel's mode and pauses; off, shadow, react and on set a channel's mode (this one when left out), \
+             Each channel has a mode: off (nothing, the default), react (reactions only) \
+             or on (reactions and short lines). status says each channel's mode and pauses; off, react and on set a channel's mode (this one when left out), \
              and only your maintainer can: for anyone else it fails, so say only they can. pause, which anyone can ask for (\"imp, chill\"), stops it in a channel for a few hours.",
             json!({
                 "type": "object",
                 "properties": {
-                    "action": { "type": "string", "enum": ["status", "off", "shadow", "react", "on", "pause"] },
+                    "action": { "type": "string", "enum": ["status", "off", "react", "on", "pause"] },
                     "channel": { "type": "string", "description": "For a mode or pause: a channel name, #mention or id; this channel when left out." },
                     "hours": { "type": "number", "exclusiveMinimum": 0, "maximum": crate::ambient::PAUSE_HOURS, "description": "For pause: how long." },
                 },
@@ -684,7 +684,10 @@ async fn dispatch(app: &App, turn: &Turn, name: &str, input: &Value) -> Result<V
 async fn search(app: &App, turn: &Turn, input: &Value) -> Result<Value, String> {
     let allowed = turn.searchable(app);
     let channels = match string(input, "channel") {
-        Some(reference) => vec![channel(app, turn, &allowed, reference)?.to_string()],
+        Some(reference) => {
+            let id = channel(app, turn, &allowed, reference)?;
+            allowed.narrow(id)
+        }
         None => allowed,
     };
     let authors = match string(input, "author") {
@@ -700,14 +703,16 @@ async fn search(app: &App, turn: &Turn, input: &Value) -> Result<Value, String> 
 
     let results = app
         .db()
-        .search(&SearchFilter {
-            after: time(input, "after")?,
-            author_ids: authors.as_deref(),
-            before: turn.before(time(input, "before")?),
-            channel_ids: &channels,
-            limit: limit(input, 20),
-            query: string(input, "query"),
-        })
+        .search(
+            &channels,
+            &SearchFilter {
+                after: time(input, "after")?,
+                author_ids: authors.as_deref(),
+                before: turn.before(time(input, "before")?),
+                limit: limit(input, 20),
+                query: string(input, "query"),
+            },
+        )
         .await?;
 
     Ok(json!({ "results": results.iter().map(|(message, snippet)| view(app, message, snippet)).collect::<Vec<_>>() }))
@@ -717,7 +722,10 @@ async fn ask(app: &App, turn: &Turn, input: &Value) -> Result<Value, String> {
     let question = string(input, "question").ok_or("question is required")?;
     let allowed = turn.searchable(app);
     let channels = match string(input, "channel") {
-        Some(reference) => vec![channel(app, turn, &allowed, reference)?.to_string()],
+        Some(reference) => {
+            let id = channel(app, turn, &allowed, reference)?;
+            allowed.narrow(id)
+        }
         None => allowed,
     };
     let authors = match string(input, "author") {
@@ -734,16 +742,19 @@ async fn ask(app: &App, turn: &Turn, input: &Value) -> Result<Value, String> {
         after: time(input, "after")?,
         author_ids: authors.as_deref(),
         before: turn.before(time(input, "before")?),
-        channel_ids: &channels,
         limit: crate::reader::MAX_MESSAGES,
         query: None,
     };
-    let mut messages: Vec<Message> = app.db().search(&filter).await?.into_iter().map(|(message, _)| message).collect();
+    let mut messages: Vec<Message> = app.db().search(&channels, &filter).await?.into_iter().map(|(message, _)| message).collect();
     messages.reverse();
     let names: Vec<(String, String)> = {
         let cache = app.cache();
         let guild = cache.guild_of(turn.channel);
-        channels.iter().map(|id| (id.clone(), id.parse().ok().and_then(|id| guild.and_then(|guild| guild.channel_name(id))).unwrap_or(id).to_owned())).collect()
+        channels
+            .ids()
+            .iter()
+            .map(|id| (id.clone(), id.parse().ok().and_then(|id| guild.and_then(|guild| guild.channel_name(id))).unwrap_or(id).to_owned()))
+            .collect()
     };
     let (findings, older, cost) = app.web.reader.read(question, &names, &messages).await;
     app.web.charge(&turn.session, cost);
@@ -789,18 +800,18 @@ async fn read(app: &App, turn: &Turn, input: &Value) -> Result<Value, String> {
     let db = app.db();
 
     let messages = if let Some(around) = string(input, "around") {
-        let center = db.message(around).await?;
+        let center = db.message_in(&allowed, around).await?;
         let Some(center) = center.filter(|message| message.channel_id == target_text) else {
             return Ok(json!({ "error": format!("No message {around} in that channel") }));
         };
         let half = count.div_ceil(2);
-        let mut messages = db.recent(&target_text, None, turn.before(Some(center.created_at + 1)), half).await?;
-        messages.extend(db.recent(&target_text, Some(center.created_at), turn.before(None), count - half).await?);
+        let mut messages = db.recent_in(&allowed, &target_text, None, turn.before(Some(center.created_at + 1)), half).await?;
+        messages.extend(db.recent_in(&allowed, &target_text, Some(center.created_at), turn.before(None), count - half).await?);
         messages
     } else {
-        let after = point(db, input, "after").await?;
-        let before = point(db, input, "before").await?;
-        db.recent(&target_text, after, turn.before(before), count).await?
+        let after = point(db, &allowed, input, "after").await?;
+        let before = point(db, &allowed, input, "before").await?;
+        db.recent_in(&allowed, &target_text, after, turn.before(before), count).await?
     };
 
     let name = app.cache().guild_of(target).and_then(|guild| guild.channel_name(target).map(str::to_owned));
@@ -848,7 +859,7 @@ async fn locate(app: &App, turn: &Turn, id: &str) -> Result<(Id, Id), String> {
     let (channel, message) = match link(id) {
         Some(found) => found,
         None => {
-            let stored = app.db().message(id).await?.ok_or(format!("No archived message {id}"))?;
+            let stored = app.db().message_in(&turn.searchable(app), id).await?.ok_or(format!("No archived message {id} in a channel readable from here"))?;
             (stored.channel_id.parse().map_err(|_| "bad channel id")?, id.parse().map_err(|_| "bad message id")?)
         }
     };
@@ -1427,12 +1438,12 @@ async fn emoji(app: &App, turn: &Turn, input: &Value) -> Result<Value, String> {
     Ok(json!({ "emoji": created }))
 }
 
-/// The message this turn answers, from the archive; None for a turn nobody's message started.
-async fn requester(app: &App, turn: &Turn) -> Option<Message> {
+/// Who wrote the message this turn answers, from the archive; None for a turn nobody's message started.
+async fn requester(app: &App, turn: &Turn) -> Option<Author> {
     if turn.request == 0 {
         return None;
     }
-    app.db().message(&turn.request.to_string()).await.ok().flatten()
+    app.db().author(&turn.request.to_string()).await.ok().flatten()
 }
 
 async fn zone(app: &App, turn: &Turn, input: &Value) -> Result<Value, String> {
@@ -1483,8 +1494,7 @@ async fn memory(app: &App, turn: &Turn, input: &Value) -> Result<Value, String> 
     use crate::memory::Kind;
     let guild = app.cache().guild_of(turn.channel).map(|guild| guild.id).ok_or("This channel is in no server")?;
     let server = guild.to_string();
-    let mut channels = turn.searchable(app);
-    channels.push(turn.channel.to_string());
+    let channels = turn.searchable(app);
     let asker = requester(app, turn).await.map(|message| message.author_id);
     let db = app.db();
     let now = crate::agent::now();
@@ -1624,7 +1634,7 @@ async fn held(app: &App, turn: &Turn, person: Option<&str>, kind: crate::memory:
 
 /// Who wrote a message: from the archive, else from Discord.
 async fn author_of(app: &App, channel: Id, message: Id) -> Option<String> {
-    if let Ok(Some(found)) = app.db().message(&message.to_string()).await {
+    if let Ok(Some(found)) = app.db().author(&message.to_string()).await {
         return Some(found.author_id);
     }
     app.rest.message(channel, message).await.ok().map(|found| found.author.id.to_string())
@@ -1635,7 +1645,7 @@ async fn poster(app: &App, turn: &Turn, path: &str, bytes: &[u8]) -> Option<Stri
     let root = turn.root.display().to_string();
     let relative = path.strip_prefix(root.as_str()).unwrap_or(path);
     let by_path = match crate::memory::posted(relative) {
-        Some(crate::memory::Posted::Message(id)) => app.db().message(&id).await.ok().flatten().map(|message| message.author_id),
+        Some(crate::memory::Posted::Message(id)) => app.db().author(&id).await.ok().flatten().map(|message| message.author_id),
         Some(crate::memory::Posted::Avatar(user)) => Some(user),
         None => None,
     };
@@ -1656,8 +1666,7 @@ const STORE_SHOWN_BYTES: usize = 300;
 
 async fn store(app: &App, turn: &Turn, input: &Value) -> Result<Value, String> {
     let guild = app.cache().guild_of(turn.channel).map(|guild| guild.id.to_string()).ok_or("This channel is in no server")?;
-    let mut channels = turn.searchable(app);
-    channels.push(turn.channel.to_string());
+    let channels = turn.searchable(app);
     let db = app.db();
     let key = || input["key"].as_str().map(str::trim).filter(|key| !key.is_empty()).ok_or_else(|| "key is required".to_owned());
     let parse = |text: &str| serde_json::from_str::<Value>(text).unwrap_or_else(|_| Value::String(text.to_owned()));
@@ -1794,8 +1803,8 @@ async fn ambient(app: &App, turn: &Turn, input: &Value) -> Result<Value, String>
             let channel = names(vec![target]).pop().unwrap_or_else(|| target.to_string());
             return Ok(json!({ "channel": channel, "paused_until": text::timestamp(until), "channels": listed() }));
         }
-        Some(action) => crate::ambient::Mode::parse(action).ok_or("action must be status, off, shadow, react, on or pause")?,
-        None => return Err("action must be status, off, shadow, react, on or pause".into()),
+        Some(action) => crate::ambient::Mode::parse(action).ok_or("action must be status, off, react, on or pause")?,
+        None => return Err("action must be status, off, react, on or pause".into()),
     };
     if !by_maintainer(app, turn).await {
         return Err("Only the maintainer can change ambient for a channel".into());
@@ -1821,14 +1830,7 @@ async fn debug(app: &App, turn: &Turn, input: &Value) -> Result<Value, String> {
     if id.is_empty() || !id.bytes().all(|byte| byte.is_ascii_digit()) {
         return Err(format!("{reference} is not a message_id or message link"));
     }
-    let mut allowed = turn.searchable(app);
-    allowed.push(turn.channel.to_string());
-    let message = app
-        .db()
-        .message(id)
-        .await?
-        .filter(|message| allowed.contains(&message.channel_id))
-        .ok_or(format!("No message {id} in a channel readable from here"))?;
+    let message = app.db().message_in(&turn.searchable(app), id).await?.ok_or(format!("No message {id} in a channel readable from here"))?;
     // Your reply belongs to the turn of the message it answered.
     let request = match &message.reply_to {
         Some(answered) if message.bot => answered.clone(),
@@ -1928,8 +1930,7 @@ async fn anchor(app: &App, turn: &Turn, input: &Value) -> Result<Option<i64>, St
 const YEAR_MS: i64 = 366 * 24 * 3_600_000;
 
 async fn schedule(app: &App, turn: &Turn, input: &Value) -> Result<Value, String> {
-    let mut channels = turn.searchable(app);
-    channels.push(turn.channel.to_string());
+    let channels = turn.searchable(app);
     match string(input, "action") {
         Some("create") => {
             // A scheduled turn may set one one-off follow-up for its author, pinging only people it
@@ -2152,7 +2153,7 @@ async fn svg_png(turn: &Turn, full: &str, svg: Vec<u8>) -> Result<Vec<u8>, Strin
     nanocode_executor::spawn_blocking(move || crate::render::png(&svg, linked)).await.map_err(|error| error.to_string())?
 }
 
-fn channel(app: &App, turn: &Turn, allowed: &[String], reference: &str) -> Result<Id, String> {
+fn channel(app: &App, turn: &Turn, allowed: &Readable, reference: &str) -> Result<Id, String> {
     let found = app.cache().guild_of(turn.channel).and_then(|guild| guild.find_channel(reference));
     match found {
         Some(id) if allowed.contains(&id.to_string()) => Ok(id),
@@ -2194,9 +2195,9 @@ fn time(input: &Value, key: &str) -> Result<Option<i64>, String> {
     }
 }
 
-async fn point(db: &crate::db::Db, input: &Value, key: &str) -> Result<Option<i64>, String> {
+async fn point(db: &crate::db::Db, allowed: &Readable, input: &Value, key: &str) -> Result<Option<i64>, String> {
     if let Some(value) = string(input, key)
-        && let Some(message) = db.message(value).await?
+        && let Some(message) = db.message_in(allowed, value).await?
     {
         return Ok(Some(message.created_at));
     }
@@ -2225,6 +2226,43 @@ mod image_tests {
 
 #[cfg(test)]
 mod tests {
+    /// The words in backticks.
+    fn quoted(text: &str) -> Vec<&str> {
+        text.split('`').skip(1).step_by(2).collect()
+    }
+
+    /// The README's tool table names every tool, and nothing that looks like a tool but isn't one.
+    #[test]
+    fn the_readme_lists_the_tools() {
+        let readme = include_str!("../README.md");
+        let section = readme.split("### Tools").nth(1).and_then(|rest| rest.split("\n#").next()).expect("a Tools section");
+        let table: Vec<&str> = section.lines().filter(|line| line.starts_with('|')).flat_map(quoted).collect();
+        let definitions = super::definitions();
+        for (name, _, _) in &definitions {
+            assert!(table.contains(name), "README.md's tool table is missing {name}");
+        }
+        for word in table.iter().filter(|word| word.starts_with("discord_") || word.starts_with("server_")) {
+            assert!(definitions.iter().any(|(name, _, _)| name == word), "README.md's tool table names {word}, which is no tool");
+        }
+    }
+
+    /// Every tool, parameter and prompt attribute the runtime instructions name exists.
+    #[test]
+    fn the_instructions_name_only_what_exists() {
+        let definitions = super::definitions();
+        let schemas: String = definitions.iter().map(|(name, _, schema)| format!("\"{name}\" {schema} ")).collect();
+        // The web tools are defined beside their client.
+        let schemas = schemas + include_str!("web.rs");
+        let prompt = concat!(include_str!("agent.rs"), include_str!("text.rs"), include_str!("memory.rs"));
+        for word in quoted(include_str!("instructions.md")) {
+            let named = word.contains('_') && word.bytes().all(|byte| byte.is_ascii_lowercase() || byte == b'_');
+            assert!(
+                !named || schemas.contains(&format!("\"{word}\"")) || prompt.contains(&format!("{word}=")) || prompt.contains(&format!("<{word}")),
+                "instructions.md names {word}, which is no tool, parameter or prompt attribute"
+            );
+        }
+    }
+
     #[test]
     fn presence_keeps_what_a_call_leaves_out() {
         let set = super::presence(None, &serde_json::json!({ "activity": { "type": "custom", "text": "plotting" } })).unwrap();

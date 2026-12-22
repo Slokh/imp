@@ -10,7 +10,7 @@ use nanocode_workspace_fs::Store;
 use crate::{
     config::Config,
     db::Db,
-    discord::{Cache, Id, Rest, rest::File},
+    discord::{Cache, Id, Rest, cache::Readable, rest::File},
 };
 
 pub struct App {
@@ -37,6 +37,8 @@ pub struct App {
     scheduled: Mutex<HashMap<String, Scheduled>>,
     /// Replay sessions and when their original message was sent (see Turn::as_of).
     replay_times: Mutex<HashMap<String, i64>>,
+    /// What this process's replayed turns have cost, in USD (replay.rs stops at its cap).
+    pub replay_usd: Mutex<f64>,
     /// The maintainer kept in the `maintainer` setting, loaded on start.
     maintainer: Mutex<Option<u64>>,
     /// Each reply chain's session generation ("channel:thread"), loaded on start.
@@ -89,7 +91,7 @@ pub struct Turn {
     pub root: PathBuf,
     pub session: String,
     pub workspace: Workspace,
-    searchable: OnceLock<Vec<String>>,
+    searchable: OnceLock<Readable>,
     /// In a replay, when the original message was sent: archive reads see nothing newer, so
     /// the rerun can't find the reply people saw or notes made later.
     pub as_of: Option<i64>,
@@ -136,6 +138,7 @@ impl App {
             bursts: Mutex::default(),
             memories: Mutex::default(),
             replay_times: Mutex::new(HashMap::new()),
+            replay_usd: Mutex::default(),
             restart: std::sync::atomic::AtomicBool::new(false),
         }
     }
@@ -321,7 +324,8 @@ impl Turn {
         }
     }
 
-    pub fn searchable(&self, app: &App) -> Vec<String> {
+    /// What this turn's reply may draw on: every tool that returns server content goes through it.
+    pub fn searchable(&self, app: &App) -> Readable {
         if let Some(found) = self.searchable.get() {
             return found.clone();
         }
@@ -330,7 +334,7 @@ impl Turn {
         let found = app.cache().searchable(self.channel);
         match found {
             Some(found) => self.searchable.get_or_init(|| found).clone(),
-            None => vec![self.channel.to_string()],
+            None => app.cache().readable(self.channel),
         }
     }
 
