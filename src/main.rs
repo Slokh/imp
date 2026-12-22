@@ -1,8 +1,10 @@
+mod actions;
 mod agent;
 mod ambient;
 mod app;
 mod archive;
 mod attention;
+mod awaited;
 mod config;
 mod db;
 mod discord;
@@ -40,6 +42,10 @@ use crate::{app::App, config::Config, db::Db, discord::Rest};
 static EVENTS: OnceLock<mpsc::Sender<(i64, String, String)>> = OnceLock::new();
 /// Lines too frequent and too ordinary to keep.
 const ROUTINE: [&str; 8] = ["crawl.channel", "catchup.done", "turn.completed", "web.call", "image.call", "backfill.guild", "llm.call", "llm.usage"];
+
+fn private(message: &twilight_model::channel::Message) -> bool {
+    message.flags.is_some_and(|flags| flags.contains(twilight_model::channel::message::MessageFlags::EPHEMERAL))
+}
 
 pub fn log(value: Value) {
     let now = agent::now();
@@ -215,6 +221,14 @@ async fn run(backfill: bool, mut replay: Option<replay::Options>) -> Result<(), 
                 }
                 let emojis_app = Arc::clone(&app);
                 let application = ready.application.id.get();
+                if !quiet {
+                    let app = Arc::clone(&app);
+                    nanocode_executor::spawn(async move {
+                        if let Err(error) = app.rest.register_commands(application, &actions::commands()).await {
+                            log(json!({ "event": "commands.unregistered", "error": error.to_string() }));
+                        }
+                    });
+                }
                 nanocode_executor::spawn(async move {
                     match emojis_app.rest.application_emojis(application).await {
                         Ok(found) => *emojis_app.bot_emojis.lock().expect("bot emojis lock") = found,
@@ -222,6 +236,9 @@ async fn run(backfill: bool, mut replay: Option<replay::Options>) -> Result<(), 
                     }
                 });
             }
+            // Only one person sees it, so it stays out of what everyone's questions search.
+            DispatchEvent::MessageCreate(message) if private(message) => {}
+            DispatchEvent::MessageUpdate(message) if private(&message.0) => {}
             DispatchEvent::MessageCreate(message) if message.guild_id.is_some() => {
                 let (stored, addressed) = {
                     let cache = app.cache();
@@ -241,8 +258,8 @@ async fn run(backfill: bool, mut replay: Option<replay::Options>) -> Result<(), 
                     });
                 }
             }
-            DispatchEvent::InteractionCreate(pick) if !quiet => {
-                nanocode_executor::spawn(menu::on_pick(Arc::clone(&agents), pick.0.clone()));
+            DispatchEvent::InteractionCreate(used) if !quiet => {
+                nanocode_executor::spawn(actions::on_interaction(Arc::clone(&agents), used.0.clone()));
             }
             DispatchEvent::MessageUpdate(message) if message.guild_id.is_some() => {
                 let stored = app.cache().convert(&message.0);

@@ -5,6 +5,7 @@ use nanocode_websocket::{Connector, Message, connect_async_tls_with_config};
 use serde::de::DeserializeSeed;
 use serde_json::{Value, json};
 use twilight_model::gateway::event::{DispatchEvent, GatewayEvent, GatewayEventDeserializer};
+use twilight_model::guild::Permissions;
 
 pub const GATEWAY: &str = "wss://gateway.discord.gg";
 /// GUILDS, GUILD_MEMBERS, GUILD_MESSAGES, GUILD_MESSAGE_REACTIONS and MESSAGE_CONTENT.
@@ -173,15 +174,67 @@ fn member_request_limited(text: &str) -> Option<(String, Duration)> {
     Some((guild, Duration::from_secs_f64(wait)))
 }
 
-/// An event whose message is made of components, with that message folded into content (components.rs).
+/// An event rewritten where twilight can't read it: messages made of components (components.rs), filled forms, and
+/// roles that may create events.
 fn folded(text: String) -> String {
-    if !text.contains("\"components\":[{") || !(text.contains("\"t\":\"MESSAGE_") || text.contains("\"t\":\"INTERACTION_CREATE\"")) {
+    if text.contains("\"t\":\"GUILD_CREATE\"") || text.contains("\"t\":\"GUILD_ROLE_") {
+        let Ok(mut event) = serde_json::from_str::<Value>(&text) else { return text };
+        event["d"]["roles"].as_array_mut().into_iter().flatten().for_each(event_makers);
+        if event["d"]["role"].is_object() {
+            event_makers(&mut event["d"]["role"]);
+        }
+        return envelope(&event);
+    }
+    let interaction = text.contains("\"t\":\"INTERACTION_CREATE\"");
+    if !interaction && !(text.contains("\"components\":[{") && text.contains("\"t\":\"MESSAGE_")) {
         return text;
     }
     let Ok(mut event) = serde_json::from_str::<Value>(&text) else { return text };
     let data = &mut event["d"];
-    super::components::fold(if data["message"].is_object() { &mut data["message"] } else { data });
-    event.to_string()
+    if !interaction {
+        super::components::fold(data);
+    } else {
+        if data["message"].is_object() {
+            super::components::fold(&mut data["message"]);
+        }
+        // The message a command was used on is fetched when it's needed.
+        if let Some(sent) = data["data"].as_object_mut() {
+            sent.remove("resolved");
+        }
+        for field in data["data"]["components"].as_array_mut().into_iter().flatten() {
+            filled(field);
+        }
+    }
+    envelope(&event)
+}
+
+/// An event as text with its data last, as Discord sends it: twilight takes the first "t", "s" and "op" it finds,
+/// which could otherwise be something's inside the data.
+fn envelope(event: &Value) -> String {
+    format!(r#"{{"t":{},"s":{},"op":{},"d":{}}}"#, event["t"], event["s"], event["op"], event["d"])
+}
+
+/// twilight drops the Create Events permission, so a role with it is read as having Manage Events. imp only asks
+/// either one to decide who may have it make an event.
+fn event_makers(role: &mut Value) {
+    const CREATE_EVENTS: u64 = 1 << 44;
+    if let Some(held) = role["permissions"].as_str().and_then(|held| held.parse::<u64>().ok()).filter(|held| held & CREATE_EVENTS != 0) {
+        role["permissions"] = json!((held | Permissions::MANAGE_EVENTS.bits()).to_string());
+    }
+}
+
+/// Rewrites a form's labeled field as the action row and text input twilight reads, whatever kind of field it was.
+fn filled(field: &mut Value) {
+    if field["type"] != 18 {
+        return;
+    }
+    let part = &field["component"];
+    let value = match &part["value"] {
+        Value::Bool(ticked) => ticked.to_string(),
+        Value::String(text) => text.clone(),
+        _ => part["values"][0].as_str().unwrap_or_default().to_owned(),
+    };
+    *field = json!({ "type": 1, "components": [{ "type": 4, "custom_id": part["custom_id"], "value": value }] });
 }
 
 async fn next_event(socket: &mut Socket, limited: &mut Vec<(String, Duration)>) -> Result<Option<GatewayEvent>, Failure> {
@@ -229,6 +282,23 @@ mod tests {
         event
     }
 
+    #[test]
+    fn a_role_that_may_create_events_is_read_as_one_that_may() {
+        let role = |permissions: u64| {
+            let event = read(json!({ "op": 0, "s": 7, "t": "GUILD_ROLE_UPDATE", "d": { "guild_id": "1", "role": {
+                "id": "2", "name": "r", "permissions": permissions.to_string(), "color": 0, "hoist": false, "managed": false,
+                "mentionable": false, "position": 0, "flags": 0, "colors": { "primary_color": 0, "secondary_color": null, "tertiary_color": null },
+            } } }));
+            let DispatchEvent::RoleUpdate(update) = event else { panic!("not a role") };
+            update.role.permissions
+        };
+        assert_eq!(role(1 << 44 | 1 << 11), Permissions::MANAGE_EVENTS | Permissions::SEND_MESSAGES);
+        assert_eq!(role(1 << 11), Permissions::SEND_MESSAGES);
+        let event = folded(json!({ "op": 0, "s": 7, "t": "GUILD_CREATE", "d": { "roles": [], "x": { "op": 9, "s": 8, "t": "y" } } }).to_string());
+        let read = GatewayEventDeserializer::from_json(&event).unwrap();
+        assert_eq!((read.op(), read.sequence(), read.event_type()), (0, Some(7), Some("GUILD_CREATE")));
+    }
+
     fn components_message() -> Value {
         let menu = json!({ "type": 1, "id": 3, "components": [{ "type": 25, "id": 4, "groups": [{ "label": "This reply", "components": [{ "type": 26, "id": 5, "custom_id": "remind:1", "label": "Remind me", "style": 1 }] }] }] });
         let section = json!({ "type": 24, "id": 2, "items": [{ "label": "Friday", "expanded": false, "components": [{ "type": 10, "id": 6, "content": "Train at 5" }] }] });
@@ -261,6 +331,40 @@ mod tests {
         assert_eq!((pick.author_id().unwrap().get(), pick.guild_id.unwrap().get(), pick.message.as_ref().unwrap().id.get()), (4, 1, 3));
         let Some(twilight_model::application::interaction::InteractionData::MessageComponent(data)) = &pick.data else { panic!("no data") };
         assert_eq!(data.custom_id, "remind:1");
+    }
+
+    fn interaction(kind: u8, data: Value) -> Box<twilight_model::gateway::payload::incoming::InteractionCreate> {
+        let user = json!({ "avatar": null, "discriminator": "0", "id": "4", "username": "ana" });
+        let member = json!({ "avatar": null, "communication_disabled_until": null, "deaf": false, "flags": 0, "joined_at": "2026-01-01T00:00:00.000000+00:00", "mute": false, "nick": null, "pending": false, "permissions": "0", "premium_since": null, "roles": [], "user": user });
+        let sent = json!({
+            "app_permissions": "0", "application_id": "5", "authorizing_integration_owners": { "0": "1" }, "channel": { "id": "2", "type": 0 }, "channel_id": "2", "context": 0,
+            "data": data, "entitlements": [], "guild_id": "1", "guild_locale": "en-US", "id": "6", "locale": "en-US", "member": member, "token": "t", "type": kind, "version": 1,
+        });
+        let DispatchEvent::InteractionCreate(read) = read(json!({ "t": "INTERACTION_CREATE", "s": 7, "op": 0, "d": sent })) else {
+            panic!("not an interaction")
+        };
+        read
+    }
+
+    #[test]
+    fn a_command_on_a_message_and_its_form_arrive() {
+        use twilight_model::application::interaction::InteractionData;
+        let used =
+            interaction(2, json!({ "id": "7", "name": "Ask imp", "type": 3, "target_id": "3", "resolved": { "messages": { "3": components_message() } } }));
+        let Some(InteractionData::ApplicationCommand(command)) = &used.data else { panic!("no command") };
+        assert_eq!((command.name.as_str(), command.target_id.unwrap().get()), ("Ask imp", 3));
+
+        let field = |component: Value| json!({ "type": 18, "id": 1, "component": component });
+        let fields = json!([
+            field(json!({ "type": 4, "id": 2, "custom_id": "question", "value": "why?" })),
+            field(json!({ "type": 23, "id": 3, "custom_id": "private", "value": true })),
+            field(json!({ "type": 3, "id": 4, "custom_id": "when", "values": ["hour"] })),
+        ]);
+        let sent = interaction(5, json!({ "custom_id": "ask:3", "components": fields }));
+        let Some(InteractionData::ModalSubmit(form)) = &sent.data else { panic!("no form") };
+        let read: Vec<_> =
+            form.components.iter().flat_map(|row| &row.components).map(|field| (field.custom_id.as_str(), field.value.as_deref().unwrap())).collect();
+        assert_eq!(read, [("question", "why?"), ("private", "true"), ("when", "hour")]);
     }
 
     #[test]

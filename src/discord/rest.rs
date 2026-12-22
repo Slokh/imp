@@ -44,6 +44,11 @@ enum Body<'a> {
     Multipart(&'a Value, &'a [File]),
 }
 
+/// An interaction's token can post as imp for a while, so it stays out of errors and logs.
+fn without(Error(error): Error, token: &str) -> Error {
+    Error(error.replace(token, "<token>"))
+}
+
 impl Rest {
     pub fn new(token: &str, api: &str) -> Result<Self> {
         let client = Client::builder().user_agent("DiscordBot (https://github.com/Slokh/imp, 0.1)").build().map_err(|error| Error(error.to_string()))?;
@@ -124,7 +129,10 @@ impl Rest {
     pub async fn send(&self, channel: Id, payload: &Value, files: &[File]) -> Result<Value> {
         let path = format!("/channels/{channel}/messages");
         let mut payload = payload.clone();
-        payload["flags"] = (payload["flags"].as_u64().unwrap_or(0) | SUPPRESS_EMBEDS).into();
+        // A forward shows its message as it is.
+        if payload["message_reference"]["type"] != 1 {
+            payload["flags"] = (payload["flags"].as_u64().unwrap_or(0) | SUPPRESS_EMBEDS).into();
+        }
         let payload = &payload;
         match files.is_empty() {
             true => self.call(Method::POST, &path, Body::Json(payload)).await,
@@ -158,25 +166,44 @@ impl Rest {
     }
 
     pub async fn edit(&self, channel: Id, message: Id, content: &str) -> Result<()> {
-        let payload = json!({ "allowed_mentions": { "parse": [] }, "content": content });
-        self.call(Method::PATCH, &format!("/channels/{channel}/messages/{message}"), Body::Json(&payload)).await.map(drop)
+        self.update(channel, message, &json!({ "allowed_mentions": { "parse": [] }, "content": content })).await
     }
 
-    /// Replaces the words of one of imp's messages, keeping its images and menu when it is made of components.
+    /// Changes the fields given of one of imp's messages.
+    pub async fn update(&self, channel: Id, message: Id, payload: &Value) -> Result<()> {
+        self.call(Method::PATCH, &format!("/channels/{channel}/messages/{message}"), Body::Json(payload)).await.map(drop)
+    }
+
+    /// Replaces the words of one of imp's messages, keeping its images and buttons when it is made of components.
     pub async fn rewrite(&self, channel: Id, message: Id, content: &str) -> Result<()> {
         let now = self.message_json(channel, message).await?;
         if now["flags"].as_u64().unwrap_or(0) & components::FLAG == 0 {
             return self.edit(channel, message, &components::flat(content)).await;
         }
         let payload = json!({ "allowed_mentions": { "parse": [] }, "components": components::edited(&now["components"], content) });
-        self.call(Method::PATCH, &format!("/channels/{channel}/messages/{message}"), Body::Json(&payload)).await.map(drop)
+        self.update(channel, message, &payload).await
     }
 
-    /// Answers a click, which Discord waits 3 seconds for.
-    pub async fn answer_interaction(&self, id: Id, token: &str, answer: &Value) -> Result<()> {
-        let sent = self.call(Method::POST, &format!("/interactions/{id}/{token}/callback"), Body::Json(answer)).await;
-        // The token can post as imp for a while, so it stays out of logs.
-        sent.map(drop).map_err(|Error(error)| Error(error.replace(token, "<token>")))
+    /// Answers a click, which Discord waits 3 seconds for. Gives the id of the message the answer made, if it made one.
+    pub async fn answer_interaction(&self, id: Id, token: &str, answer: &Value) -> Result<Option<Id>> {
+        let sent = self.call(Method::POST, &format!("/interactions/{id}/{token}/callback?with_response=true"), Body::Json(answer)).await;
+        let sent = sent.map_err(|error| without(error, token))?;
+        Ok(sent["interaction"]["response_message_id"].as_str().and_then(|id| id.parse().ok()))
+    }
+
+    /// Fills in a deferred answer, or adds a message after it. Discord takes these for 15 minutes.
+    pub async fn answer_deferred(&self, application: Id, token: &str, first: bool, payload: &Value, files: &[File]) -> Result<Value> {
+        let (method, path) = match first {
+            true => (Method::PATCH, format!("/webhooks/{application}/{token}/messages/@original")),
+            false => (Method::POST, format!("/webhooks/{application}/{token}?wait=true")),
+        };
+        let body = if files.is_empty() { Body::Json(payload) } else { Body::Multipart(payload, files) };
+        self.call_with(method, &path, body, first).await.map_err(|error| without(error, token))
+    }
+
+    /// Sets the commands in a message's Apps menu, replacing the ones there.
+    pub async fn register_commands(&self, application: Id, commands: &Value) -> Result<()> {
+        self.call(Method::PUT, &format!("/applications/{application}/commands"), Body::Json(commands)).await.map(drop)
     }
 
     pub async fn delete(&self, channel: Id, message: Id) -> Result<()> {

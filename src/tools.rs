@@ -7,6 +7,7 @@ use nanocode::{
 use serde_json::{Value, json};
 
 use crate::{
+    actions::Made,
     app::{App, Turn},
     db::{Author, Message, SearchFilter},
     discord::{Id, cache::Readable, rest::File},
@@ -111,7 +112,9 @@ fn output_schema(name: &str) -> Value {
         "discord_profile" => {
             json!({ "type": "object", "properties": { "changed": { "type": "array", "items": { "type": "string" } }, "errors": { "type": "array", "items": { "type": "string" } } } })
         }
-        "discord_message" => json!({ "type": "object", "properties": { "done": { "type": "boolean" } } }),
+        "discord_message" => {
+            json!({ "type": "object", "properties": { "done": { "type": "boolean" }, "message_id": { "type": "string", "description": "The forward's own id." } } })
+        }
         "discord_emoji" => {
             json!({ "type": "object", "properties": { "emoji": { "type": "string", "description": "Write this in replies, or give it to discord_react." } } })
         }
@@ -298,7 +301,7 @@ fn definitions() -> Vec<(&'static str, &'static str, Value)> {
         (
             "discord_poll",
             "Post a native Discord poll (create), in this channel or another one the asker can post in, \
-             or read a poll's votes and who cast each one (results), open or closed.",
+             or read a poll's votes and who cast each one (results), open or closed. When it closes you announce the winner there without being asked, so don't schedule that.",
             json!({
                 "type": "object",
                 "properties": {
@@ -309,13 +312,14 @@ fn definitions() -> Vec<(&'static str, &'static str, Value)> {
                     "answers": { "type": "array", "items": { "type": "string", "maxLength": 55 }, "minItems": 2, "maxItems": 10 },
                     "hours": { "type": "integer", "minimum": 1, "maximum": 768 },
                     "multiselect": { "type": "boolean" },
+                    "plan": { "type": "boolean", "description": "True when it settles something people will do together, so its result offers to make the winner a server event." },
                 },
                 "required": [],
             }),
         ),
         (
             "discord_event",
-            "Discord server events: create one (a watch party, game night or meetup) that shows in the server's Events with a time and place,              where people RSVP by marking Interested; list upcoming events; read who is interested; or edit or cancel an event you made.              A place is a voice channel (voice_channel) or any text such as a channel name or an address (location).",
+            "Discord server events: create one (a watch party, game night or meetup) that shows in the server's Events with a time and place,              where people RSVP by marking Interested; list upcoming events; read who is interested; or edit or cancel an event you made. When one starts, you ping whoever marked Interested in the channel it was made from, so don't schedule that.              A place is a voice channel (voice_channel) or any text such as a channel name or an address (location).",
             json!({
                 "type": "object",
                 "properties": {
@@ -358,11 +362,12 @@ fn definitions() -> Vec<(&'static str, &'static str, Value)> {
         ),
         (
             "discord_message",
-            "Edit or delete one of your own earlier messages, such as when someone asks you to fix or remove what you said. Only your own messages.",
+            "Edit or delete one of your own earlier messages, such as when someone asks you to fix or remove what you said; or forward anyone's message from a channel this one can read into this channel, \
+             which shows it as it was with a way back to it: better than quoting when someone wants to see what was said.",
             json!({
                 "type": "object",
                 "properties": {
-                    "action": { "type": "string", "enum": ["edit", "delete"] },
+                    "action": { "type": "string", "enum": ["edit", "delete", "forward"] },
                     "message_id": { "type": "string", "description": "A message id in the current channel, or a message link." },
                     "text": { "type": "string", "maxLength": 2000, "description": "The new text, for edit." },
                 },
@@ -1000,7 +1005,25 @@ async fn poll(app: &App, turn: &Turn, input: &Value) -> Result<Value, String> {
         "nonce": format!("p{:x}{:08x}", turn.request, crate::agent::fingerprint(question)),
     });
     let sent = app.rest.send(channel, &payload, &[]).await.map_err(|error| error.to_string())?;
+    let plan = input["plan"].as_bool().unwrap_or(false);
+    await_it(app, turn, true, &sent["id"], channel, &sent["poll"]["expiry"], plan).await;
     Ok(json!({ "message_id": sent["id"], "channel_id": channel.to_string(), "ends": sent["poll"]["expiry"] }))
+}
+
+/// Keeps a poll or event to come back to when it closes or starts (awaited.rs).
+async fn await_it(app: &App, turn: &Turn, poll: bool, id: &Value, channel: Id, at: &Value, plan: bool) {
+    let (Some(id), Some(due_at), Some(guild)) = (id.as_str(), at.as_str().and_then(text::parse_time), app.cache().guild_of(channel).map(|guild| guild.id))
+    else {
+        return;
+    };
+    let author_id = match requester(app, turn).await {
+        Some(asker) => asker.author_id,
+        None => app.scheduled(&turn.session).map(|parent| parent.author_id).unwrap_or_default(),
+    };
+    let awaited = crate::db::Awaited { id: id.to_owned(), poll, guild_id: guild.to_string(), channel_id: channel.to_string(), author_id, due_at, plan };
+    if let Err(error) = app.db().save_awaited(&awaited).await {
+        crate::log(json!({ "event": "awaited.unsaved", "id": id, "error": error }));
+    }
 }
 
 async fn poll_results(app: &App, turn: &Turn, input: &Value) -> Result<Value, String> {
@@ -1008,11 +1031,10 @@ async fn poll_results(app: &App, turn: &Turn, input: &Value) -> Result<Value, St
     let (channel, message) = locate(app, turn, id).await?;
     let fresh = app.rest.message_json(channel, message).await.map_err(|error| error.to_string())?;
     let poll = fresh.get("poll").filter(|poll| !poll.is_null()).ok_or("That message has no poll")?;
-    let counts = poll["results"]["answer_counts"].as_array().cloned().unwrap_or_default();
     let mut answers = Vec::new();
     for answer in poll["answers"].as_array().into_iter().flatten() {
         let Some(answer_id) = answer["answer_id"].as_u64() else { continue };
-        let votes = counts.iter().find(|count| count["id"].as_u64() == Some(answer_id)).and_then(|count| count["count"].as_u64()).unwrap_or(0);
+        let votes = crate::awaited::votes(poll, answer_id);
         let voters: Vec<Value> = match votes {
             0 => Vec::new(),
             _ => app
@@ -1083,6 +1105,7 @@ async fn event(app: &App, turn: &Turn, input: &Value) -> Result<Value, String> {
             let id = event_id()?;
             mine(&app.rest.event(guild, id).await.map_err(|error| error.to_string())?)?;
             app.rest.edit_event(guild, id, &json!({ "status": 4 })).await.map_err(|error| error.to_string())?;
+            turn.unmade(Made::Event, &id.to_string());
             crate::log(json!({ "event": "event.cancelled", "id": id, "request": turn.request }));
             Ok(json!({ "id": id.to_string(), "cancelled": true }))
         }
@@ -1185,6 +1208,10 @@ async fn event(app: &App, turn: &Turn, input: &Value) -> Result<Value, String> {
             }
             .map_err(|error| error.to_string())?;
             crate::log(json!({ "event": if action == "create" { "event.created" } else { "event.edited" }, "id": saved["id"], "request": turn.request }));
+            turn.note_made(Made::Event, saved["id"].as_str().unwrap_or_default(), &asker.to_string());
+            if start.is_some() {
+                await_it(app, turn, false, &saved["id"], turn.channel, &saved["scheduled_start_time"], false).await;
+            }
             Ok(
                 json!({ "id": saved["id"], "link": link(&saved["id"]), "name": saved["name"], "start": saved["scheduled_start_time"], "end": saved["scheduled_end_time"] }),
             )
@@ -1411,6 +1438,19 @@ fn presence(saved: Option<Value>, input: &Value) -> Result<Value, String> {
 
 async fn own_message(app: &App, turn: &Turn, input: &Value) -> Result<Value, String> {
     let reference = string(input, "message_id").ok_or("message_id is required")?;
+    if string(input, "action") == Some("forward") {
+        let (channel, message) = locate(app, turn, reference).await?;
+        let payload = json!({
+            "allowed_mentions": { "parse": [] },
+            "enforce_nonce": true,
+            "message_reference": { "type": 1, "channel_id": channel.to_string(), "message_id": message.to_string() },
+            // The same forward from the same turn (replayed after a restart) posts once.
+            "nonce": format!("f{:x}{:08x}", turn.request, crate::agent::fingerprint(&message.to_string())),
+        });
+        let sent = app.rest.send(turn.channel, &payload, &[]).await.map_err(|error| error.to_string())?;
+        crate::log(json!({ "event": "message.forwarded", "message": message, "request": turn.request }));
+        return Ok(json!({ "done": true, "message_id": sent["id"] }));
+    }
     let (channel, message) = match link(reference) {
         Some(found) => found,
         None => (turn.channel, reference.parse::<Id>().map_err(|_| format!("Not a message id or link: {reference}"))?),
@@ -1429,7 +1469,7 @@ async fn own_message(app: &App, turn: &Turn, input: &Value) -> Result<Value, Str
             let content = crate::agent::fix_links(app, &text::strip_prompt_tags(content)).await;
             app.rest.rewrite(channel, message, &content).await.map_err(|error| error.to_string())?;
         }
-        _ => return Err("action must be edit or delete".into()),
+        _ => return Err("action must be edit, delete or forward".into()),
     }
     crate::log(json!({ "event": "message.changed", "action": input["action"], "message": message, "request": turn.request }));
     Ok(json!({ "done": true }))
@@ -1457,8 +1497,12 @@ async fn emoji(app: &App, turn: &Turn, input: &Value) -> Result<Value, String> {
     Ok(json!({ "emoji": created }))
 }
 
-/// Who wrote the message this turn answers, from the archive; None for a turn nobody's message started.
+/// Who asked for this turn: whoever filled in its form, or wrote the message it answers; None for a turn nobody started.
 async fn requester(app: &App, turn: &Turn) -> Option<Author> {
+    if let Some(asker) = turn.asker {
+        let name = app.cache().guild_of(turn.channel).and_then(|guild| guild.member_name(asker)).unwrap_or_default().to_owned();
+        return Some(Author { author_id: asker.to_string(), author_name: name });
+    }
     if turn.request == 0 {
         return None;
     }
@@ -2090,6 +2134,7 @@ async fn schedule(app: &App, turn: &Turn, input: &Value) -> Result<Value, String
             crate::log(
                 json!({ "event": "schedule.created", "schedule": id, "every_ms": every, "watch": watch.is_some(), "on_message": on_message.is_some(), "post": new.post, "request": turn.request }),
             );
+            turn.note_made(Made::Schedule, &id, &author_id);
             let name = app.cache().guild_of(target).and_then(|guild| guild.channel_name(target).map(str::to_owned));
             Ok(
                 json!({ "id": id, "due": text::timestamp(new.due_at), "expires": expires.map(text::timestamp), "channel": name, "ping": people, "preview": preview }),
@@ -2129,6 +2174,7 @@ async fn schedule(app: &App, turn: &Turn, input: &Value) -> Result<Value, String
             if !app.db().cancel_schedule(id, &channels).await? {
                 return Err(format!("No schedule {id} here"));
             }
+            turn.unmade(Made::Schedule, id);
             crate::log(json!({ "event": "schedule.cancelled", "schedule": id, "request": turn.request }));
             Ok(json!({ "id": id, "cancelled": true }))
         }

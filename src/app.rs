@@ -8,6 +8,7 @@ use nanocode_workspace::Workspace;
 use nanocode_workspace_fs::Store;
 
 use crate::{
+    actions::{Made, Offer},
     config::Config,
     db::Db,
     discord::{Cache, Id, Rest, cache::Readable, rest::File},
@@ -83,6 +84,10 @@ pub struct Scheduled {
 }
 
 pub struct Turn {
+    /// Who asked, when they did it with a form rather than a message (menu::form).
+    pub asker: Option<Id>,
+    /// The events and schedules made this turn.
+    pub made: Mutex<Vec<Offer>>,
     /// Nobody asked for it, so it only looks things up and talks (tools::call).
     pub unprompted: bool,
     pub channel: Id,
@@ -288,9 +293,11 @@ impl App {
         self.workspaces.lock().expect("workspaces lock").remove(session);
     }
 
-    pub fn begin(&self, session: &str, channel: Id, request: Id, unprompted: bool) -> std::io::Result<Arc<Turn>> {
+    pub fn begin(&self, session: &str, channel: Id, request: Id, asker: Option<Id>, unprompted: bool) -> std::io::Result<Arc<Turn>> {
         let (root, workspace) = self.workspace(session)?;
         let turn = Arc::new(Turn {
+            asker,
+            made: Mutex::default(),
             unprompted,
             channel,
             files: Mutex::new(Vec::new()),
@@ -314,6 +321,16 @@ impl App {
 }
 
 impl Turn {
+    /// Keeps something this turn made, so its reply can offer to change it.
+    pub fn note_made(&self, made: Made, id: &str, asker: &str) {
+        self.unmade(made, id);
+        self.made.lock().expect("made lock").push(Offer { made, id: id.to_owned(), asker: asker.to_owned() });
+    }
+
+    pub fn unmade(&self, made: Made, id: &str) {
+        self.made.lock().expect("made lock").retain(|offer| offer.made != made || offer.id != id);
+    }
+
     /// An archive read's upper time bound, capped at as_of in a replay.
     pub fn before(&self, before: Option<i64>) -> Option<i64> {
         match (before, self.as_of) {
