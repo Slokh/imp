@@ -28,7 +28,7 @@ id_of() {
 sql() { printf "imp_sql <<'SQL'\n%s\nSQL\n" "$1"; }
 # What a turn's row means, printed under the rows.
 legend="\echo '--- no row: imp never took the message. pending: still running, or the process died and it resumes on the next start.'
-\echo '--- steered: folded into a turn already running in its session. A result with no reply in Discord: look for deliver.failed in errors.'
+\echo '--- steered: folded into a turn already running in its session. undelivered: Discord refused some or all of the reply; error says why.'
 \echo '--- HTTP 402 billing_error: the API key is out of credit (credits).'"
 since_ok() { [[ "$1" =~ ^[0-9]+[smhd]$ ]] || { echo "since looks like 30m, 2h or 1d" >&2; exit 64; }; }
 

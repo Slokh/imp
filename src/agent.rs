@@ -20,7 +20,7 @@ use crate::{
     app::App,
     config::Model,
     db::{PendingTurn, TurnStatus},
-    discord::Id,
+    discord::{Id, rest::File},
     text, tools,
 };
 
@@ -566,7 +566,7 @@ impl Agents {
                 }
             };
 
-            if self.app.db().turn_status(&turn.request_id).await.ok().flatten() == Some(TurnStatus::Delivered) {
+            if matches!(self.app.db().turn_status(&turn.request_id).await, Ok(Some(TurnStatus::Delivered | TurnStatus::Undelivered))) {
                 continue;
             }
 
@@ -719,13 +719,7 @@ impl Agents {
     /// generation, so later turns start fresh too. A refused turn runs on the fallback model when
     /// one is set, an overloaded one on the same model through OpenRouter, and a session that won't
     /// resume runs again on the main one.
-    async fn fresh(
-        self: &Arc<Self>,
-        channel: Id,
-        turn: &PendingTurn,
-        running: &Mutex<Running>,
-        why: Fresh,
-    ) -> Result<(String, Vec<crate::discord::rest::File>), String> {
+    async fn fresh(self: &Arc<Self>, channel: Id, turn: &PendingTurn, running: &Mutex<Running>, why: Fresh) -> Result<(String, Vec<File>), String> {
         let generation = self.app.next_generation(channel, &turn.thread_id).await;
         let (runtime, model) = match (&why, &self.fallback, &self.backup) {
             (Fresh::Refused, Some((runtime, model)), _) => (runtime, model.as_str()),
@@ -757,7 +751,7 @@ impl Agents {
         turn: &PendingTurn,
         live: &mut Option<Live>,
         running: &Mutex<Running>,
-    ) -> Result<(String, Vec<crate::discord::rest::File>), String> {
+    ) -> Result<(String, Vec<File>), String> {
         let request: Id = turn.request_id.parse().unwrap_or_default();
         let channel: Id = turn.channel_id.parse().unwrap_or_default();
         if live.is_none() {
@@ -843,7 +837,7 @@ impl Agents {
 
     /// Posts a turn's first message: a reply to the message it answers, or for a scheduled
     /// turn a new message that may ping only the person who scheduled it and the people it names.
-    async fn post(&self, channel: Id, request_id: &str, content: &str, files: &[crate::discord::rest::File], nonce: &str) -> Result<Value, String> {
+    async fn post(&self, channel: Id, request_id: &str, content: &str, files: &[File], nonce: &str) -> Result<Value, String> {
         match request_id.parse::<Id>() {
             Ok(request) if request != 0 => self.app.rest.reply(channel, request, content, files, nonce).await.map_err(|error| error.to_string()),
             _ => {
@@ -858,34 +852,19 @@ impl Agents {
         }
     }
 
-    async fn deliver(&self, channel: Id, request: &str, text: &str, files: Vec<crate::discord::rest::File>) {
+    /// Posts a turn's reply and keeps whether all of it reached Discord.
+    async fn deliver(&self, channel: Id, request: &str, text: &str, files: Vec<File>) {
         let text = fix_links(&self.app, &text::strip_prompt_tags(text)).await;
         let parts = text::split(&text, text::REPLY_LIMIT);
-        let nonce = nonce(request);
-        if !parts.is_empty() || !files.is_empty() {
-            let first = parts.first().map_or("", String::as_str);
-            if let Err(error) = self.post(channel, request, first, &files, &nonce).await {
-                crate::log(json!({ "event": "deliver.failed", "request": request, "files": files.len(), "error": error.to_string() }));
-                if !files.is_empty() {
-                    // Discord refuses an upload that is too large; the words still go out.
-                    let names = files.iter().map(|file| file.name.as_str()).collect::<Vec<_>>().join(", ");
-                    let note = format!("(Discord would not take {names}, most likely because it is too large to upload.)");
-                    let (first, note) = if first.is_empty() { (note.as_str(), None) } else { (first, Some(note.as_str())) };
-                    if let Err(error) = self.post(channel, request, first, &[], &nonce).await {
-                        crate::log(json!({ "event": "deliver.failed", "request": request, "error": error }));
-                    }
-                    if let Some(note) = note {
-                        let payload = json!({ "allowed_mentions": { "parse": [] }, "content": note, "enforce_nonce": true, "nonce": format!("{nonce}-f") });
-                        let _ = self.app.rest.send(channel, &payload, &[]).await;
-                    }
-                }
-            }
-            for (index, part) in parts.iter().enumerate().skip(1) {
-                let payload = json!({ "allowed_mentions": { "parse": [] }, "content": part, "enforce_nonce": true, "nonce": format!("{nonce}-{index}") });
-                let _ = self.app.rest.send(channel, &payload, &[]).await;
-            }
+        let posted = post_parts(&parts, &files, &nonce(request), &Reply { agents: self, channel, request }).await;
+        let db = self.app.db();
+        let saved = match posted {
+            Ok(()) => db.finish_turn(request, &channel.to_string(), TurnStatus::Delivered, now()).await,
+            Err(error) => db.undelivered_turn(request, &channel.to_string(), &error, now()).await,
+        };
+        if let Err(error) = saved {
+            crate::log(json!({ "event": "turn.unsaved", "request": request, "error": error }));
         }
-        let _ = self.app.db().finish_turn(request, &channel.to_string(), TurnStatus::Delivered, now()).await;
     }
 
     /// Runs due schedules every TICK for as long as imp runs.
@@ -1388,6 +1367,68 @@ fn next_run(due: i64, every: i64, now: i64) -> i64 {
     if next > now { next } else { next + every * ((now - next) / every + 1) }
 }
 
+/// One message of a reply. The first answers the request; the rest follow it.
+struct Post<'a> {
+    content: &'a str,
+    files: &'a [File],
+    first: bool,
+    nonce: String,
+}
+
+/// Where a reply's messages go: Discord, or a test's stand-in.
+trait Poster {
+    fn send(&self, post: Post<'_>) -> impl Future<Output = Result<(), String>> + Send;
+}
+
+/// Posts to Discord, logging what it refuses.
+struct Reply<'a> {
+    agents: &'a Agents,
+    channel: Id,
+    request: &'a str,
+}
+
+impl Poster for Reply<'_> {
+    async fn send(&self, post: Post<'_>) -> Result<(), String> {
+        let sent = if post.first {
+            self.agents.post(self.channel, self.request, post.content, post.files, &post.nonce).await
+        } else {
+            let payload = json!({ "allowed_mentions": { "parse": [] }, "content": post.content, "enforce_nonce": true, "nonce": post.nonce });
+            self.agents.app.rest.send(self.channel, &payload, &[]).await.map_err(|error| error.to_string())
+        };
+        sent.map(drop).inspect_err(|error| {
+            crate::log(json!({ "event": "deliver.failed", "request": self.request, "files": post.files.len(), "error": error }));
+        })
+    }
+}
+
+/// Posts a reply's parts in order, stopping at the first one Discord won't take.
+async fn post_parts(parts: &[String], files: &[File], nonce: &str, to: &impl Poster) -> Result<(), String> {
+    if parts.is_empty() && files.is_empty() {
+        return Ok(());
+    }
+    let first = parts.first().map_or("", String::as_str);
+    let post = |content, files| Post { content, files, first: true, nonce: nonce.to_owned() };
+    if let Err(error) = to.send(post(first, files)).await {
+        if files.is_empty() {
+            return Err(error);
+        }
+        // Discord refuses an upload that is too large; the words still go out.
+        let names = files.iter().map(|file| file.name.as_str()).collect::<Vec<_>>().join(", ");
+        let note = format!("(Discord would not take {names}, most likely because it is too large to upload.)");
+        if first.is_empty() {
+            to.send(post(&note, &[])).await?;
+        } else {
+            to.send(post(first, &[])).await?;
+            to.send(Post { content: &note, files: &[], first: false, nonce: format!("{nonce}-f") }).await?;
+        }
+    }
+    for (index, part) in parts.iter().enumerate().skip(1) {
+        let post = Post { content: part, files: &[], first: false, nonce: format!("{nonce}-{index}") };
+        to.send(post).await.map_err(|error| format!("part {} of {}: {error}", index + 1, parts.len()))?;
+    }
+    Ok(())
+}
+
 /// The Discord nonce for a turn's messages (at most 25 characters).
 fn nonce(request: &str) -> String {
     match request.parse::<Id>() {
@@ -1463,6 +1504,54 @@ mod tests {
         assert_eq!(schedule_of("s12.1796939271026.7_8"), Some("12"));
         assert_eq!(schedule_of("123456789012345678"), None);
         assert_eq!(schedule_of("s.1.2"), None);
+    }
+
+    /// Discord, refusing the posts "refuse" picks and keeping what was tried.
+    struct Fake<F> {
+        refuse: F,
+        tried: Mutex<Vec<String>>,
+    }
+
+    impl<F: Fn(&Post<'_>) -> bool + Sync> Poster for Fake<F> {
+        async fn send(&self, post: Post<'_>) -> Result<(), String> {
+            self.tried.lock().unwrap().push(format!("{} {} {}", post.nonce, post.files.len(), post.content));
+            if (self.refuse)(&post) { Err("403".to_owned()) } else { Ok(()) }
+        }
+    }
+
+    async fn posting(parts: &[&str], files: &[&str], refuse: impl Fn(&Post<'_>) -> bool + Sync) -> (Vec<String>, Result<(), String>) {
+        let parts: Vec<String> = parts.iter().map(|&part| part.to_owned()).collect();
+        let files: Vec<File> = files.iter().map(|&name| File { bytes: Vec::new(), name: name.to_owned() }).collect();
+        let discord = Fake { refuse, tried: Mutex::default() };
+        let ended = post_parts(&parts, &files, "n", &discord).await;
+        (discord.tried.into_inner().unwrap(), ended)
+    }
+
+    #[test]
+    fn a_reply_discord_refuses_is_not_delivered() {
+        nanocode_executor::Runtime::new().unwrap().block_on(async {
+            let (tried, ended) = posting(&["one", "two"], &[], |_| false).await;
+            assert_eq!((tried, ended), (vec!["n 0 one".into(), "n-1 0 two".into()], Ok(())));
+            // Nothing after a refused part goes out on its own.
+            let (tried, ended) = posting(&["one", "two"], &[], |post| post.first).await;
+            assert_eq!((tried, ended), (vec!["n 0 one".into()], Err("403".into())));
+            let (tried, ended) = posting(&["one", "two", "three"], &[], |post| post.content == "two").await;
+            assert_eq!((tried.len(), ended), (2, Err("part 2 of 3: 403".into())));
+            assert_eq!(posting(&[], &[], |_| true).await, (Vec::new(), Ok(())));
+        });
+    }
+
+    #[test]
+    fn words_still_go_out_without_a_refused_file() {
+        nanocode_executor::Runtime::new().unwrap().block_on(async {
+            let (tried, ended) = posting(&["one"], &["big.png"], |post| !post.files.is_empty()).await;
+            assert_eq!((tried.len(), tried[1].as_str(), ended), (3, "n 0 one", Ok(())));
+            assert!(tried[2].starts_with("n-f 0 (Discord would not take big.png"));
+            let (tried, ended) = posting(&[], &["big.png"], |post| !post.files.is_empty()).await;
+            assert_eq!((tried.len(), ended), (2, Ok(())));
+            let (tried, ended) = posting(&["one"], &["big.png"], |_| true).await;
+            assert_eq!((tried.len(), ended), (2, Err("403".into())));
+        });
     }
 
     #[test]
