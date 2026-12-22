@@ -605,10 +605,7 @@ impl Agents {
             {
                 let _ = self.app.rest.unreact(channel, request, "👀").await;
             }
-            if let Some(schedule) = schedule_of(&turn.request_id) {
-                self.schedule_outcome(channel, schedule, outcome.as_ref().err().map(String::as_str)).await;
-            }
-
+            let failed = outcome.as_ref().err().cloned();
             let (text, files) = match outcome {
                 Ok(done) => done,
                 Err(error) => {
@@ -620,7 +617,10 @@ impl Agents {
                     (failed_reply(&error).to_owned(), Vec::new())
                 }
             };
-            self.deliver(channel, &turn.request_id, &text, files).await;
+            let refused = self.deliver(channel, &turn.request_id, &text, files).await.err();
+            if let Some(schedule) = schedule_of(&turn.request_id) {
+                self.schedule_outcome(channel, schedule, failed.or(refused).as_deref()).await;
+            }
             if self.app.restart.load(std::sync::atomic::Ordering::SeqCst) {
                 // Kubernetes starts imp again on the new model; turns cut short resume from the database.
                 nanocode_executor::sleep(Duration::from_secs(2)).await;
@@ -651,8 +651,9 @@ impl Agents {
         (handle.abort_handle(), eyed)
     }
 
-    /// Counts a schedule's run: a success clears its failures; the third failure in a row ends
-    /// it and tells whoever set it, so a broken schedule doesn't fail quietly forever.
+    /// Counts a schedule's run, which also fails when Discord refuses its post: a success clears its
+    /// failures; the third failure in a row ends it and tells whoever set it, so a broken schedule
+    /// doesn't fail quietly forever.
     async fn schedule_outcome(&self, channel: Id, schedule: &str, error: Option<&str>) {
         let db = self.app.db();
         let Some(error) = error else {
@@ -669,8 +670,9 @@ impl Agents {
             prompt.replace('\n', " ")
         );
         let payload = json!({ "allowed_mentions": { "parse": [], "users": [author] }, "content": content });
-        let _ = self.app.rest.send(channel, &payload, &[]).await;
-        crate::log(json!({ "event": "schedule.stopped", "schedule": schedule, "failures": failures }));
+        // A channel that refuses the schedule's posts refuses this too, so the log keeps whether anyone was told.
+        let told = self.app.rest.send(channel, &payload, &[]).await.is_ok();
+        crate::log(json!({ "event": "schedule.stopped", "schedule": schedule, "failures": failures, "told": told }));
     }
 
     /// Runs a past turn again in a fresh session and returns the reply without posting it
@@ -852,19 +854,20 @@ impl Agents {
         }
     }
 
-    /// Posts a turn's reply and keeps whether all of it reached Discord.
-    async fn deliver(&self, channel: Id, request: &str, text: &str, files: Vec<File>) {
+    /// Posts a turn's reply and keeps whether all of it reached Discord; the error is Discord's refusal.
+    async fn deliver(&self, channel: Id, request: &str, text: &str, files: Vec<File>) -> Result<(), String> {
         let text = fix_links(&self.app, &text::strip_prompt_tags(text)).await;
         let parts = text::split(&text, text::REPLY_LIMIT);
         let posted = post_parts(&parts, &files, &nonce(request), &Reply { agents: self, channel, request }).await;
         let db = self.app.db();
-        let saved = match posted {
+        let saved = match &posted {
             Ok(()) => db.finish_turn(request, &channel.to_string(), TurnStatus::Delivered, now()).await,
-            Err(error) => db.undelivered_turn(request, &channel.to_string(), &error, now()).await,
+            Err(error) => db.undelivered_turn(request, &channel.to_string(), error, now()).await,
         };
         if let Err(error) = saved {
             crate::log(json!({ "event": "turn.unsaved", "request": request, "error": error }));
         }
+        posted
     }
 
     /// Runs due schedules every TICK for as long as imp runs.
@@ -980,8 +983,15 @@ impl Agents {
             "nonce": nonce,
         });
         match self.app.rest.send(channel, &payload, &[]).await {
-            Ok(_) => crate::log(json!({ "event": "schedule.posted", "schedule": schedule.id })),
-            Err(error) => crate::log(json!({ "event": "schedule.post_failed", "schedule": schedule.id, "error": error.to_string() })),
+            Ok(_) => {
+                crate::log(json!({ "event": "schedule.posted", "schedule": schedule.id }));
+                self.schedule_outcome(channel, &schedule.id, None).await;
+            }
+            Err(error) => {
+                let error = error.to_string();
+                crate::log(json!({ "event": "schedule.post_failed", "schedule": schedule.id, "error": error }));
+                self.schedule_outcome(channel, &schedule.id, Some(&error)).await;
+            }
         }
     }
 
