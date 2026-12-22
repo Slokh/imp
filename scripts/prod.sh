@@ -6,12 +6,13 @@
 # The script runs as root on the k3s host with these defined:
 #   k ...         kubectl in the imp namespace
 #   imp_sql ...   psql against imp's database, read-only (reads SQL from stdin or -c)
-# Needs the AWS CLI signed in to the production account, and jq. Set IMP_INSTANCE to skip the instance lookup.
+# Needs the AWS CLI signed in to the production account, jq, and IMP_NAMESPACE (imp's Kubernetes
+# namespace). Set IMP_INSTANCE to skip the instance lookup.
 set -euo pipefail
 
 source=${1:?usage: scripts/prod.sh <script-file|->}
+namespace=${IMP_NAMESPACE:?set IMP_NAMESPACE to the Kubernetes namespace imp runs in}
 body=$(cat "$source")
-namespace=${IMP_NAMESPACE:-mindcool}
 
 instance=${IMP_INSTANCE:-}
 if [ -z "$instance" ]; then

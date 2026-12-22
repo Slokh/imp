@@ -81,6 +81,17 @@ docker compose up -d --build
 
 This starts Postgres and imp. CI also publishes an image from `main` (`ghcr.io/slokh/imp`): `docker compose pull && docker compose up -d` (after `docker login ghcr.io` if the package is private) uses it instead of compiling on the machine, which needs a few GB of memory. Postgres's superuser stays inside its container: `postgres-init.sh` makes imp an ordinary role that owns its database. `docker compose --profile backup up -d` adds `pgdump`, which writes a daily dump to the `backups` volume and keeps one per weekday. Copy the dumps off the machine for a backup that survives losing it.
 
+## Deploy
+
+On a push to `main`, CI copies the image to ECR and rolls it out on the k3s host through AWS Systems Manager. It reads these repository variables (Settings → Secrets and variables → Actions → Variables) and fails if one is unset:
+
+- `IMP_DEPLOY_ROLE`: the IAM role ARN GitHub's OIDC token assumes
+- `IMP_INSTANCE`: the EC2 instance ID of the k3s host
+- `IMP_NAMESPACE`: imp's Kubernetes namespace
+- `IMP_ECR_REPOSITORY`: the ECR repository the cluster pulls from
+
+`scripts/prod.sh` and `scripts/debug.sh` need `IMP_NAMESPACE` in the environment (`IMP_INSTANCE` is optional; without it they look the host up by tag). `debug.sh replay` also needs `IMP_AWS_ACCOUNT` (the account holding the ECR registry), `IMP_ECR_REPOSITORY` and `IMP_PULL_SECRET` (the cluster's image pull secret for ECR).
+
 ## Development
 
 ```sh
