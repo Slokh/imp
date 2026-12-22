@@ -433,7 +433,7 @@ fn session_tools(app: &Arc<App>, session: &str) -> Result<Tools, ToolsBuildError
 /// under it, however deep, continues it. The instructions are part of the id, and so
 /// is an OpenRouter model, so switching backends starts fresh sessions (a saved
 /// session only resumes on the backend that wrote it). The Codex backend that runs
-/// OpenRouter models only takes UUIDv7 ids, so there the same name is hashed into one.
+/// OpenAI and OpenRouter models only takes UUIDv7 ids, so there the same name is hashed into one.
 /// A reply chain's session id. A new generation (after a refusal or a session that won't
 /// resume) gives the chain a fresh session.
 pub fn session_id(channel: Id, thread: &str, model: &str, generation: u32) -> String {
@@ -441,7 +441,7 @@ pub fn session_id(channel: Id, thread: &str, model: &str, generation: u32) -> St
         0 => instructions().to_owned(),
         generation => format!("{}\n#{generation}", instructions()),
     };
-    if !model.contains('/') {
+    if !matches!(Model::parse(model), Ok(Model::OpenAi(_) | Model::OpenRouter(_))) {
         return format!("imp-{channel}-{thread}-{:08x}", fingerprint(&base));
     }
     let name = format!("imp-{channel}-{thread}-{:08x}", fingerprint(&format!("{base}\n{model}")));
@@ -1921,13 +1921,17 @@ mod tests {
     }
 
     #[test]
-    fn openrouter_session_ids_are_stable_uuidv7s() {
+    fn codex_session_ids_are_stable_uuidv7s() {
+        // OpenRouter and OpenAI models both run on the Codex backend, which only takes UUIDv7 ids.
+        for model in ["google/gemini-4-neon", "gpt-6.3-astra"] {
+            let session = session_id(1234, "99", model, 3);
+            let parts: Vec<&str> = session.split('-').collect();
+            assert_eq!(parts.iter().map(|part| part.len()).collect::<Vec<_>>(), [8, 4, 4, 4, 12], "{model}");
+            assert!(session.chars().all(|c| c == '-' || c.is_ascii_hexdigit()));
+            assert!(parts[2].starts_with('7'));
+            assert!(matches!(parts[3].chars().next(), Some('8' | '9' | 'a' | 'b')));
+        }
         let session = session_id(1234, "99", "google/gemini-4-neon", 0);
-        let parts: Vec<&str> = session.split('-').collect();
-        assert_eq!(parts.iter().map(|part| part.len()).collect::<Vec<_>>(), [8, 4, 4, 4, 12]);
-        assert!(session.chars().all(|c| c == '-' || c.is_ascii_hexdigit()));
-        assert!(parts[2].starts_with('7'));
-        assert!(matches!(parts[3].chars().next(), Some('8' | '9' | 'a' | 'b')));
         assert_eq!(session, session_id(1234, "99", "google/gemini-4-neon", 0));
         assert_ne!(session, session_id(1234, "100", "google/gemini-4-neon", 0));
         assert_ne!(session, session_id(1234, "99", "openai/gpt-6", 0));
