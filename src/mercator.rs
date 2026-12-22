@@ -1,7 +1,7 @@
 //! mercator: paid outside APIs (scrapers past bot blocks and login walls, X reads, transcription,
-//! images, data) through Mercator (mercator.sh), as Pyramid's tool works: search and describe are
-//! free; run quotes a plan and, within the caps, pays for it from the wallet the maintainer
-//! authorized (a hosted OAuth connection whose on-chain spending limit they approved).
+//! images, data) through Mercator (mercator.sh): search and describe are free; run quotes a plan
+//! and, within the caps, pays for it from the wallet the maintainer authorized (a hosted OAuth
+//! connection whose on-chain spending limit they approved).
 
 use std::{sync::Mutex, time::Duration};
 

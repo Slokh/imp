@@ -357,7 +357,7 @@ mod tests {
 
     #[test]
     fn finds_x_posts_by_their_links() {
-        assert_eq!(x_post("https://x.com/anthropicai/status/2129264898932899987?s=46"), Some("2129264898932899987"));
+        assert_eq!(x_post("https://x.com/anthropicai/status/1234567890123456789?s=46"), Some("1234567890123456789"));
         assert_eq!(x_post("https://mobile.twitter.com/a/status/12#m"), Some("12"));
         assert_eq!(x_post("https://x.com/anthropicai"), None);
         assert_eq!(x_post("https://example.com/a/status/12"), None);

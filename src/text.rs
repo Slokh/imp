@@ -255,13 +255,13 @@ mod tests {
 
     #[test]
     fn discord_links_are_found_however_they_were_written() {
-        let text = "[a](https://discord.com/channels/@me/1583170083545420049), <https://discord.com/channels/1/22/1583169200472457430> and https://discord.com/channels/870030475316510721/";
+        let text = "[a](https://discord.com/channels/@me/1111111111111111111), <https://discord.com/channels/1/22/2222222222222222222> and https://discord.com/channels/333333333333333333/";
         let found = discord_links(text);
         assert_eq!(found.len(), 3);
-        assert_eq!(&text[found[0].0.clone()], "https://discord.com/channels/@me/1583170083545420049");
-        assert_eq!(found[0].1, "1583170083545420049");
-        assert_eq!(found[1].1, "1583169200472457430");
-        assert_eq!(found[2].1, "870030475316510721");
+        assert_eq!(&text[found[0].0.clone()], "https://discord.com/channels/@me/1111111111111111111");
+        assert_eq!(found[0].1, "1111111111111111111");
+        assert_eq!(found[1].1, "2222222222222222222");
+        assert_eq!(found[2].1, "333333333333333333");
     }
 
     #[test]

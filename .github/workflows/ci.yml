@@ -81,12 +81,24 @@ jobs:
       packages: read
     env:
       AWS_REGION: us-east-1
-      INSTANCE: i-0b1417dcc453c307c
+      # Repository variables (Settings > Secrets and variables > Actions > Variables); see the README.
+      IMP_DEPLOY_ROLE: ${{ vars.IMP_DEPLOY_ROLE }}
+      IMP_INSTANCE: ${{ vars.IMP_INSTANCE }}
+      IMP_NAMESPACE: ${{ vars.IMP_NAMESPACE }}
+      IMP_ECR_REPOSITORY: ${{ vars.IMP_ECR_REPOSITORY }}
       SRC: ghcr.io/slokh/imp:${{ github.sha }}
     steps:
+      - name: Check the deploy variables are set
+        run: |
+          for name in IMP_DEPLOY_ROLE IMP_INSTANCE IMP_NAMESPACE IMP_ECR_REPOSITORY; do
+            if [ -z "${!name}" ]; then
+              echo "::error::Set the repository variable $name to deploy"
+              exit 1
+            fi
+          done
       - uses: aws-actions/configure-aws-credentials@v4
         with:
-          role-to-assume: arn:aws:iam::224638724342:role/imp-github-deploy
+          role-to-assume: ${{ vars.IMP_DEPLOY_ROLE }}
           aws-region: us-east-1
       - id: ecr
         uses: aws-actions/amazon-ecr-login@v2
@@ -97,14 +109,14 @@ jobs:
           password: ${{ secrets.GITHUB_TOKEN }}
       - name: Copy the image to ECR
         run: |
-          dst="${{ steps.ecr.outputs.registry }}/mindcool:imp-${{ github.sha }}"
+          dst="${{ steps.ecr.outputs.registry }}/$IMP_ECR_REPOSITORY:imp-${{ github.sha }}"
           docker buildx imagetools create --tag "$dst" "$SRC"
           echo "DST=$dst" >> "$GITHUB_ENV"
       - name: Roll out on the host
         run: |
           script=$(cat <<EOF
           export KUBECONFIG=/etc/rancher/k3s/k3s.yaml
-          K="/usr/local/bin/k3s kubectl -n mindcool"
+          K="/usr/local/bin/k3s kubectl -n $IMP_NAMESPACE"
           \$K set image deploy/imp imp=$DST
           if ! \$K rollout status deploy/imp --timeout=300s; then
             \$K rollout undo deploy/imp
@@ -113,13 +125,13 @@ jobs:
           EOF
           )
           params=$(jq -cn --arg c "$script" '{commands:[$c]}')
-          id=$(aws ssm send-command --instance-ids "$INSTANCE" --document-name AWS-RunShellScript \
+          id=$(aws ssm send-command --instance-ids "$IMP_INSTANCE" --document-name AWS-RunShellScript \
             --timeout-seconds 600 --parameters "$params" --query Command.CommandId --output text)
           for _ in $(seq 1 120); do
-            status=$(aws ssm get-command-invocation --command-id "$id" --instance-id "$INSTANCE" \
+            status=$(aws ssm get-command-invocation --command-id "$id" --instance-id "$IMP_INSTANCE" \
               --query Status --output text 2>/dev/null || echo Pending)
             case "$status" in Pending|InProgress|Delayed) sleep 5 ;; *) break ;; esac
           done
-          aws ssm get-command-invocation --command-id "$id" --instance-id "$INSTANCE" \
+          aws ssm get-command-invocation --command-id "$id" --instance-id "$IMP_INSTANCE" \
             --query '[StandardOutputContent,StandardErrorContent]' --output text
           test "$status" = Success

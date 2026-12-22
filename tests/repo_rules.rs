@@ -138,14 +138,12 @@ fn twelve_digits_before(text: &str, at: usize) -> bool {
 /// Production account and host ids stay out of tracked text.
 #[test]
 fn no_cloud_account_or_host_ids() {
-    // Deploy plumbing that still names the account; move these to repository variables.
-    let known = [".github/workflows/ci.yml", "scripts/debug.sh"];
     let mut found = Vec::new();
     files(&root(), &mut found);
     for path in found {
         let relative = path.strip_prefix(root()).unwrap().display().to_string();
         let Ok(text) = fs::read_to_string(&path) else { continue };
-        if known.contains(&relative.as_str()) || relative == "Cargo.lock" || relative.ends_with("package-lock.json") || relative == "tests/repo_rules.rs" {
+        if relative == "Cargo.lock" || relative.ends_with("package-lock.json") || relative == "tests/repo_rules.rs" {
             continue;
         }
         for (at, _) in text.match_indices(".dkr.ecr.") {

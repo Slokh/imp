@@ -77,7 +77,7 @@ const UNRESUMABLE: &str = "session would not resume: ";
 /// nanocode's refusal to start a turn while an earlier one in the session is unfinished.
 const BLOCKED: &str = "is blocked by unfinished operation";
 
-/// nanocode's Claude backend for a model it doesn't name yet, by its Anthropic id (as Pyramid does).
+/// nanocode's Claude backend for a model it doesn't name yet, by its Anthropic id.
 struct ClaudeById;
 
 impl nanocode::BackendKind for ClaudeById {
@@ -1468,7 +1468,7 @@ mod tests {
     #[test]
     fn scheduled_requests_name_their_schedule() {
         assert_eq!(schedule_of("s12.1796939271026.7_8"), Some("12"));
-        assert_eq!(schedule_of("1583200801243926700"), None);
+        assert_eq!(schedule_of("123456789012345678"), None);
         assert_eq!(schedule_of("s.1.2"), None);
     }
 

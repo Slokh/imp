@@ -257,8 +257,10 @@ SELECT 'next checkpoint: ' || coalesce(max(created_at), 0) FROM imp.turns WHERE 
       esac
     done
     [ -n "$image" ] || { echo "usage: debug.sh replay --image <commit> [--label NAME] [--sample N] [--days N] [--instructions FILE]" >&2; exit 64; }
-    registry=224638724342.dkr.ecr.us-east-1.amazonaws.com
-    target="$registry/mindcool:imp-$image"
+    namespace=${IMP_NAMESPACE:?set IMP_NAMESPACE to the Kubernetes namespace imp runs in}
+    registry="${IMP_AWS_ACCOUNT:?set IMP_AWS_ACCOUNT to the AWS account holding the ECR registry}.dkr.ecr.us-east-1.amazonaws.com"
+    target="$registry/${IMP_ECR_REPOSITORY:?set IMP_ECR_REPOSITORY to the ECR repository the cluster pulls from}:imp-$image"
+    pull_secret=${IMP_PULL_SECRET:?set IMP_PULL_SECRET to the image pull secret the cluster uses for ECR}
     # The cluster pulls from ECR: copy the commit's image there from GHCR first.
     gh auth token | docker login ghcr.io -u "$(gh api user -q .login)" --password-stdin >/dev/null
     aws ecr get-login-password --region us-east-1 | docker login "$registry" -u AWS --password-stdin >/dev/null
@@ -274,13 +276,13 @@ args='["imp","replay","--label","$label","--sample","$sample","--days","$days"]'
 [ -n "\$(tr -d '[:space:]' < /tmp/\$name.md)" ] && args='["imp","replay","--label","$label","--sample","$sample","--days","$days","--instructions","/candidate/instructions.md"]'
 env=\$(k get deploy imp -o json | jq -c '.spec.template.spec.containers[0].env')
 k create configmap \$name --from-file=instructions.md=/tmp/\$name.md >/dev/null
-overrides=\$(jq -n --arg name "\$name" --arg image "$target" --argjson args "\$args" --argjson env "\$env" '{spec: {restartPolicy: "Never", imagePullSecrets: [{name: "discord-ai-agent-ecr"}],
+overrides=\$(jq -n --arg name "\$name" --arg image "$target" --argjson args "\$args" --argjson env "\$env" '{spec: {restartPolicy: "Never", imagePullSecrets: [{name: "$pull_secret"}],
   volumes: [{name: "candidate", configMap: {name: \$name}}],
   containers: [{name: \$name, image: \$image, args: \$args, env: \$env, envFrom: [{secretRef: {name: "imp-env"}}],
     volumeMounts: [{name: "candidate", mountPath: "/candidate"}], resources: {limits: {memory: "512Mi"}}}]}}')
 k run \$name --image="$target" --restart=Never --overrides="\$overrides" >/dev/null
 # The pod and its config map clean themselves up once it finishes.
-nohup sh -c "kubectl --kubeconfig \$KUBECONFIG -n mindcool wait --for=jsonpath='{.status.phase}'=Succeeded pod/\$name --timeout=3600s; kubectl --kubeconfig \$KUBECONFIG -n mindcool delete pod/\$name configmap/\$name --wait=false" >/dev/null 2>&1 &
+nohup sh -c "kubectl --kubeconfig \$KUBECONFIG -n $namespace wait --for=jsonpath='{.status.phase}'=Succeeded pod/\$name --timeout=3600s; kubectl --kubeconfig \$KUBECONFIG -n $namespace delete pod/\$name configmap/\$name --wait=false" >/dev/null 2>&1 &
 rm -f /tmp/\$name.md
 echo "started \$name as run $label"
 EOF
