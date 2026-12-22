@@ -1,5 +1,5 @@
-//! Discord's message components: replies that show more than plain text (sections that open, images
-//! beside a ⋯ menu), and reading such messages back as the text imp writes.
+//! Discord's message components: replies with sections that open, and reading such messages back as the
+//! text imp writes.
 
 use serde_json::{Value, json};
 
@@ -134,11 +134,10 @@ fn count(components: &[Value]) -> usize {
     components.iter().map(|component| 1 + nested(component)).sum()
 }
 
-/// A message's components when it needs them: it has sections or a menu. None when plain text says
-/// it all, or it carries a file that isn't an image: Discord previews audio, video and text only in a plain message.
-pub fn rich(text: &str, files: &[File], menu: Option<Value>) -> Option<Vec<Value>> {
-    if menu.is_none() && blocks(text).is_none() || text.chars().count() > TEXT_LIMIT || files.iter().any(|file| crate::tools::image_type(&file.bytes).is_none())
-    {
+/// A message's components when it has sections, with its buttons. None when plain text says it all, or it
+/// carries a file that isn't an image: Discord previews audio, video and text only in a plain message.
+pub fn rich(text: &str, files: &[File], buttons: Option<&Value>) -> Option<Vec<Value>> {
+    if blocks(text).is_none() || text.chars().count() > TEXT_LIMIT || files.iter().any(|file| crate::tools::image_type(&file.bytes).is_none()) {
         return None;
     }
     let mut out = written(text);
@@ -147,16 +146,23 @@ pub fn rich(text: &str, files: &[File], menu: Option<Value>) -> Option<Vec<Value
             files.iter().map(|file| json!({ "media": { "url": format!("attachment://{}", file.name) }, "spoiler": file.spoiler })).collect();
         json!({ "type": 12, "items": items })
     }));
-    if out.is_empty() {
-        return None;
-    }
-    out.extend(menu);
+    out.extend(buttons.cloned());
     (count(&out) <= COMPONENTS).then_some(out)
 }
 
-/// The components of one of imp's messages with its text replaced: its images and menu stay.
+/// The components of one of imp's messages with its text replaced: its images and buttons stay.
 pub fn edited(components: &Value, text: &str) -> Vec<Value> {
-    let kept = components.as_array().into_iter().flatten().filter(|part| matches!(part["type"].as_u64(), Some(1 | 12 | 13))).cloned().map(|mut part| {
+    written(text).into_iter().chain(kept(components, |kind| matches!(kind, 1 | 12 | 13))).collect()
+}
+
+/// The components of one of imp's messages without its buttons, ending in a note of what came of them.
+pub fn settled(components: &Value, note: Option<&str>) -> Vec<Value> {
+    kept(components, |kind| kind != 1).chain(note.map(|note| json!({ "type": 10, "content": note }))).collect()
+}
+
+/// A sent message's components of some types, as they can be sent again.
+fn kept(components: &Value, keep: impl Fn(u64) -> bool) -> impl Iterator<Item = Value> {
+    components.as_array().into_iter().flatten().filter(move |part| part["type"].as_u64().is_some_and(&keep)).cloned().map(|mut part| {
         for item in part["items"].as_array_mut().into_iter().flatten() {
             // An uploaded image is named again; its link expires.
             if item["media"]["attachment_id"].is_string() {
@@ -167,8 +173,7 @@ pub fn edited(components: &Value, text: &str) -> Vec<Value> {
             part["file"] = json!({ "url": format!("attachment://{}", file_name(&part["file"])) });
         }
         part
-    });
-    written(text).into_iter().chain(kept).collect()
+    })
 }
 
 fn file_name(media: &Value) -> String {
@@ -271,8 +276,10 @@ mod tests {
 
     #[test]
     fn sections_read_back_as_written() {
-        let menu = json!({ "type": 1, "components": [] });
-        let mut message = json!({ "flags": FLAG | 4, "content": "", "components": rich(LONG, &[], Some(menu)).unwrap() });
+        let buttons = json!({ "type": 1, "components": [] });
+        let mut message = json!({ "flags": FLAG | 4, "content": "", "components": rich(LONG, &[], Some(&buttons)).unwrap() });
+        let settled = settled(&message["components"], Some("-# Done"));
+        assert_eq!(settled.iter().map(|part| part["type"].as_u64().unwrap()).collect::<Vec<_>>(), [10, 24, 10, 10]);
         fold(&mut message);
         let content = message["content"].as_str().unwrap();
         assert!(content.contains("<details><summary>Friday | Arrive</summary>\n- Train at 5\n</details>"), "{content}");
@@ -294,18 +301,18 @@ mod tests {
     }
 
     #[test]
-    fn a_menu_puts_images_in_a_gallery_and_leaves_other_files_plain() {
-        let menu = || Some(json!({ "type": 1, "components": [{ "type": 25, "groups": [{ "components": [{ "type": 26 }, { "type": 26 }] }] }] }));
-        assert_eq!(rich("hi", &[], None), None);
+    fn sections_put_images_in_a_gallery_and_leave_other_files_plain() {
+        let buttons = json!({ "type": 1, "components": [{ "type": 2 }, { "type": 2 }] });
+        let text = "<details><summary>A</summary>b</details>";
+        assert_eq!(rich("hi", &[], Some(&buttons)), None);
         let mut files = vec![image("my cat.jpg"), image("my cat.jpg")];
         files[1].spoiler = true;
         name_images(&mut files);
-        let out = rich("hi", &files, menu()).unwrap();
+        let out = rich(text, &files, Some(&buttons)).unwrap();
         assert_eq!(out[1]["items"][0], json!({ "media": { "url": "attachment://my_cat.jpg" }, "spoiler": false }));
         assert_eq!(out[1]["items"][1], json!({ "media": { "url": "attachment://1-my_cat.jpg" }, "spoiler": true }));
-        assert_eq!(count(&out), 6);
-        assert_eq!(rich("", &[], menu()), None);
-        assert_eq!(rich("hi", &[File { bytes: b"a,b".to_vec(), name: "x.csv".into(), spoiler: false }], menu()), None);
+        assert_eq!((count(&out), &out[2]), (6, &buttons));
+        assert_eq!(rich(text, &[File { bytes: b"a,b".to_vec(), name: "x.csv".into(), spoiler: false }], None), None);
     }
 
     #[test]

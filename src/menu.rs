@@ -1,42 +1,52 @@
-//! The ⋯ menu under imp's replies: Try again, Go into more detail, Remind me tomorrow and Delete reply.
+//! Try again and Delete, the buttons under a notice that a turn failed, and the ids of turns started without a message.
 
 use std::sync::Arc;
 
 use serde_json::{Value, json};
-use twilight_model::application::interaction::{Interaction, InteractionData};
 
-use crate::{
-    agent::{Agents, now},
-    app::App,
-    discord::Id,
-};
+use crate::{actions::Used, agent::Agents, app::App, discord::Id};
 
 /// Discord's limit on a custom_id.
 const CUSTOM_ID: usize = 100;
-/// EPHEMERAL: only the person who picked sees the answer.
-const PRIVATE: u64 = 1 << 6;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Pick {
     Again,
-    More,
-    /// Try again, on a reply that More made.
-    MoreAgain,
-    Remind,
     Delete,
 }
 
-const PICKS: [(Pick, &str); 5] =
-    [(Pick::Again, "again"), (Pick::More, "more"), (Pick::MoreAgain, "more-again"), (Pick::Remind, "remind"), (Pick::Delete, "delete")];
-
-/// A turn started from the menu is <message it answers>~<letter><reply picked on>[_<earlier part of it>...],
-/// so a reply's pick runs once, and a restart still knows which reply it replaces.
-const LETTERS: [(Pick, char); 3] = [(Pick::Again, 'a'), (Pick::More, 'm'), (Pick::MoreAgain, 'b')];
-
-fn request_id(pick: Pick, request: Id, reply: Id, earlier: &[Id]) -> Option<String> {
-    let (_, letter) = LETTERS.iter().find(|(known, _)| *known == pick)?;
+/// A second try is <message it answers>~a<reply it replaces>[_<earlier part of it>...], so a restart still
+/// knows which reply that is. A form's turn is <message>~<letter><interaction>_<who filled it in>.
+fn request_id(request: Id, reply: Id, earlier: &[Id]) -> String {
     let earlier: String = earlier.iter().map(|id| format!("_{id}")).collect();
-    Some(format!("{request}~{letter}{reply}{earlier}"))
+    format!("{request}~a{reply}{earlier}")
+}
+
+/// What a form starts: an answer everyone sees, one only the asker sees, or a change to something imp made.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Form {
+    Ask,
+    AskPrivately,
+    Change,
+}
+
+const FORMS: [(Form, char); 3] = [(Form::Ask, 'q'), (Form::AskPrivately, 'p'), (Form::Change, 'c')];
+
+pub fn form_id(form: Form, message: Id, interaction: Id, user: Id) -> String {
+    let letter = FORMS.iter().find(|(known, _)| *known == form).map_or('q', |(_, letter)| *letter);
+    format!("{message}~{letter}{interaction}_{user}")
+}
+
+/// The form that started a turn, and who filled it in.
+pub fn form(request_id: &str) -> Option<(Form, Id)> {
+    let how = request_id.split_once('~')?.1;
+    let (form, _) = FORMS.iter().find(|(_, letter)| how.starts_with(*letter))?;
+    Some((*form, how.split_once('_')?.1.parse().ok()?))
+}
+
+/// Whether a turn's reply is Discord's answer to a form, rather than a message in the channel.
+pub fn asked_in_form(request_id: &str) -> bool {
+    matches!(form(request_id), Some((Form::Ask | Form::AskPrivately, _)))
 }
 
 /// The message a turn answers; None for a scheduled turn.
@@ -44,20 +54,10 @@ pub fn answers(request_id: &str) -> Option<Id> {
     request_id.split('~').next()?.parse().ok().filter(|id| *id != 0)
 }
 
-/// What was picked to start a turn, when it came from the menu.
-pub fn picked(request_id: &str) -> Option<Pick> {
-    let letter = request_id.split_once('~')?.1.chars().next()?;
-    LETTERS.iter().find(|(_, known)| *known == letter).map(|(pick, _)| *pick)
-}
-
 /// The messages of the reply that a turn's own reply replaces.
 pub fn replaces(request_id: &str) -> Vec<Id> {
-    match picked(request_id) {
-        Some(Pick::Again | Pick::MoreAgain) => {
-            request_id.split_once('~').map(|(_, reply)| reply[1..].split('_').filter_map(|id| id.parse().ok()).collect()).unwrap_or_default()
-        }
-        _ => Vec::new(),
-    }
+    let replaced = request_id.split_once("~a").map(|(_, reply)| reply.split('_').filter_map(|id| id.parse().ok()).collect());
+    replaced.unwrap_or_default()
 }
 
 /// What marks a turn's messages for Discord's nonce, at most 20 characters; None for a scheduled turn.
@@ -69,49 +69,30 @@ pub fn mark(request_id: &str) -> Option<String> {
     })
 }
 
-/// The line that ends the prompt of a turn started from the menu.
-pub fn note(pick: Pick) -> &'static str {
-    match pick {
-        Pick::More => "(They picked \"Go into more detail\" on your reply to this message. Give the fuller answer, without repeating what you already said.)",
-        _ => {
-            "(They picked \"Try again\" on your reply to this message, so your new reply replaces that one. Answer the message afresh, fixing what was weak. \
-              Polls, events, schedules and messages you already made for it still stand: don't make them twice.)"
-        }
-    }
-}
+/// The line that ends the prompt of a second try.
+pub const AGAIN: &str = "(They pressed \"Try again\" on your reply to this message, so your new reply replaces that one. Answer the message afresh, fixing what was weak. \
+                         Polls, events, schedules and messages you already made for it still stand: don't make them twice.)";
 
-/// The menu for a turn's reply, given the ids of its earlier messages; None for a scheduled turn.
-/// A failure notice offers only another try and its removal.
-pub fn row(request_id: &str, earlier: &[Id], failed: bool) -> Option<Value> {
+/// The buttons under a failure notice, given the ids of its earlier messages; None when no message asked for the turn.
+pub fn row(request_id: &str, earlier: &[Id]) -> Option<Value> {
     let request = answers(request_id)?;
-    let again = if matches!(picked(request_id), Some(Pick::More | Pick::MoreAgain)) { Pick::MoreAgain } else { Pick::Again };
-    let item = |pick: Pick, label: &str| json!({ "type": 26, "custom_id": custom_id(pick, request, earlier), "label": label });
-    let mut items = vec![item(again, "Try again")];
-    if failed {
-        // The reply this try was meant to replace still stands, so the next one takes it over.
-        let replaced: Vec<Id> = earlier.iter().copied().chain(replaces(request_id)).collect();
-        items[0]["custom_id"] = custom_id(again, request, &replaced).into();
+    if form(request_id).is_some() {
+        return None;
     }
-    if !failed {
-        items.push(item(Pick::More, "Go into more detail"));
-        let mut remind = item(Pick::Remind, "Remind me tomorrow");
-        remind["description"] = "Here, at 9:00 AM".into();
-        items.push(remind);
-    }
-    let mut delete = item(Pick::Delete, "Delete reply");
-    delete["style"] = 2.into();
-    Some(json!({ "type": 1, "components": [{ "type": 25, "groups": [{ "label": "This reply", "components": items }, { "components": [delete] }] }] }))
+    // The reply this try was meant to replace still stands, so the next one takes it over.
+    let replaced: Vec<Id> = earlier.iter().copied().chain(replaces(request_id)).collect();
+    Some(json!({ "type": 1, "components": [
+        { "type": 2, "style": 2, "label": "Try again", "custom_id": custom_id("again", request, &replaced) },
+        { "type": 2, "style": 2, "label": "Delete", "custom_id": custom_id("delete", request, earlier) },
+    ] }))
 }
 
-fn custom_id(pick: Pick, request: Id, earlier: &[Id]) -> String {
-    let name = PICKS.iter().find(|(known, _)| *known == pick).map_or("", |(_, name)| name);
+fn custom_id(name: &str, request: Id, earlier: &[Id]) -> String {
     let mut id = format!("{name}:{request}");
-    if matches!(pick, Pick::Again | Pick::MoreAgain | Pick::Delete) {
-        for part in earlier {
-            let part = format!(":{part}");
-            if id.len() + part.len() <= CUSTOM_ID {
-                id.push_str(&part);
-            }
+    for part in earlier {
+        let part = format!(":{part}");
+        if id.len() + part.len() <= CUSTOM_ID {
+            id.push_str(&part);
         }
     }
     id
@@ -119,57 +100,41 @@ fn custom_id(pick: Pick, request: Id, earlier: &[Id]) -> String {
 
 fn read(custom_id: &str) -> Option<(Pick, Id, Vec<Id>)> {
     let mut parts = custom_id.split(':');
-    let name = parts.next()?;
-    let (pick, _) = PICKS.iter().find(|(_, known)| *known == name)?;
+    let pick = match parts.next()? {
+        "again" => Pick::Again,
+        "delete" => Pick::Delete,
+        _ => return None,
+    };
     let request = parts.next()?.parse().ok()?;
-    Some((*pick, request, parts.filter_map(|id| id.parse().ok()).collect()))
+    Some((pick, request, parts.filter_map(|id| id.parse().ok()).collect()))
 }
 
-/// Someone picked from a reply's menu.
-pub async fn on_pick(agents: Arc<Agents>, pick: Interaction) {
-    let app = agents.app();
-    let Some(InteractionData::MessageComponent(data)) = &pick.data else { return };
-    let (Some(user), Some(guild), Some(reply)) = (pick.author_id(), pick.guild_id, &pick.message) else { return };
-    let Some((what, request, earlier)) = read(&data.custom_id) else { return };
-    let (user, guild, channel, reply) = (user.get(), guild.get(), reply.channel_id.get(), reply.id.get());
-    crate::log(json!({ "event": "menu.picked", "pick": data.custom_id, "reply": reply, "user": user }));
-
-    let answer = |say: Option<String>| {
-        let answer = match say {
-            Some(say) => json!({ "type": 4, "data": { "allowed_mentions": { "parse": [] }, "content": say, "flags": PRIVATE } }),
-            None => json!({ "type": 6 }),
-        };
-        async move {
-            if let Err(error) = app.rest.answer_interaction(pick.id.get(), &pick.token, &answer).await {
-                crate::log(json!({ "event": "menu.unanswered", "reply": reply, "error": error.to_string() }));
-            }
-        }
+/// Someone pressed a button under a reply, or picked from the menu replies used to have.
+pub async fn on_pick(agents: &Arc<Agents>, used: &Used<'_>, reply: Id, custom_id: &str) {
+    let app = used.app;
+    let Some((pick, request, earlier)) = read(custom_id) else {
+        return used.say("I don't have that one anymore. Reply to me with what you'd like instead.").await;
     };
     let asker = app.db().author(&request.to_string()).await.ok().flatten().and_then(|author| author.author_id.parse::<Id>().ok());
-    match what {
-        Pick::Remind => answer(Some(remind(app, guild, channel, reply, user).await)).await,
+    match pick {
         Pick::Delete => {
-            let moderates = {
-                let cache = app.cache();
-                cache.guild(guild).is_some_and(|guild| app.maintainer_of(guild) == user || cache.can_moderate(guild, channel, user))
-            };
-            if asker != Some(user) && !moderates {
-                return answer(Some("Only whoever asked, or a moderator, can delete this reply.".to_owned())).await;
+            if asker != Some(used.user) && !used.moderates() {
+                return used.say("Only whoever asked, or a moderator, can delete this reply.").await;
             }
-            answer(None).await;
-            remove(app, channel, earlier.into_iter().chain([reply])).await;
+            used.accept().await;
+            remove(app, used.channel, earlier.into_iter().chain([reply])).await;
         }
-        Pick::Again | Pick::More | Pick::MoreAgain => {
+        Pick::Again => {
             // The turn acts with the asker's permissions, so only they can start it.
-            if asker != Some(user) {
-                return answer(Some("Only whoever asked can pick that. Reply to me with what you'd like instead.".to_owned())).await;
+            if asker != Some(used.user) {
+                return used.say("Only whoever asked can pick that. Reply to me with what you'd like instead.").await;
             }
-            let Some(turn) = request_id(what, request, reply, &earlier) else { return };
+            let turn = request_id(request, reply, &earlier);
             if !matches!(app.db().turn_status(&turn).await, Ok(None)) {
-                return answer(Some("I'm already on that one.".to_owned())).await;
+                return used.say("I'm already on that one.").await;
             }
-            answer(None).await;
-            if let Err(error) = agents.pick(guild, channel, request, &turn, what).await {
+            used.accept().await;
+            if let Err(error) = agents.again(used.guild, used.channel, request, &turn).await {
                 crate::log(json!({ "event": "menu.failed", "request": turn, "error": error }));
             }
         }
@@ -184,55 +149,6 @@ pub async fn remove(app: &App, channel: Id, messages: impl IntoIterator<Item = I
     }
 }
 
-/// Sets a reminder about a reply for 9:00 AM tomorrow where the person is, and says so.
-async fn remind(app: &App, guild: Id, channel: Id, reply: Id, user: Id) -> String {
-    let (posts, name) = {
-        let cache = app.cache();
-        let found = cache.guild(guild);
-        (found.is_some_and(|guild| cache.can_post(guild, channel, user)), found.and_then(|guild| guild.member_name(user)).unwrap_or_default().to_owned())
-    };
-    if !posts {
-        return "You can't post in this channel, so I can't remind you here.".to_owned();
-    }
-    let (guild, channel_id, user) = (guild.to_string(), channel.to_string(), user.to_string());
-    let prompt = format!("<@{user}> You asked me to bring this back up: https://discord.com/channels/{guild}/{channel_id}/{reply}");
-    let db = app.db();
-    let set = async {
-        let here = app.cache().readable(channel).narrow(channel);
-        if let Some(already) = db.schedules(&here).await?.into_iter().find(|schedule| schedule.prompt == prompt) {
-            return Ok(Some(already.due_at));
-        }
-        let zone = db.zone(&user).await?.map_or_else(|| app.config.time_zone.clone(), |(zone, _)| zone);
-        let now = now();
-        let due_at = db.tomorrow_at_nine(now, &zone).await?;
-        let new = crate::db::NewSchedule {
-            guild: &guild,
-            channel: &channel_id,
-            author_id: &user,
-            author_name: &name,
-            due_at,
-            every_ms: None,
-            prompt: &prompt,
-            watch: None,
-            expires_at: None,
-            pings: "",
-            follow_up: false,
-            post: true,
-            on_message: None,
-        };
-        Ok::<_, String>(db.add_schedule(&new, now).await?.map(|_| due_at))
-    };
-    match set.await {
-        // Discord shows the time in the reader's own zone.
-        Ok(Some(due)) => format!("I'll bring this up here <t:{}:F>.", due / 1000),
-        Ok(None) => "This server has as many reminders as I can keep. Ask me to cancel some first.".to_owned(),
-        Err(error) => {
-            crate::log(json!({ "event": "menu.unset", "reply": reply, "error": error }));
-            "I couldn't set that reminder. Try again in a minute.".to_owned()
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -240,36 +156,34 @@ mod tests {
     const ID: Id = 123456789012345678;
 
     #[test]
-    fn a_turn_from_the_menu_keeps_what_it_answers_and_replaces() {
-        let again = request_id(Pick::Again, ID, 7, &[5, 6]).unwrap();
+    fn a_second_try_keeps_what_it_answers_and_replaces() {
+        let again = request_id(ID, 7, &[5, 6]);
         assert_eq!((again.as_str(), answers(&again), replaces(&again)), ("123456789012345678~a7_5_6", Some(ID), vec![7, 5, 6]));
-        assert_eq!((picked(&again), mark(&again).as_deref()), (Some(Pick::Again), Some("a7")));
-        let more = request_id(Pick::More, ID, 7, &[]).unwrap();
-        assert_eq!((answers(&more), replaces(&more), picked(&more)), (Some(ID), Vec::new(), Some(Pick::More)));
+        assert_eq!((mark(&again).as_deref(), form(&again).is_none()), (Some("a7"), true));
         let plain = ID.to_string();
-        assert_eq!((answers(&plain), replaces(&plain), picked(&plain)), (Some(ID), Vec::new(), None));
-        assert_eq!(mark(&plain).as_deref(), Some("r123456789012345678"));
+        assert_eq!((answers(&plain), replaces(&plain), mark(&plain).as_deref()), (Some(ID), Vec::new(), Some("r123456789012345678")));
         assert_eq!((answers("s4.100.7_8"), mark("s4.100.7_8"), answers("0")), (None, None, None));
     }
 
     #[test]
-    fn the_menu_names_the_whole_reply_and_fits() {
-        let menu = row(&ID.to_string(), &[ID; 9], false).unwrap();
-        let groups = &menu["components"][0]["groups"];
-        assert_eq!(groups[0]["components"].as_array().unwrap().len(), 3);
-        let delete = groups[1]["components"][0]["custom_id"].as_str().unwrap();
+    fn a_forms_turn_names_who_filled_it_in() {
+        let ask = form_id(Form::AskPrivately, 5, ID, 7);
+        assert_eq!(ask, "5~p123456789012345678_7");
+        assert!(form(&ask) == Some((Form::AskPrivately, 7)) && asked_in_form(&ask) && replaces(&ask).is_empty());
+        assert_eq!((answers(&ask), mark(&ask).unwrap().len()), (Some(5), 19));
+        let change = form_id(Form::Change, 5, 6, 7);
+        assert!(form(&change) == Some((Form::Change, 7)) && !asked_in_form(&change));
+        assert!(form("5").is_none() && form("s4.100.7_8").is_none() && row(&ask, &[]).is_none());
+    }
+
+    #[test]
+    fn a_failure_offers_another_try_and_its_removal() {
+        let ids = |row: Value| [0, 1].map(|index| row["components"][index]["custom_id"].as_str().unwrap().to_owned());
+        let [_, delete] = ids(row(&ID.to_string(), &[ID; 9]).unwrap());
         assert!(delete.len() <= CUSTOM_ID);
-        assert_eq!(read(delete), Some((Pick::Delete, ID, vec![ID; 3])));
-        assert_eq!(read(groups[0]["components"][2]["custom_id"].as_str().unwrap()), Some((Pick::Remind, ID, Vec::new())));
-        assert_eq!(row(&ID.to_string(), &[], true).unwrap()["components"][0]["groups"][0]["components"].as_array().unwrap().len(), 1);
-        assert_eq!(row("s4.100.7", &[], false), None);
+        assert_eq!(read(&delete), Some((Pick::Delete, ID, vec![ID; 3])));
         // A failed second try still replaces the first reply when tried again, but deleting it doesn't take that reply.
-        let failed = row("1~a7_5", &[], true).unwrap();
-        let id = |group: usize| failed["components"][0]["groups"][group]["components"][0]["custom_id"].as_str().unwrap().to_owned();
-        assert_eq!((id(0).as_str(), id(1).as_str()), ("again:1:7:5", "delete:1"));
-        // Trying a fuller answer again asks for a fuller answer.
-        let more = row("1~m2", &[], false).unwrap();
-        assert_eq!(read(more["components"][0]["groups"][0]["components"][0]["custom_id"].as_str().unwrap()).unwrap().0, Pick::MoreAgain);
-        assert_eq!((read("other:1"), read("again")), (None, None));
+        assert_eq!(ids(row("1~a7_5", &[]).unwrap()), ["again:1:7:5", "delete:1"]);
+        assert_eq!((row("s4.100.7", &[]), read("more:1"), read("again")), (None, None, None));
     }
 }

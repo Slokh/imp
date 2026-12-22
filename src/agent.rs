@@ -14,9 +14,17 @@ use nanocode::{
 };
 use nanocode_sync::{FutureExt, StreamExt, unbounded};
 use serde_json::{Value, json};
-use twilight_model::channel::Message as DiscordMessage;
+use twilight_model::{
+    channel::{
+        Message as DiscordMessage,
+        message::{MessageReference, MessageReferenceType, MessageType},
+    },
+    user::User,
+    util::Timestamp,
+};
 
 use crate::{
+    actions,
     app::App,
     config::Model,
     db::{PendingTurn, TurnStatus},
@@ -184,6 +192,70 @@ pub struct Agents {
     /// Recent messages addressed to imp. Each gets its own turn, so a later turn's catch-up
     /// on the channel leaves them out rather than answering them a second time.
     asked: Mutex<VecDeque<String>>,
+    /// The forms whose answers are still to come, by request id.
+    answers: Mutex<HashMap<String, Arc<Answer>>>,
+}
+
+/// SUPPRESS_EMBEDS, as rest.rs sets on what it posts.
+const NO_EMBEDS: u64 = 1 << 2;
+
+/// What a turn came to.
+#[derive(Default)]
+struct Done {
+    text: String,
+    files: Vec<File>,
+    offer: Option<actions::Offer>,
+}
+
+/// How a form that asked something is answered: as Discord's reply to it, for the 15 minutes its token lasts.
+pub struct Answer {
+    pub application: Id,
+    pub token: String,
+    /// Only the asker sees it.
+    pub private: bool,
+    /// The question, shown above the answer since it was never a message.
+    pub lead: String,
+}
+
+/// What someone wrote in a form about a message.
+pub struct Filled<'a> {
+    pub guild: Id,
+    pub channel: Id,
+    pub about: Id,
+    pub user: &'a User,
+    pub interaction: Id,
+    pub text: &'a str,
+    /// What the prompt says about how they asked.
+    pub note: &'a str,
+    pub request_id: String,
+    /// The thread the turn runs in; that of the message's reply chain when None.
+    pub thread: Option<String>,
+    pub answer: Option<Answer>,
+}
+
+impl Filled<'_> {
+    /// What they wrote, as the reply it would have been.
+    fn message(&self, about: DiscordMessage) -> Result<DiscordMessage, String> {
+        let mut message = about.clone();
+        message.id = twilight_model::id::Id::new_checked(self.interaction).ok_or("bad interaction id")?;
+        message.guild_id = twilight_model::id::Id::new_checked(self.guild);
+        message.author = self.user.clone();
+        message.content = self.text.to_owned();
+        message.kind = MessageType::Reply;
+        message.timestamp = Timestamp::from_secs(now() / 1000).map_err(|error| error.to_string())?;
+        (message.edited_timestamp, message.member, message.poll, message.webhook_id) = (None, None, None, None);
+        (message.attachments, message.embeds, message.components) = (Vec::new(), Vec::new(), Vec::new());
+        (message.mentions, message.reactions, message.sticker_items, message.message_snapshots) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+        message.reference = Some(MessageReference {
+            channel_id: Some(about.channel_id),
+            fail_if_not_exists: None,
+            guild_id: message.guild_id,
+            kind: MessageReferenceType::Default,
+            message_id: Some(about.id),
+        });
+        message.referenced_message = Some(Box::new(about));
+        Ok(message)
+    }
 }
 
 #[derive(Clone)]
@@ -418,6 +490,7 @@ impl Agents {
             sessions: Mutex::new(HashMap::new()),
             intakes: Mutex::new(HashMap::new()),
             asked: Mutex::default(),
+            answers: Mutex::default(),
             store,
         })
     }
@@ -466,7 +539,7 @@ impl Agents {
                 asked.pop_front();
             }
         }
-        let (session, turn) = self.turn_for(&message, &stored).await;
+        let (session, turn) = self.turn_for(&message, &stored, None).await;
         let handle = self.session(&session, channel);
         let control = {
             let mut running = handle.running.lock().expect("running lock");
@@ -490,8 +563,8 @@ impl Agents {
         self.submit(channel, turn);
     }
 
-    /// The turn that answers a message, and the session of the reply chain it runs in.
-    async fn turn_for(&self, message: &DiscordMessage, stored: &crate::db::Message) -> (String, PendingTurn) {
+    /// The turn that answers a message, and the session of the reply chain (or the thread given) it runs in.
+    async fn turn_for(&self, message: &DiscordMessage, stored: &crate::db::Message, thread: Option<String>) -> (String, PendingTurn) {
         let channel = message.channel_id.get();
         let ancestors = match stored.reply_to.as_deref() {
             Some(parent) => self.app.db().ancestors(parent).await.unwrap_or_default(),
@@ -500,26 +573,46 @@ impl Agents {
         // A chain through something imp said on its own goes on in the session it said it in.
         let above: Vec<String> = stored.reply_to.iter().cloned().chain(ancestors.iter().map(|above| above.id.clone())).collect();
         let joined = if above.is_empty() { None } else { self.app.db().joined_thread(&above).await.ok().flatten() };
-        let thread = joined.unwrap_or_else(|| thread_root(&stored.id, stored.reply_to.as_deref(), &ancestors));
+        let thread = thread.or(joined).unwrap_or_else(|| thread_root(&stored.id, stored.reply_to.as_deref(), &ancestors));
         let session = self.session_of(channel, &thread);
         self.app.place(&session, channel, &thread);
         let (prompt, images) = self.prompt(message, stored, &session, &ancestors).await;
         (session, PendingTurn { channel_id: channel.to_string(), images, prompt, request_id: stored.id.clone(), thread_id: thread })
     }
 
-    /// Answers a message again, for something picked in a reply's menu (menu.rs).
-    pub async fn pick(self: &Arc<Self>, guild: Id, channel: Id, message: Id, request_id: &str, pick: menu::Pick) -> Result<(), String> {
+    /// Answers a message again, for someone who pressed Try again (menu.rs).
+    pub async fn again(self: &Arc<Self>, guild: Id, channel: Id, message: Id, request_id: &str) -> Result<(), String> {
         let mut message = self.app.rest.message(channel, message).await.map_err(|error| error.to_string())?;
         // Discord leaves the server out of a message it is asked for.
         message.guild_id = twilight_model::id::Id::new_checked(guild);
         let stored = self.app.cache().convert(&message);
-        let (_, turn) = self.turn_for(&message, &stored).await;
-        let turn = PendingTurn { prompt: format!("{}\n{}", turn.prompt, menu::note(pick)), request_id: request_id.to_owned(), ..turn };
+        let (_, turn) = self.turn_for(&message, &stored, None).await;
+        let turn = PendingTurn { prompt: format!("{}\n{}", turn.prompt, menu::AGAIN), request_id: request_id.to_owned(), ..turn };
         // Two quick clicks can both get this far; only the first starts it.
         if self.app.db().start_turn(&turn, now()).await? {
             self.submit(channel, turn);
         }
         Ok(())
+    }
+
+    /// Starts a turn from what someone wrote in a form (actions.rs), as if they had replied to the message it's about.
+    pub async fn filled(self: &Arc<Self>, filled: Filled<'_>) -> Result<(), String> {
+        let about = self.app.rest.message(filled.channel, filled.about).await.map_err(|error| error.to_string())?;
+        let message = filled.message(about)?;
+        let stored = self.app.cache().convert(&message);
+        let (_, turn) = self.turn_for(&message, &stored, filled.thread).await;
+        let turn = PendingTurn { prompt: format!("{}\n{}", turn.prompt, filled.note), request_id: filled.request_id, ..turn };
+        if let Some(answer) = filled.answer {
+            self.answers.lock().expect("answers lock").insert(turn.request_id.clone(), Arc::new(answer));
+        }
+        if self.app.db().start_turn(&turn, now()).await? {
+            self.submit(filled.channel, turn);
+        }
+        Ok(())
+    }
+
+    fn answer(&self, request_id: &str) -> Option<Arc<Answer>> {
+        self.answers.lock().expect("answers lock").get(request_id).cloned()
     }
 
     /// Starts a turn nobody asked for, about a message in a conversation (hangout.rs). It sees
@@ -566,14 +659,13 @@ impl Agents {
     /// fails or the moment has passed, nothing is posted.
     async fn hang_out(self: &Arc<Self>, session: &str, channel: Id, target: Id, turn: &PendingTurn, live: &mut Option<Live>, running: &Mutex<Running>) {
         let since = now();
-        let silent = (String::new(), Vec::new());
-        let (text, files) = match self.run(&self.runtime, session, &turn.request_id, turn, live, running).await {
-            Ok((text, _)) if hangout::passed(&text) => silent,
-            Ok((text, files)) => match hangout::still_welcome(self, channel, since, &text).await {
-                Ok(()) => (text, files),
+        let Done { text, files, .. } = match self.run(&self.runtime, session, &turn.request_id, turn, live, running).await {
+            Ok(done) if hangout::passed(&done.text) => Done::default(),
+            Ok(done) => match hangout::still_welcome(self, channel, since, &done.text).await {
+                Ok(()) => done,
                 Err(skip) => {
                     crate::log(json!({ "event": "hangout.dropped", "channel": channel, "request": turn.request_id, "skip": skip.as_str() }));
-                    silent
+                    Done::default()
                 }
             },
             Err(error) => {
@@ -582,10 +674,10 @@ impl Agents {
                 if let Some(open) = live.take() {
                     let _ = open.agent.shutdown().await;
                 }
-                silent
+                Done::default()
             }
         };
-        let posted = self.deliver(channel, &turn.request_id, &text, files, false).await.unwrap_or_default();
+        let posted = self.deliver(channel, &turn.request_id, &text, files, Buttons::None).await.unwrap_or_default();
         hangout::finished(self, channel, target, turn, &posted).await;
     }
 
@@ -596,8 +688,8 @@ impl Agents {
         };
         for turn in pending {
             let Ok(channel) = turn.channel_id.parse::<Id>() else { continue };
-            // The moment a turn nobody asked for was about is gone.
-            if unprompted(&turn.request_id).is_some() {
+            // The moment a turn nobody asked for was about is gone, and so is what an answer to a form is posted with.
+            if unprompted(&turn.request_id).is_some() || menu::asked_in_form(&turn.request_id) {
                 let _ = self.app.db().undelivered_turn(&turn.request_id, &turn.channel_id, "cut short by a restart", now()).await;
                 continue;
             }
@@ -664,7 +756,8 @@ impl Agents {
                 continue;
             }
 
-            let typing = self.typing(channel);
+            // Discord itself shows that an answer to a form is on its way.
+            let typing = (!menu::asked_in_form(&turn.request_id)).then(|| self.typing(channel));
             let (eyes, eyed) = self.eyes(channel, &turn.request_id);
             let mut outcome = self.run(&self.runtime, &session, &turn.request_id, &turn, &mut live, &running).await;
             // A failed turn leaves its durable operation unfinished, and nanocode then refuses every
@@ -692,7 +785,9 @@ impl Agents {
                 }
                 outcome = self.fresh(channel, &turn, &running, why).await.map_err(|again| format!("{error}; then {again}"));
             }
-            typing.abort();
+            if let Some(typing) = typing {
+                typing.abort();
+            }
             eyes.abort();
             if eyed.load(std::sync::atomic::Ordering::SeqCst)
                 && let Some(request) = menu::answers(&turn.request_id)
@@ -700,7 +795,7 @@ impl Agents {
                 let _ = self.app.rest.unreact(channel, request, "👀").await;
             }
             let failed = outcome.as_ref().err().cloned();
-            let (text, files) = match outcome {
+            let Done { text, files, offer } = match outcome {
                 Ok(done) => done,
                 Err(error) => {
                     crate::log(json!({ "event": "turn.failed", "session": session, "channel": channel, "request": turn.request_id, "error": error }));
@@ -708,10 +803,15 @@ impl Agents {
                     if let Some(open) = live.take() {
                         let _ = open.agent.shutdown().await;
                     }
-                    (failed_reply(&error).to_owned(), Vec::new())
+                    Done { text: failed_reply(&error).to_owned(), ..Done::default() }
                 }
             };
-            let posted = self.deliver(channel, &turn.request_id, &text, files, failed.is_some()).await;
+            let buttons = match (&failed, &offer) {
+                (Some(_), _) => Buttons::Failed,
+                (None, Some(offer)) => Buttons::Row(actions::offer_row(offer)),
+                (None, None) => Buttons::None,
+            };
+            let posted = self.deliver(channel, &turn.request_id, &text, files, buttons).await;
             if failed.is_none() && posted.as_ref().is_ok_and(|posted| !posted.is_empty()) {
                 menu::remove(&self.app, channel, menu::replaces(&turn.request_id)).await;
             }
@@ -742,7 +842,7 @@ impl Agents {
         let eyed = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let app = Arc::clone(&self.app);
         let flag = Arc::clone(&eyed);
-        let request = menu::answers(request);
+        let request = menu::answers(request).filter(|_| !menu::asked_in_form(request));
         let handle = nanocode_executor::spawn(async move {
             let Some(request) = request else { return };
             nanocode_executor::sleep(EYES).await;
@@ -816,14 +916,14 @@ impl Agents {
             let _ = open.agent.shutdown().await;
         }
         self.app.forget_workspace(&session);
-        outcome.map(|(reply, _)| reply)
+        outcome.map(|done| done.text)
     }
 
     /// Answers a turn in a fresh session after its own can't go on: the chain moves to a new
     /// generation, so later turns start fresh too. A refused turn runs on the fallback model when
     /// one is set, an overloaded one on the same model through OpenRouter, and a session that won't
     /// resume runs again on the main one.
-    async fn fresh(self: &Arc<Self>, channel: Id, turn: &PendingTurn, running: &Mutex<Running>, why: Fresh) -> Result<(String, Vec<File>), String> {
+    async fn fresh(self: &Arc<Self>, channel: Id, turn: &PendingTurn, running: &Mutex<Running>, why: Fresh) -> Result<Done, String> {
         let generation = self.app.next_generation(channel, &turn.thread_id).await;
         let (runtime, model) = match (&why, &self.fallback, &self.backup) {
             (Fresh::Refused, Some((runtime, model)), _) => (runtime, model.as_str()),
@@ -855,8 +955,9 @@ impl Agents {
         turn: &PendingTurn,
         live: &mut Option<Live>,
         running: &Mutex<Running>,
-    ) -> Result<(String, Vec<File>), String> {
+    ) -> Result<Done, String> {
         let joining = unprompted(&turn.request_id);
+        let form = menu::form(&turn.request_id);
         let request: Id = menu::answers(&turn.request_id).or(joining).unwrap_or_default();
         let channel: Id = turn.channel_id.parse().unwrap_or_default();
         if live.is_none() {
@@ -865,7 +966,7 @@ impl Agents {
         let Live { agent, events } = live.as_mut().expect("opened");
         while events.try_recv().is_some() {}
 
-        let state = self.app.begin(session, channel, request, joining.is_some()).map_err(|error| error.to_string())?;
+        let state = self.app.begin(session, channel, request, form.map(|(_, asker)| asker), joining.is_some()).map_err(|error| error.to_string())?;
         let mut seen = Seen::default();
         let outcome = async {
             let prompt = input(&turn.prompt, &turn.images);
@@ -919,7 +1020,10 @@ impl Agents {
             }
         }
         self.app.end(session);
-        Ok((outcome?, state.take_files()))
+        // Nobody else could see what a private answer's buttons did, and a schedule's own turn has nobody asking.
+        let offered = request != 0 && !matches!(form, Some((menu::Form::AskPrivately, _)));
+        let offer = if offered { actions::offer(&state.made.lock().expect("made lock")) } else { None };
+        Ok(Done { text: outcome?, files: state.take_files(), offer })
     }
 
     async fn open(&self, runtime: &Nanocode, session: &str) -> Result<Live, String> {
@@ -947,6 +1051,18 @@ impl Agents {
     /// reply to the message it answers (which pings no one when nobody asked), or for a scheduled turn a new message that may ping only the
     /// person who scheduled it and the people it names.
     async fn post(&self, channel: Id, request_id: &str, body: Value, post: &Post<'_>, files: &[File], nonce: &str) -> Result<Option<Id>, String> {
+        if let Some(answer) = self.answer(request_id) {
+            let mut payload = json!({ "allowed_mentions": { "parse": [] } });
+            for (field, value) in body.as_object().into_iter().flatten() {
+                payload[field] = value.clone();
+            }
+            // Only the first answers the form itself, which already says who sees it.
+            let private = if answer.private && !post.first { actions::PRIVATE } else { 0 };
+            payload["flags"] = (payload["flags"].as_u64().unwrap_or(0) | NO_EMBEDS | private).into();
+            let sent =
+                self.app.rest.answer_deferred(answer.application, &answer.token, post.first, &payload, files).await.map_err(|error| error.to_string())?;
+            return Ok(sent["id"].as_str().and_then(|id| id.parse().ok()));
+        }
         let answers = menu::answers(request_id).filter(|_| post.first);
         let users = if post.first { scheduled_mentions(request_id) } else { Vec::new() };
         // Discord posts one message per nonce for a few minutes, so a reply sent again after a restart doesn't appear twice.
@@ -966,10 +1082,16 @@ impl Agents {
     }
 
     /// Posts a turn's reply and keeps whether all of it reached Discord; the error is Discord's refusal.
-    async fn deliver(&self, channel: Id, request: &str, text: &str, mut files: Vec<File>, failed: bool) -> Result<Vec<Id>, String> {
-        let text = fix_links(&self.app, &text::strip_prompt_tags(text)).await;
+    async fn deliver(&self, channel: Id, request: &str, text: &str, mut files: Vec<File>, buttons: Buttons) -> Result<Vec<Id>, String> {
+        let mut text = fix_links(&self.app, &text::strip_prompt_tags(text)).await;
+        if let Some(answer) = self.answer(request) {
+            // The form waits for something, even when there is nothing to add.
+            let said = if text.trim().is_empty() && files.is_empty() { "Done." } else { text.trim() };
+            text = format!("{}\n{said}", answer.lead);
+        }
         components::name_images(&mut files);
-        let posted = post_parts(&components::parts(&text), &files, &nonce(request), &Reply { agents: self, channel, request, failed }).await;
+        let posted = post_parts(&components::parts(&text), &files, &nonce(request), &Reply { agents: self, channel, request, buttons }).await;
+        self.answers.lock().expect("answers lock").remove(request);
         let db = self.app.db();
         let saved = match &posted {
             Ok(_) => db.finish_turn(request, &channel.to_string(), TurnStatus::Delivered, now()).await,
@@ -994,6 +1116,7 @@ impl Agents {
 
     async fn tick(self: &Arc<Self>) {
         let now = now();
+        crate::awaited::tick(&self.app, now).await;
         let due = match self.app.db().due_schedules(now).await {
             Ok(due) => due,
             Err(error) => return crate::log(json!({ "event": "schedule.unread", "error": error })),
@@ -1087,12 +1210,18 @@ impl Agents {
         // Discord takes a nonce of at most 25 characters: keep the end, where the occasion makes it unique.
         let nonce = format!("t{}x{occasion}", schedule.id);
         let nonce = &nonce[nonce.len().saturating_sub(25)..];
-        let payload = json!({
+        let mut payload = json!({
             "allowed_mentions": { "parse": [], "users": users },
             "content": schedule.prompt,
             "enforce_nonce": true,
             "nonce": nonce,
         });
+        if schedule.every_ms.is_none()
+            && schedule.on_message.is_none()
+            && let Some(row) = actions::reminder_row(&schedule.prompt)
+        {
+            payload["components"] = json!([row]);
+        }
         match self.app.rest.send(channel, &payload, &[]).await {
             Ok(_) => {
                 crate::log(json!({ "event": "schedule.posted", "schedule": schedule.id }));
@@ -1489,7 +1618,7 @@ fn next_run(due: i64, every: i64, now: i64) -> i64 {
     if next > now { next } else { next + every * ((now - next) / every + 1) }
 }
 
-/// One part of a reply. The first answers the request; the rest follow it, and the last carries the menu.
+/// One part of a reply. The first answers the request; the rest follow it, and the last carries any buttons.
 struct Post<'a> {
     content: &'a str,
     files: &'a [File],
@@ -1510,18 +1639,29 @@ struct Reply<'a> {
     agents: &'a Agents,
     channel: Id,
     request: &'a str,
-    /// The reply only says the turn failed.
-    failed: bool,
+    buttons: Buttons,
+}
+
+/// What goes under a reply. Most have nothing to press.
+enum Buttons {
+    None,
+    /// The reply only says the turn failed: Try again and Delete, which name its messages.
+    Failed,
+    Row(Value),
 }
 
 impl Poster for Reply<'_> {
     async fn send(&self, post: Post<'_>) -> Result<Vec<Id>, String> {
-        let menu = if post.last { menu::row(self.request, post.earlier, self.failed) } else { None };
-        if let Some(components) = components::rich(post.content, post.files, menu) {
+        let buttons = match &self.buttons {
+            Buttons::Failed if post.last => menu::row(self.request, post.earlier),
+            Buttons::Row(row) if post.last => Some(row.clone()),
+            _ => None,
+        };
+        if let Some(components) = components::rich(post.content, post.files, buttons.as_ref()) {
             let body = json!({ "components": components, "flags": components::FLAG });
             match self.agents.post(self.channel, self.request, body, &post, post.files, &post.nonce).await {
                 Ok(posted) => return Ok(posted.into_iter().collect()),
-                // The words matter more than the menu, so they go out plain.
+                // The words matter more than how they look, so they go out plain.
                 Err(error) => crate::log(json!({ "event": "components.refused", "request": self.request, "files": post.files.len(), "error": error })),
             }
         }
@@ -1531,7 +1671,10 @@ impl Poster for Reply<'_> {
         }
         let mut posted = Vec::new();
         for (index, piece) in pieces.iter().enumerate() {
-            let body = json!({ "content": piece });
+            let mut body = json!({ "content": piece });
+            if let Some(row) = buttons.as_ref().filter(|_| index + 1 == pieces.len()) {
+                body["components"] = json!([row]);
+            }
             let (part, files, nonce) = match index {
                 0 => (&post, post.files, post.nonce.clone()),
                 _ => (
@@ -1653,7 +1796,7 @@ mod tests {
     #[test]
     fn unprompted_requests_name_their_message() {
         assert_eq!((unprompted("a42"), unprompted("42"), unprompted("s4.2.1")), (Some(42), None, None));
-        // No menu, no eyes and no ping: they go by who asked.
+        // No buttons, no eyes and no ping: they go by who asked.
         assert_eq!(menu::answers("a42"), None);
     }
 
@@ -1673,8 +1816,8 @@ mod tests {
     impl<F: Fn(&Post<'_>) -> bool + Sync> Poster for Fake<F> {
         async fn send(&self, post: Post<'_>) -> Result<Vec<Id>, String> {
             let mut tried = self.tried.lock().unwrap();
-            let menu = if post.last { format!(" menu after {:?}", post.earlier) } else { String::new() };
-            tried.push(format!("{} {} {}{menu}", post.nonce, post.files.len(), post.content));
+            let last = if post.last { format!(" last after {:?}", post.earlier) } else { String::new() };
+            tried.push(format!("{} {} {}{last}", post.nonce, post.files.len(), post.content));
             if (self.refuse)(&post) { Err("403".to_owned()) } else { Ok(vec![tried.len() as Id]) }
         }
     }
@@ -1691,7 +1834,7 @@ mod tests {
     fn a_reply_discord_refuses_is_not_delivered() {
         nanocode_executor::Runtime::new().unwrap().block_on(async {
             let (tried, ended) = posting(&["one", "two"], &[], |_| false).await;
-            assert_eq!((tried, ended), (vec!["n 0 one".into(), "n-1 0 two menu after [1]".into()], Ok(vec![1, 2])));
+            assert_eq!((tried, ended), (vec!["n 0 one".into(), "n-1 0 two last after [1]".into()], Ok(vec![1, 2])));
             // Nothing after a refused part goes out on its own.
             let (tried, ended) = posting(&["one", "two"], &[], |post| post.first).await;
             assert_eq!((tried, ended), (vec!["n 0 one".into()], Err("403".into())));
@@ -1706,7 +1849,7 @@ mod tests {
         nanocode_executor::Runtime::new().unwrap().block_on(async {
             let (tried, ended) = posting(&["one"], &["big.png"], |post| !post.files.is_empty()).await;
             assert_eq!((tried.len(), tried[1].as_str(), ended), (3, "n 0 one", Ok(vec![2, 3])));
-            assert!(tried[2].starts_with("n-f 0 (Discord would not take big.png") && tried[2].ends_with("menu after [2]"));
+            assert!(tried[2].starts_with("n-f 0 (Discord would not take big.png") && tried[2].ends_with("last after [2]"));
             let (tried, ended) = posting(&[], &["big.png"], |post| !post.files.is_empty()).await;
             assert_eq!((tried.len(), ended), (2, Ok(vec![2])));
             let (tried, ended) = posting(&["one"], &["big.png"], |_| true).await;

@@ -1,9 +1,10 @@
 use std::collections::{HashMap, HashSet};
 
+use serde_json::Value;
 use twilight_model::{
     channel::{
         Channel, ChannelType, Message,
-        message::sticker::StickerFormatType,
+        message::{Embed, MessageReferenceType, sticker::StickerFormatType},
         permission_overwrite::{PermissionOverwrite, PermissionOverwriteType},
     },
     gateway::{event::DispatchEvent, payload::incoming::GuildCreate},
@@ -255,27 +256,43 @@ impl Cache {
             .or_else(|| guild.and_then(|guild| guild.members.get(&message.author.id.get())).map(|person| person.name.clone()))
             .unwrap_or_else(|| user_name(&message.author));
 
+        let forwarded = forwarded(message);
+        let mut content = with_previews(self.clean(guild, message, &message.content), &message.embeds);
+        for snapshot in &forwarded {
+            let text = with_previews(self.clean(guild, message, &snapshot.content), &snapshot.embeds);
+            if !content.is_empty() {
+                content.push('\n');
+            }
+            content.push_str(&format!("[forwarded message] {text}"));
+        }
+
         db::Message {
             attachments: message
                 .attachments
                 .iter()
                 .map(|file| db::Attachment { kind: file.content_type.clone(), name: file.filename.clone(), size: file.size, url: file.url.clone() })
+                .chain(forwarded.iter().flat_map(|snapshot| snapshot.attachments.iter().cloned()))
                 .collect(),
             author_id: message.author.id.to_string(),
             author_name,
             bot: message.author.bot,
             channel_id: message.channel_id.to_string(),
-            content: with_previews(self.clean(guild, message), message),
+            content,
             created_at: message.timestamp.as_micros() / 1000,
             guild_id: message.guild_id.map(|id| id.to_string()),
             id: message.id.to_string(),
-            reply_to: message.reference.as_ref().and_then(|reference| reference.message_id).map(|id| id.to_string()),
+            reply_to: message
+                .reference
+                .as_ref()
+                .filter(|reference| reference.kind == MessageReferenceType::Default)
+                .and_then(|reference| reference.message_id)
+                .map(|id| id.to_string()),
         }
     }
 
-    fn clean(&self, guild: Option<&Guild>, message: &Message) -> String {
-        let mut out = String::with_capacity(message.content.len());
-        let mut rest = message.content.as_str();
+    fn clean(&self, guild: Option<&Guild>, message: &Message, text: &str) -> String {
+        let mut out = String::with_capacity(text.len());
+        let mut rest = text;
         while let Some(start) = rest.find('<') {
             out.push_str(&rest[..start]);
             rest = &rest[start..];
@@ -308,10 +325,9 @@ impl Cache {
         out
     }
 
-    /// Whether this person may create server events (Create Events or Manage Events).
+    /// Whether this person may create server events (Create Events counts as Manage Events, see gateway.rs).
     pub fn can_make_events(&self, guild: &Guild, channel_id: Id, user_id: Id) -> bool {
-        let create = Permissions::from_bits_retain(1 << 44);
-        self.allows(guild, channel_id, user_id, create) || self.allows(guild, channel_id, user_id, Permissions::MANAGE_EVENTS)
+        self.allows(guild, channel_id, user_id, Permissions::MANAGE_EVENTS)
     }
 
     pub fn can_read(&self, guild: &Guild, channel_id: Id, user_id: Id) -> bool {
@@ -472,15 +488,8 @@ pub struct Carried {
 const CARRIED_EMOJIS: usize = 8;
 
 pub fn carried(message: &Message) -> Vec<Carried> {
-    let forwarded: Vec<Carried> = message
-        .message_snapshots
-        .iter()
-        .filter_map(|snapshot| serde_json::to_value(snapshot).ok())
-        .flat_map(|snapshot| snapshot["message"]["attachments"].as_array().cloned().unwrap_or_default())
-        .filter_map(|file| Some(Carried { name: file["filename"].as_str()?.to_owned(), url: file["url"].as_str()?.to_owned() }))
-        .collect();
     let mut files: Vec<Carried> = message.attachments.iter().map(|file| Carried { name: file.filename.clone(), url: file.url.clone() }).collect();
-    files.extend(forwarded);
+    files.extend(forwarded(message).into_iter().flat_map(|snapshot| snapshot.attachments).map(|file| Carried { name: file.name, url: file.url }));
     for (name, id) in custom_emojis(&message.content).into_iter().take(CARRIED_EMOJIS) {
         files.push(Carried { name: format!("emoji-{name}.png"), url: format!("https://cdn.discordapp.com/emojis/{id}.png") });
     }
@@ -524,8 +533,37 @@ pub fn avatar_url(guild: Id, member: &serde_json::Value) -> Option<String> {
     })
 }
 
-fn with_previews(mut content: String, message: &Message) -> String {
-    for embed in &message.embeds {
+/// A message someone forwarded: Discord sends its words and files, not who wrote it.
+struct Forwarded {
+    content: String,
+    embeds: Vec<Embed>,
+    attachments: Vec<db::Attachment>,
+}
+
+/// twilight keeps a snapshot's fields to itself, so they're read from its JSON.
+fn forwarded(message: &Message) -> Vec<Forwarded> {
+    let read = |snapshot| {
+        let mut snapshot: Value = serde_json::to_value(snapshot).ok()?;
+        let message = &mut snapshot["message"];
+        let file = |file: &Value| {
+            Some(db::Attachment {
+                kind: file["content_type"].as_str().map(str::to_owned),
+                name: file["filename"].as_str()?.to_owned(),
+                size: file["size"].as_u64().unwrap_or(0),
+                url: file["url"].as_str()?.to_owned(),
+            })
+        };
+        Some(Forwarded {
+            content: message["content"].as_str().unwrap_or_default().to_owned(),
+            attachments: message["attachments"].as_array().into_iter().flatten().filter_map(file).collect(),
+            embeds: serde_json::from_value(message["embeds"].take()).unwrap_or_default(),
+        })
+    };
+    message.message_snapshots.iter().filter_map(read).collect()
+}
+
+fn with_previews(mut content: String, embeds: &[Embed]) -> String {
+    for embed in embeds {
         let parts: Vec<&str> = [embed.title.as_deref(), embed.description.as_deref()].into_iter().flatten().filter(|part| !part.trim().is_empty()).collect();
         if parts.is_empty() {
             continue;
@@ -711,6 +749,21 @@ mod tests {
         assert_eq!(files.len(), 1);
         assert_eq!(files[0].name, "emoji-dance.png");
         assert_eq!(files[0].url, "https://cdn.discordapp.com/emojis/456.png");
+    }
+
+    #[test]
+    fn a_forward_brings_its_words_and_files() {
+        let mut sent = message("look", &[]);
+        sent.message_snapshots = serde_json::from_value(json!([{ "message": {
+            "type": 0, "content": "the old mill", "embeds": [], "timestamp": "2026-12-01T12:00:00.000000+00:00", "edited_timestamp": null,
+            "flags": 0, "mentions": [], "mention_roles": [],
+            "attachments": [{ "id": "7", "filename": "mill.png", "size": 3, "url": "https://x.test/mill.png", "proxy_url": "https://x.test/mill.png", "content_type": "image/png" }],
+        } }]))
+        .unwrap();
+        let found = forwarded(&sent);
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].content, "the old mill");
+        assert_eq!((found[0].attachments[0].name.as_str(), found[0].attachments[0].size), ("mill.png", 3));
     }
 
     #[test]

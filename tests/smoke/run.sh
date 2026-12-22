@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Runs real model turns through the imp binary against a fake Discord gateway and REST API.
 # Needs ANTHROPIC_API_KEY, DATABASE_URL (an empty Postgres database) and Node. Exits non-zero if a reply does not arrive.
-# MODE=menu checks the reply menu, and MODE=hangout joining a conversation unasked, with canned model
+# MODE=buttons checks the Apps menu, buttons, polls and events, and MODE=hangout joining a conversation unasked, with canned model
 # replies instead, which need no key and cost nothing. MODE=hangout also needs psql.
 set -euo pipefail
 mode=${MODE:-}
@@ -13,10 +13,10 @@ port=${PORT:-7979}
 PORT=$port node fake-discord.mjs > "$data/discord.log" &
 fake=$!
 sleep 1
-if [ "$mode" = menu ] || [ "$mode" = hangout ]; then
+if [ "$mode" = buttons ] || [ "$mode" = hangout ]; then
   export ANTHROPIC_API_KEY=none IMP_ANTHROPIC_URL="http://127.0.0.1:$port/v1/messages"
 fi
-[ "$mode" = menu ] && export IMP_NOTICER_MODEL=off
+[ "$mode" = buttons ] && export IMP_NOTICER_MODEL=off
 if [ "$mode" = hangout ]; then
   psql "$DATABASE_URL" -qc "CREATE SCHEMA IF NOT EXISTS imp; CREATE TABLE IF NOT EXISTS imp.settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
     INSERT INTO imp.settings VALUES ('ambient', '10:on 11:on 12:on')"
@@ -28,5 +28,5 @@ status=0
 wait $fake || status=$?
 kill $imp 2>/dev/null || true
 cat "$data/discord.log"
-grep -E 'turn\.|hangout\.|fatal|unreadable' "$data/imp.log" || true
+grep -E 'turn\.|hangout\.|action\.|awaited\.|announced|commands\.|fatal|unreadable' "$data/imp.log" || true
 exit $status

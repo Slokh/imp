@@ -91,7 +91,7 @@ pub struct PendingTurn {
 
 pub type Result<T> = std::result::Result<T, String>;
 
-const SCHEMA: [&str; 67] = [
+const SCHEMA: [&str; 68] = [
     "CREATE TABLE IF NOT EXISTS messages (
        id TEXT PRIMARY KEY,
        guild_id TEXT,
@@ -270,7 +270,25 @@ const SCHEMA: [&str; 67] = [
     "ALTER TABLE chimes ADD COLUMN IF NOT EXISTS user_id TEXT NOT NULL DEFAULT ''",
     "ALTER TABLE chimes ADD COLUMN IF NOT EXISTS emoji TEXT NOT NULL DEFAULT ''",
     "ALTER TABLE chimes ADD COLUMN IF NOT EXISTS cost_usd DOUBLE PRECISION NOT NULL DEFAULT 0",
+    // imp's own polls and events, until one closes or starts (awaited.rs).
+    "CREATE TABLE IF NOT EXISTS awaited (id TEXT PRIMARY KEY, poll BOOLEAN NOT NULL, guild_id TEXT NOT NULL, channel_id TEXT NOT NULL, author_id TEXT NOT NULL, due_at BIGINT NOT NULL, plan BOOLEAN NOT NULL)",
 ];
+
+/// A poll or event of imp's that it comes back to when it closes or starts.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Awaited {
+    /// The poll's message, or the event.
+    pub id: String,
+    pub poll: bool,
+    pub guild_id: String,
+    /// Where to say it.
+    pub channel_id: String,
+    /// Who asked for it.
+    pub author_id: String,
+    pub due_at: i64,
+    /// A poll about something people will do together, so its winner can become an event.
+    pub plan: bool,
+}
 
 /// Schedules one server may keep at once.
 pub const SCHEDULES: usize = 25;
@@ -1277,6 +1295,47 @@ impl Db {
     /// Drops a schedule that ended (a watch that fired or expired); false when it was already gone.
     pub async fn end_schedule(&self, id: &str) -> Result<bool> {
         Ok(!self.query(SqlAccess::Write, "imp.drop_schedule", "DELETE FROM schedules WHERE id::text = $1 RETURNING id::text", &[id]).await?.is_empty())
+    }
+
+    /// Keeps a poll or event to come back to; saving one again moves its time.
+    pub async fn save_awaited(&self, awaited: &Awaited) -> Result<()> {
+        self.query(
+            SqlAccess::Write,
+            "imp.save_awaited",
+            "INSERT INTO awaited (id, poll, guild_id, channel_id, author_id, due_at, plan) VALUES ($1, $2::boolean, $3, $4, $5, $6::bigint, $7::boolean)
+             ON CONFLICT (id) DO UPDATE SET due_at = excluded.due_at",
+            &[
+                &awaited.id,
+                &awaited.poll.to_string(),
+                &awaited.guild_id,
+                &awaited.channel_id,
+                &awaited.author_id,
+                &awaited.due_at.to_string(),
+                &awaited.plan.to_string(),
+            ],
+        )
+        .await
+        .map(drop)
+    }
+
+    pub async fn due_awaited(&self, now: i64) -> Result<Vec<Awaited>> {
+        const SQL: &str = "SELECT id, poll::text, guild_id, channel_id, author_id, due_at::text, plan::text FROM awaited WHERE due_at <= $1::bigint ORDER BY awaited.due_at LIMIT 20";
+        let rows = self.query(SqlAccess::Read, "imp.due_awaited", SQL, &[&now.to_string()]).await?;
+        let awaited = |row: &SqlRow| Awaited {
+            id: text(row, 0),
+            poll: text(row, 1) == "true",
+            guild_id: text(row, 2),
+            channel_id: text(row, 3),
+            author_id: text(row, 4),
+            due_at: number(row, 5).unwrap_or(0),
+            plan: text(row, 6) == "true",
+        };
+        Ok(rows.iter().map(awaited).collect())
+    }
+
+    /// Lets go of a poll or event; true for the one caller that then speaks about it.
+    pub async fn claim_awaited(&self, id: &str) -> Result<bool> {
+        Ok(!self.query(SqlAccess::Write, "imp.claim_awaited", "DELETE FROM awaited WHERE id = $1 RETURNING id", &[id]).await?.is_empty())
     }
 
     /// Keeps a turn as pending; false when it was already started.

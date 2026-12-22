@@ -10,8 +10,8 @@ const out = (line) => console.log(JSON.stringify({ t: Date.now() - started, ...l
 const bot = { id: '900', username: 'imp', global_name: null, discriminator: '0', avatar: null, public_flags: 0, bot: true }
 const sam = { id: '101', username: 'sam', global_name: 'Sam', discriminator: '0', avatar: null, public_flags: 0 }
 const alex = { id: '102', username: 'alex', global_name: 'Alex', discriminator: '0', avatar: null, public_flags: 0 }
-const VIEW = 1n << 10n, SEND = 1n << 11n, HISTORY = 1n << 16n, REACT = 1n << 6n
-const everyone = (VIEW | SEND | HISTORY | REACT).toString()
+const VIEW = 1n << 10n, SEND = 1n << 11n, HISTORY = 1n << 16n, REACT = 1n << 6n, EVENTS = 1n << 44n
+const everyone = (VIEW | SEND | HISTORY | REACT | EVENTS).toString()
 
 const role = (id, name, permissions) => ({ id, name, permissions, color: 0, hoist: false, managed: false, mentionable: false, position: 0, flags: 0, icon: null, unicode_emoji: null })
 const channel = (id, name, overwrites = []) => ({ id, name, type: 0, guild_id: '1', position: 0, permission_overwrites: overwrites, parent_id: null, nsfw: false, topic: null, last_message_id: null, rate_limit_per_user: 0 })
@@ -51,6 +51,10 @@ function remember(value) {
 const sent = []
 const deleted = []
 const answers = []
+const edits = []
+const deferred = []
+const commands = []
+const events = new Map()
 const server = http.createServer((request, response) => {
   let body = ''
   request.on('data', (chunk) => (body += chunk))
@@ -80,11 +84,37 @@ const server = http.createServer((request, response) => {
       dispatchAll?.('MESSAGE_DELETE', { id: single[1], channel_id: url.split('/')[2], guild_id: '1' })
       return empty(response)
     }
-    if (request.method === 'POST' && url.endsWith('/callback')) {
-      answers.push(JSON.parse(body))
-      return empty(response)
+    if (request.method === 'POST' && url.split('?')[0].endsWith('/callback')) {
+      const answer = JSON.parse(body)
+      answers.push(answer)
+      const response_message_id = [4, 5].includes(answer.type) ? nextId() : undefined
+      if (answer.type === 5) message(response_message_id, '10', bot, '')
+      return json(response, { interaction: { id: '1', type: 2, response_message_id } })
     }
-    if (request.method === 'PUT' && url.includes('/reactions/')) {
+    if (request.method === 'PUT' && url === '/applications/900/commands') {
+      commands.push(...JSON.parse(body))
+      return json(response, commands)
+    }
+    if (url.startsWith('/webhooks/900/token')) {
+      deferred.push({ first: request.method === 'PATCH', ...JSON.parse(body) })
+      return json(response, { id: nextId() })
+    }
+    if (request.method === 'PATCH' && single) {
+      const edit = JSON.parse(body)
+      edits.push({ content: '', ...edit, id: single[1] })
+      return json(response, Object.assign(byId.get(single[1]), edit))
+    }
+    const event = url.match(/^\/guilds\/1\/scheduled-events(?:\/(\d+))?(\/users)?/)
+    if (event) {
+      if (event[2]) return json(response, [sam, alex].map((user) => ({ guild_scheduled_event_id: event[1], user })))
+      if (request.method === 'POST') {
+        const made = { id: nextId(), guild_id: '1', creator_id: '900', status: 1, channel_id: null, ...JSON.parse(body) }
+        events.set(made.id, made)
+        return json(response, made)
+      }
+      if (request.method === 'PATCH') Object.assign(events.get(event[1]), JSON.parse(body))
+      return json(response, event[1] ? events.get(event[1]) : [...events.values()])
+    }    if (request.method === 'PUT' && url.includes('/reactions/')) {
       out({ rest: 'react', url: decodeURIComponent(url) })
       return empty(response)
     }
@@ -102,7 +132,9 @@ const server = http.createServer((request, response) => {
       const reference = payload.message_reference?.message_id
       const own = message(id, url.split('/')[2], bot, payload.content ?? '', { flags: payload.flags ?? 0, components: payload.components ?? [], ...(reference ? { message_reference: { message_id: reference, channel_id: url.split('/')[2], guild_id: '1' }, type: 19 } : {}) })
       dispatchAll?.('MESSAGE_CREATE', own)
-      return json(response, { id })
+      // The poll closes within the run, whatever its length.
+      if (payload.poll) byId.set(id, { ...own, poll: { ...payload.poll, answers: payload.poll.answers.map((answer, index) => ({ answer_id: index + 1, ...answer })), expiry: new Date(Date.now() + 5_000).toISOString(), results: { is_finalized: true, answer_counts: [{ id: 1, count: 2, me_voted: false }, { id: 2, count: 1, me_voted: false }] } } })
+      return json(response, { id, poll: byId.get(id).poll })
     }
     out({ rest: 'unhandled', method: request.method, url })
     response.writeHead(404)
@@ -152,7 +184,7 @@ const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
 async function script(dispatch) {
   await wait(500)
   if (mode === 'resume') return
-  if (mode === 'menu') return menu(dispatch)
+  if (mode === 'buttons') return buttons(dispatch)
   if (mode === 'hangout') return hangout(dispatch)
   dispatch('MESSAGE_CREATE', message('1001', '10', alex, 'board game night moved to thursday 8pm at my place'))
   dispatch('MESSAGE_CREATE', message('1002', '11', sam, 'mods only: we are banning the spam bot account tomorrow'))
@@ -191,21 +223,50 @@ async function script(dispatch) {
   process.exit(0)
 }
 
-// MODE=menu: canned model replies, so the run needs no API key. Picks everything in a reply's menu.
+// MODE=buttons: canned model replies, so the run needs no API key. Uses the Apps menu, every button, a poll and an event.
 const REFUSED = 'Discord refuses this one'
 const PLAN = 'Go on the 14th.\n<details><summary>Friday | arrive</summary>\n- Train at 5\n</details>\n<details><summary>Saturday</summary>\n- Hike\n</details>'
+const soon = (ms) => new Date(Date.now() + ms).toISOString()
+const TOOLS = [
+  ['show the original', () => ['discord_message', { action: 'forward', message_id: '3001' }]],
+  ['make an event', () => ['discord_event', { action: 'create', name: 'Dinner', start: soon(events.size ? 3_600_000 : 25_000) }]],
+  ['Make it an event', () => ['discord_event', { action: 'create', name: 'Tacos', start: soon(3_600_000) }]],
+  ['poll us', () => ['discord_poll', { question: 'Dinner?', answers: ['Tacos', 'Pizza'], hours: 1, plan: true }]],
+  ['set a reminder', () => ['schedule', { action: 'create', at: soon(1_000), prompt: '<@102> stretch', post: true }]],
+]
+const WORDS = [
+  ['pressed \\"Try again', 'Second try.'],
+  ['pressed Change', 'Changed it.'],
+  ['long private one', 'word '.repeat(700)],
+  ['Apps menu', 'An answer.'],
+  ['plan our trip', PLAN],
+]
+/// What the canned model does: a tool call for some messages, then words.
+function acts(asked) {
+  if (asked.includes('tool_result')) return { reply: 'Made it.' }
+  const said = asked.slice(asked.lastIndexOf('<message '))
+  const words = WORDS.find(([has]) => said.includes(has))
+  if (words) return { reply: words[1] }
+  const tool = TOOLS.find(([has]) => said.includes(has))
+  return tool ? { tool: tool[1]() } : { reply: 'Hi.' }
+}
 function claude(response, request) {
-  if (mode === 'hangout') asks.push(request)
+  if (mode !== 'all') asks.push(request)
   if (!request.stream) return json(response, { content: [{ type: 'text', text: JSON.stringify(notice(request)) }], usage: { input_tokens: 10, output_tokens: 5 } })
   const asked = JSON.stringify(request.messages.filter((entry) => entry.role === 'user').at(-1))
-  const reply = mode === 'hangout' ? hangoutReply(asked) : asked.includes('refuse') ? REFUSED : asked.includes('picked \\"Try again') ? 'Second try.' : asked.includes('picked \\"Go into') ? 'Much more detail.' : PLAN
+  const { reply, tool } = mode === 'hangout' ? { reply: hangoutReply(asked) } : acts(asked)
+  if (mode === 'buttons' && !asked.includes('Try again') && /\bfail\b/.test(asked.slice(asked.lastIndexOf('<message ')))) return (response.writeHead(400), response.end('{"type":"error","error":{"type":"invalid_request_error","message":"no"}}'))
+  const block = tool ? { type: 'tool_use', id: 'toolu_' + asks.length, name: 'exec', input: {} } : { type: 'text', text: '' }
+  const delta = tool ? { type: 'input_json_delta', partial_json: JSON.stringify({ code: 'text(await tools.' + tool[0] + '(' + JSON.stringify(tool[1]) + '))' }) } : { type: 'text_delta', text: reply }
+  if (tool) out({ calls: tool[0], from: request.tools?.map((known) => known.name).join() })
+  if (asked.includes('tool_result')) out({ result: asked.slice(0, 400) })
   const usage = { input_tokens: 10, output_tokens: 5, cache_creation_input_tokens: 0, cache_read_input_tokens: 0 }
   const events = [
     { type: 'message_start', message: { id: 'msg_1', type: 'message', role: 'assistant', model: request.model, content: [], stop_reason: null, stop_sequence: null, usage } },
-    { type: 'content_block_start', index: 0, content_block: { type: 'text', text: '' } },
-    { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: reply } },
+    { type: 'content_block_start', index: 0, content_block: block },
+    { type: 'content_block_delta', index: 0, delta },
     { type: 'content_block_stop', index: 0 },
-    { type: 'message_delta', delta: { stop_reason: 'end_turn', stop_sequence: null }, usage },
+    { type: 'message_delta', delta: { stop_reason: tool ? 'tool_use' : 'end_turn', stop_sequence: null }, usage },
     { type: 'message_stop' },
   ]
   response.writeHead(200, { 'content-type': 'text/event-stream' })
@@ -214,50 +275,110 @@ function claude(response, request) {
   setTimeout(() => response.end(text), 1000)
 }
 
-async function menu(dispatch) {
+async function buttons(dispatch) {
   const check = (what, held) => {
     out({ check: what, held })
     if (!held) process.exit(1)
   }
-  const reply = async (count) => {
-    await until(() => sent.length === count, 20_000)
-    return sent.at(-1)
+  let id = 3000
+  const say = async (author, content, extra = {}) => {
+    const said = message(String(++id), '10', author, content, extra)
+    const count = sent.length
+    dispatch('MESSAGE_CREATE', said)
+    await until(() => sent.slice(count).some((payload) => payload.message_reference?.message_id === said.id && !payload.poll && payload.message_reference.type !== 1), 20_000)
+    return sent.slice(count).find((payload) => payload.message_reference?.message_id === said.id)
   }
-  const items = (payload) => payload.components.at(-1).components[0].groups.flatMap((group) => group.components)
-  let picks = 0
-  const pick = async (user, payload, label) => {
+  let used = 8000
+  const use = async (user, type, data, on) => {
     const before = answers.length
-    const custom_id = items(payload).find((item) => item.label === label).custom_id
     dispatch('INTERACTION_CREATE', {
-      id: String(8000 + picks++), application_id: '900', type: 3, token: 'token', version: 1, guild_id: '1', channel_id: '10', channel: { id: '10', type: 0 }, member: { ...member(user), permissions: '0' },
-      message: byId.get(payload.id), data: { component_type: 26, custom_id, id: 1 }, locale: 'en-US', guild_locale: 'en-US', app_permissions: '0', entitlements: [], authorizing_integration_owners: {}, context: 0,
+      id: String(used++), application_id: '900', type, token: 'token', version: 1, guild_id: '1', channel_id: '10', channel: { id: '10', type: 0 }, member: { ...member(user), permissions: '0' },
+      ...(on ? { message: byId.get(on.id) } : {}), data, locale: 'en-US', guild_locale: 'en-US', app_permissions: '0', entitlements: [], authorizing_integration_owners: {}, context: 0,
     })
     await until(() => answers.length > before, 5_000)
     return answers.at(-1)
   }
+  const command = (user, name, target) => use(user, 2, { id: '1', name, type: 3, target_id: target, resolved: { messages: { [target]: byId.get(target) } } })
+  const fill = (user, custom_id, fields, on) =>
+    use(user, 5, { custom_id, components: Object.entries(fields).map(([name, value], index) => ({ type: 18, id: index + 1, component: { id: index + 9, custom_id: name, ...value } })) }, on)
+  const row = (payload) => payload.components?.find((part) => part.type === 1)?.components ?? []
+  const labels = (payload) => row(payload).map((button) => button.label).join()
+  const press = (user, payload, label) => use(user, 3, { component_type: 2, custom_id: row(payload).find((button) => button.label === label).custom_id, id: 1 }, payload)
+  const words = (value) => ({ type: 4, value })
+  const settled = async (payload, text) => {
+    await until(() => edits.some((edit) => edit.id === payload.id && edit.components.length === 0 && (!text || edit.content.includes(text))), 10_000)
+    return true
+  }
+  const made = (test, ms = 20_000) => until(() => sent.some(test), ms).then(() => sent.find(test))
 
-  dispatch('MESSAGE_CREATE', message('3001', '10', alex, '<@900> plan our trip'))
-  const plan = await reply(1)
-  check('sections and a menu', plan.flags === 32772 && plan.components.map((part) => part.type).join() === '10,24,1' && plan.components[1].items.length === 2)
-  check('only the asker tries again', (await pick(sam, plan, 'Try again')).data?.flags === 64)
-  check('only the asker deletes', (await pick(sam, plan, 'Delete reply')).data?.flags === 64 && deleted.length === 0)
-  const reminder = await pick(sam, plan, 'Remind me tomorrow')
-  check('anyone is reminded', /^I'll bring this up here <t:\d+:F>\.$/.test(reminder.data?.content))
-  check('a second reminder is the first', (await pick(sam, plan, 'Remind me tomorrow')).data.content === reminder.data.content)
-  check('more detail is taken', (await pick(alex, plan, 'Go into more detail')).type === 6)
-  const more = await reply(2)
-  check('more detail follows up', more.components[0].content === 'Much more detail.' && more.message_reference.message_id === '3001' && deleted.length === 0)
-  check('a try again is taken', (await pick(alex, plan, 'Try again')).type === 6)
-  check('a second click does nothing', (await pick(alex, plan, 'Try again')).data?.flags === 64)
-  const again = await reply(3)
-  await until(() => deleted.length === 1, 5_000)
-  check('a try again replaces the reply', again.components[0].content === 'Second try.' && deleted[0] === plan.id)
-  await pick(alex, more, 'Delete reply')
-  await until(() => deleted.length === 2, 5_000)
-  check('delete removes the reply', deleted[1] === more.id)
-  dispatch('MESSAGE_CREATE', message('3002', '10', alex, '<@900> refuse'))
-  const plain = await reply(4)
-  check('refused components go out plain', plain.content === REFUSED && !plain.components)
+  await until(() => commands.length > 0, 5_000)
+  check('adds two commands to messages', commands.map((command) => command.name + command.type).join() === 'Ask imp3,Remind me3')
+
+  const plain = await say(alex, '<@900> hello')
+  check('an ordinary reply has no buttons', plain.content === 'Hi.' && !plain.components)
+  const plan = await say(alex, '<@900> plan our trip')
+  check('nor does one with sections', plan.flags === 32772 && plan.components.map((part) => part.type).join() === '10,24')
+
+  const form = await command(sam, 'Ask imp', '3001')
+  check('Ask imp opens a form', form.type === 9 && form.data.custom_id === 'ask:3001' && form.data.components.length === 2)
+  check('a public answer is on its way', JSON.stringify(await fill(sam, 'ask:3001', { question: words('what is this?'), private: { type: 23, value: false } })) === '{"data":{"flags":0},"type":5}')
+  await until(() => deferred.length === 1, 20_000)
+  check('and shows the question', /^-# \[About this message\]\(https:\/\/discord.com\/channels\/1\/10\/3001\): what is this\?\nAn answer\.$/.test(deferred[0].content) && deferred[0].first && !deferred[0].components)
+  check('a private one says so', (await fill(sam, 'ask:3001', { question: words('long private one'), private: { type: 23, value: true } })).data.flags === 64)
+  await until(() => deferred.length === 3, 20_000)
+  check('and stays private', deferred[1].first && !deferred[2].first && deferred[2].flags === 68)
+
+  check('Remind me asks when', (await command(sam, 'Remind me', '3001')).data.components.length === 2)
+  const when = { when: { type: 3, values: ['hours'] }, note: words('') }
+  const reminder = await fill(sam, 'remind:3001', when)
+  check('and sets it', /^I'll bring this up here <t:\d+:F>\.$/.test(reminder.data.content) && reminder.data.flags === 64)
+  check('once', (await fill(sam, 'remind:3001', when)).data.content === reminder.data.content)
+
+  const failed = await say(alex, '<@900> fail')
+  check('a failure offers another try', labels(failed) === 'Try again,Delete')
+  check('to the asker only', (await press(sam, failed, 'Try again')).data?.flags === 64 && (await press(sam, failed, 'Delete')).data?.flags === 64)
+  check('who takes it', (await press(alex, failed, 'Try again')).type === 6 && (await press(alex, failed, 'Try again')).data?.flags === 64)
+  const again = await made((payload) => payload.content === 'Second try.')
+  await until(() => deleted.includes(failed.id), 5_000)
+  check('and it replaces the notice', !again.components)
+
+  const forwarding = await say(alex, '<@900> show the original')
+  const forward = sent.find((payload) => payload.message_reference?.type === 1)
+  check('forwards a message', forward.message_reference.message_id === '3001' && !forward.content && !(forward.flags & 4) && !forwarding.components)
+  await say(alex, '<@900> read this', { message_reference: { type: 1, message_id: '1', channel_id: '12', guild_id: '1' }, message_snapshots: [{ message: { type: 0, content: 'the vault code word is heron', embeds: [], attachments: [], timestamp: '2026-12-01T12:00:00.000000+00:00', edited_timestamp: null, flags: 0, mentions: [], mention_roles: [] } }] })
+  check('reads a forward', asks.some((ask) => JSON.stringify(ask.messages).includes('heron')))
+
+  const party = await say(alex, '<@900> make an event')
+  check('a new event can be changed', labels(party) === 'Change,Cancel event')
+  check('by its asker', (await press(sam, party, 'Cancel event')).data?.flags === 64)
+  const change = await press(alex, party, 'Change')
+  check('in a form', change.type === 9)
+  check('that is taken', (await fill(alex, change.data.custom_id, { change: words('call it Tacos') }, party)).type === 6)
+  const changed = await made((payload) => payload.message_reference?.message_id === party.id)
+  check('and answered', changed.content === 'Changed it.' && (await settled(party)))
+  const other = await say(alex, '<@900> make an event')
+  await press(alex, other, 'Cancel event')
+  check('a cancelled event says so', (await settled(other, '-# Cancelled')) && [...events.values()].map((event) => event.status).join() === '1,4')
+
+  await say(alex, '<@900> poll us')
+  await say(alex, '<@900> set a reminder')
+  const due = await made((payload) => payload.content === '<@102> stretch', 70_000)
+  check('a reminder can be snoozed', labels(due) === 'Snooze 1 hour,Tomorrow,Done')
+  check('by its person', (await press(sam, due, 'Done')).data?.flags === 64)
+  const snoozed = await press(alex, due, 'Snooze 1 hour')
+  check('which takes its buttons off', snoozed.type === 7 && snoozed.data.components.length === 0 && /-# Snoozed until <t:\d+:f>$/.test(snoozed.data.content))
+
+  const winner = await made((payload) => payload.content?.includes('won the poll'), 70_000)
+  check('a closed poll says what won', winner.content === '<@102> **Tacos** won the poll, with 2 of 3 votes.' && labels(winner) === 'Make it an event')
+  const planned = await press(sam, winner, 'Make it an event')
+  await fill(sam, planned.data.custom_id, { change: words('') }, winner)
+  const event = await made((payload) => payload.message_reference?.message_id === winner.id)
+  check('and becomes an event', labels(event) === 'Change,Cancel event' && (await settled(winner)) && events.size === 3)
+
+  const starting = await made((payload) => payload.content?.includes('is starting'), 90_000)
+  check('an event pings who is interested', starting.content.endsWith('\n<@101> <@102>') && starting.allowed_mentions.users.join() === '101,102')
+  await wait(1_000)
+  check('once', sent.filter((payload) => payload.content?.includes('is starting')).length === 1)
   out({ done: true })
   process.exit(0)
 }
