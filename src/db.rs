@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::{
+    discord::cache::Readable,
     memory::{Boundary, Kind, Member, Memory},
     watch::Watch,
 };
@@ -33,12 +34,17 @@ pub struct Message {
     pub reply_to: Option<String>,
 }
 
+#[derive(Clone, Debug, PartialEq)]
+pub struct Author {
+    pub author_id: String,
+    pub author_name: String,
+}
+
 #[derive(Debug, Default)]
 pub struct SearchFilter<'a> {
     pub after: Option<i64>,
     pub author_ids: Option<&'a [String]>,
     pub before: Option<i64>,
-    pub channel_ids: &'a [String],
     pub limit: usize,
     pub query: Option<&'a str>,
 }
@@ -470,9 +476,9 @@ impl Db {
 
     /// Runs a model's query as imp_reader over the channels it may read; as_of (a replay)
     /// hides messages newer than that.
-    pub async fn read_only(&self, channels: &[String], query: &str, as_of: Option<i64>) -> Result<ReadRows> {
+    pub async fn read_only(&self, channels: &Readable, query: &str, as_of: Option<i64>) -> Result<ReadRows> {
         let query = crate::sql_guard::check(query)?;
-        let channels: Vec<&str> = channels.iter().map(String::as_str).filter(|id| id.bytes().all(|byte| byte.is_ascii_digit())).collect();
+        let channels: Vec<&str> = channels.ids().iter().map(String::as_str).filter(|id| id.bytes().all(|byte| byte.is_ascii_digit())).collect();
         let batch = format!(
             "BEGIN READ ONLY; \
              SET LOCAL statement_timeout = '5s'; \
@@ -558,6 +564,16 @@ impl Db {
         rows.first().map(to_message).transpose()
     }
 
+    /// A message in one of these channels, for tools: they never see one from elsewhere.
+    pub async fn message_in(&self, channels: &Readable, id: &str) -> Result<Option<Message>> {
+        Ok(self.message(id).await?.filter(|message| channels.contains(&message.channel_id)))
+    }
+
+    /// Who wrote a message, wherever it is: the author is all it gives.
+    pub async fn author(&self, id: &str) -> Result<Option<Author>> {
+        Ok(self.message(id).await?.map(|message| Author { author_id: message.author_id, author_name: message.author_name }))
+    }
+
     /// A message and the messages it replies to, nearest first, as far as the
     /// archive reaches.
     pub async fn ancestors(&self, id: &str) -> Result<Vec<Message>> {
@@ -576,11 +592,16 @@ impl Db {
         rows.iter().map(to_message).collect()
     }
 
-    pub async fn search(&self, filter: &SearchFilter<'_>) -> Result<Vec<(Message, String)>> {
-        if filter.channel_ids.is_empty() {
+    /// A channel's messages for tools: none when it isn't one of these channels.
+    pub async fn recent_in(&self, channels: &Readable, channel_id: &str, after: Option<i64>, before: Option<i64>, limit: usize) -> Result<Vec<Message>> {
+        if !channels.contains(channel_id) {
             return Ok(Vec::new());
         }
-        let channels = array(filter.channel_ids);
+        self.recent(channel_id, after, before, limit).await
+    }
+
+    pub async fn search(&self, channels: &Readable, filter: &SearchFilter<'_>) -> Result<Vec<(Message, String)>> {
+        let channels = array(channels.ids());
         let authors = array(filter.author_ids.unwrap_or_default());
         let after = filter.after.unwrap_or(-1).to_string();
         let before = filter.before.unwrap_or(i64::MAX).to_string();
@@ -687,27 +708,27 @@ impl Db {
     }
 
     /// Drops a memory made in one of these channels; false when there is none.
-    pub async fn forget(&self, id: &str, channels: &[String]) -> Result<bool> {
+    pub async fn forget(&self, id: &str, channels: &Readable) -> Result<bool> {
         let rows = self
             .query(
                 SqlAccess::Write,
                 "imp.forget",
                 "DELETE FROM memories WHERE id::text = $1 AND channel_id = ANY($2::text[]) RETURNING id::text",
-                &[id, &array(channels)],
+                &[id, &array(channels.ids())],
             )
             .await?;
         Ok(!rows.is_empty())
     }
 
     /// The memories made in these channels before a time (a replay sees only those that existed then), oldest first.
-    pub async fn memories(&self, channels: &[String], before: i64) -> Result<Vec<Memory>> {
+    pub async fn memories(&self, channels: &Readable, before: i64) -> Result<Vec<Memory>> {
         let rows = self
             .query(
                 SqlAccess::Read,
                 "imp.memories",
                 "SELECT id::text, text, aliases, about, join_only::text, sensitive::text, channel_id, created_by, created_at::text FROM memories
                  WHERE channel_id = ANY($1::text[]) AND created_at < $3::bigint ORDER BY id LIMIT $2::bigint",
-                &[&array(channels), &MEMORIES.to_string(), &before.to_string()],
+                &[&array(channels.ids()), &MEMORIES.to_string(), &before.to_string()],
             )
             .await?;
         Ok(rows.iter().map(to_memory).collect())
@@ -1020,13 +1041,13 @@ impl Db {
     }
 
     /// A store value, when the key exists in one of these channels.
-    pub async fn store_get(&self, guild: &str, key: &str, channels: &[String]) -> Result<Option<Stored>> {
+    pub async fn store_get(&self, guild: &str, key: &str, channels: &Readable) -> Result<Option<Stored>> {
         let rows = self
             .query(
                 SqlAccess::Read,
                 "imp.store_get",
                 "SELECT key, value, updated_at::text, updated_by FROM store WHERE guild_id = $1 AND key = $2 AND channel_id = ANY($3::text[])",
-                &[guild, key, &array(channels)],
+                &[guild, key, &array(channels.ids())],
             )
             .await?;
         Ok(rows.first().map(to_stored))
@@ -1034,7 +1055,7 @@ impl Db {
 
     /// Keeps a value under a key (value already checked by store_entry), made in channel. A new key needs
     /// room under STORE_KEYS; an existing one must have been made in one of these channels, and stays in its channel.
-    pub async fn store_set(&self, guild: &str, channel: &str, entry: &Stored, channels: &[String]) -> Result<std::result::Result<(), Unset>> {
+    pub async fn store_set(&self, guild: &str, channel: &str, entry: &Stored, channels: &Readable) -> Result<std::result::Result<(), Unset>> {
         let Stored { key, value, updated_at: now, updated_by: by } = entry;
         let rows = self
             .query(
@@ -1046,7 +1067,7 @@ impl Db {
                  ON CONFLICT (guild_id, key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at, updated_by = excluded.updated_by
                    WHERE store.channel_id = ANY($8::text[])
                  RETURNING key",
-                &[guild, key, value, channel, &now.to_string(), by, &STORE_KEYS.to_string(), &array(channels)],
+                &[guild, key, value, channel, &now.to_string(), by, &STORE_KEYS.to_string(), &array(channels.ids())],
             )
             .await?;
         if !rows.is_empty() {
@@ -1057,27 +1078,27 @@ impl Db {
     }
 
     /// Drops a key made in one of these channels; false when there is none.
-    pub async fn store_delete(&self, guild: &str, key: &str, channels: &[String]) -> Result<bool> {
+    pub async fn store_delete(&self, guild: &str, key: &str, channels: &Readable) -> Result<bool> {
         let rows = self
             .query(
                 SqlAccess::Write,
                 "imp.store_delete",
                 "DELETE FROM store WHERE guild_id = $1 AND key = $2 AND channel_id = ANY($3::text[]) RETURNING key",
-                &[guild, key, &array(channels)],
+                &[guild, key, &array(channels.ids())],
             )
             .await?;
         Ok(!rows.is_empty())
     }
 
     /// The keys starting with a prefix made in these channels, in key order, at most STORE_LISTED.
-    pub async fn store_list(&self, guild: &str, prefix: &str, channels: &[String]) -> Result<Vec<Stored>> {
+    pub async fn store_list(&self, guild: &str, prefix: &str, channels: &Readable) -> Result<Vec<Stored>> {
         let rows = self
             .query(
                 SqlAccess::Read,
                 "imp.store_list",
                 "SELECT key, value, updated_at::text, updated_by FROM store
                  WHERE guild_id = $1 AND left(key, length($2)) = $2 AND channel_id = ANY($3::text[]) ORDER BY key LIMIT $4::bigint",
-                &[guild, prefix, &array(channels), &STORE_LISTED.to_string()],
+                &[guild, prefix, &array(channels.ids()), &STORE_LISTED.to_string()],
             )
             .await?;
         Ok(rows.iter().map(to_stored).collect())
@@ -1286,20 +1307,20 @@ impl Db {
     }
 
     /// The schedules in these channels, soonest first.
-    pub async fn schedules(&self, channels: &[String]) -> Result<Vec<Schedule>> {
+    pub async fn schedules(&self, channels: &Readable) -> Result<Vec<Schedule>> {
         const SQL: &str = "SELECT id::text, channel_id, author_id, author_name, due_at::text, every_ms::text, prompt, watch, last_value, expires_at::text, pings, follow_up::text, post::text, on_message FROM schedules
                            WHERE channel_id = ANY($1::text[]) ORDER BY due_at";
-        let rows = self.query(SqlAccess::Read, "imp.schedules", SQL, &[&array(channels)]).await?;
+        let rows = self.query(SqlAccess::Read, "imp.schedules", SQL, &[&array(channels.ids())]).await?;
         Ok(rows.iter().map(to_schedule).collect())
     }
 
-    pub async fn cancel_schedule(&self, id: &str, channels: &[String]) -> Result<bool> {
+    pub async fn cancel_schedule(&self, id: &str, channels: &Readable) -> Result<bool> {
         let rows = self
             .query(
                 SqlAccess::Write,
                 "imp.cancel_schedule",
                 "DELETE FROM schedules WHERE id::text = $1 AND channel_id = ANY($2::text[]) RETURNING id::text",
-                &[id, &array(channels)],
+                &[id, &array(channels.ids())],
             )
             .await?;
         Ok(!rows.is_empty())
@@ -1758,23 +1779,23 @@ mod tests {
             assert!(db.save_message(&message("1", "general", "board game night is on thursday", 1)).await.unwrap());
             db.save_message(&message("2", "general", "lunch is at noon", 2)).await.unwrap();
             db.save_message(&message("3", "mods", "game night ban list", 3)).await.unwrap();
-            let general = ["general".to_owned()];
+            let general = Readable::of(&["general"]);
             let ids = |found: Vec<(Message, String)>| found.into_iter().map(|(m, _)| m.id).collect::<Vec<_>>();
 
-            let filter = |query| SearchFilter { channel_ids: &general, limit: 10, query: Some(query), ..Default::default() };
-            assert_eq!(ids(db.search(&filter("game nights")).await.unwrap()), ["1"]);
+            let filter = |query| SearchFilter { limit: 10, query: Some(query), ..Default::default() };
+            assert_eq!(ids(db.search(&general, &filter("game nights")).await.unwrap()), ["1"]);
 
             assert!(!db.save_message(&message("1", "general", "board game night moved to friday", 1)).await.unwrap());
-            assert!(db.search(&filter("friday")).await.unwrap()[0].1.contains("**friday**"));
-            assert!(db.search(&filter("thursday")).await.unwrap().is_empty());
+            assert!(db.search(&general, &filter("friday")).await.unwrap()[0].1.contains("**friday**"));
+            assert!(db.search(&general, &filter("thursday")).await.unwrap().is_empty());
 
-            let latest = SearchFilter { channel_ids: &general, limit: 10, ..Default::default() };
-            assert_eq!(ids(db.search(&latest).await.unwrap()), ["2", "1"]);
+            let latest = SearchFilter { limit: 10, ..Default::default() };
+            assert_eq!(ids(db.search(&general, &latest).await.unwrap()), ["2", "1"]);
             let recent: Vec<_> = db.recent("general", Some(0), Some(5), 1).await.unwrap().into_iter().map(|m| m.id).collect();
             assert_eq!(recent, ["2"]);
 
             db.delete_message("1").await.unwrap();
-            assert!(db.search(&filter("friday")).await.unwrap().is_empty());
+            assert!(db.search(&general, &filter("friday")).await.unwrap().is_empty());
 
             let turn =
                 PendingTurn { channel_id: "c".into(), images: vec!["data:x".into()], prompt: "hi".into(), request_id: "r".into(), thread_id: "t".into() };
@@ -1817,7 +1838,11 @@ mod tests {
             db.save_message(&message("11", "1002", "hidden", 11)).await.unwrap();
             db.save_channel("1001", "g1", "general", "text", None).await.unwrap();
             db.save_channel("1002", "g1", "mods", "text", None).await.unwrap();
-            let allowed = ["1001".to_owned()];
+            let allowed = Readable::of(&["1001"]);
+            assert_eq!(db.message_in(&allowed, "10").await.unwrap().map(|m| m.id), Some("10".to_owned()));
+            assert_eq!(db.message_in(&allowed, "11").await.unwrap(), None);
+            assert_eq!(db.recent_in(&allowed, "1001", None, None, 5).await.unwrap().len(), 1);
+            assert!(db.recent_in(&allowed, "1002", None, None, 5).await.unwrap().is_empty());
             let read = db.read_only(&allowed, "SELECT channel_id, count(*) AS n FROM messages GROUP BY 1", None).await.unwrap();
             assert_eq!(read.rows, [serde_json::json!({ "channel_id": "1001", "n": 1 })]);
             let names = db.read_only(&allowed, "SELECT name FROM channels", None).await.unwrap();
@@ -1859,7 +1884,7 @@ mod tests {
             assert_eq!(db.memories(&allowed, 3).await.unwrap().len(), 1);
             assert!(db.forget(&joke, &allowed).await.unwrap());
             assert!(db.read_only(&allowed, "SELECT count(*) FROM imp.memories", None).await.is_err());
-            assert!(!db.forget(&kept, &["1002".to_owned()]).await.unwrap());
+            assert!(!db.forget(&kept, &Readable::of(&["1002"])).await.unwrap());
             assert!(db.forget(&kept, &allowed).await.unwrap());
             assert!(db.memories(&allowed, i64::MAX).await.unwrap().is_empty());
 
@@ -1910,8 +1935,8 @@ mod tests {
             db.save_reaction(&added).await.unwrap();
             db.save_reaction(&removed).await.unwrap();
             assert_eq!(db.reactions("10").await.unwrap(), [added, removed]);
-            let here = ["1001".to_owned()];
-            let both = ["1001".to_owned(), "1002".to_owned()];
+            let here = Readable::of(&["1001"]);
+            let both = Readable::of(&["1001", "1002"]);
             let entry = |key: &str, value: &str, by: &str, at| Stored { key: key.into(), value: value.into(), updated_at: at, updated_by: by.into() };
             assert_eq!(db.store_set("g1", "1001", &entry("bets/game", r#"{"sam":5}"#, "u1", 10), &here).await.unwrap(), Ok(()));
             assert_eq!(db.store_set("g1", "1001", &entry("bets/game", r#"{"sam":6}"#, "u2", 11), &here).await.unwrap(), Ok(()));
@@ -1977,7 +2002,7 @@ mod tests {
             let later = db.due_schedules(400).await.unwrap();
             assert_eq!(later.len(), 2);
             assert!(db.claim_schedule(&later[1], None).await.unwrap());
-            assert!(!db.cancel_schedule(&id, &["1002".to_owned()]).await.unwrap());
+            assert!(!db.cancel_schedule(&id, &Readable::of(&["1002"])).await.unwrap());
             assert!(db.cancel_schedule(&id, &allowed).await.unwrap());
             assert!(db.due_schedules(i64::MAX).await.unwrap().is_empty());
             let watch = crate::watch::Watch {

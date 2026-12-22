@@ -1,6 +1,6 @@
 //! Ambient initiative: in a channel the maintainer opted in, imp notices the conversation in the
 //! background (noticer.rs) and now and then reacts or adds a short line nobody asked for. Each
-//! channel has a mode: off, shadow (log what it would do, never act), react (reactions only) or on.
+//! channel has a mode: off, react (reactions only) or on.
 //! Code keeps the manners: a proposal goes stale when people kept talking, imp never double-texts,
 //! and daily ceilings and variety hold for reactions as for lines. Anyone can pause it in a channel
 //! for a few hours ("imp, chill").
@@ -23,8 +23,6 @@ pub const REACTIONS_DAILY: usize = 12;
 pub enum Mode {
     #[default]
     Off,
-    /// The noticer looks and logs what it would do; imp never acts.
-    Shadow,
     /// Reactions only.
     React,
     /// Reactions and short lines.
@@ -35,7 +33,6 @@ impl Mode {
     pub fn parse(text: &str) -> Option<Self> {
         match text {
             "off" => Some(Self::Off),
-            "shadow" => Some(Self::Shadow),
             "react" => Some(Self::React),
             "on" => Some(Self::On),
             _ => None,
@@ -45,7 +42,6 @@ impl Mode {
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Off => "off",
-            Self::Shadow => "shadow",
             Self::React => "react",
             Self::On => "on",
         }
@@ -277,14 +273,14 @@ mod tests {
 
     #[test]
     fn modes_read_the_old_setting_and_only_on_speaks() {
-        let mut modes = Modes::parse("1 2:shadow 3:react 4:off 5:loud x:on");
-        assert_eq!(modes.all(), [(1, Mode::On), (2, Mode::Shadow), (3, Mode::React)]);
+        let mut modes = Modes::parse("1 2:on 3:react 4:off 5:loud 6:shadow x:on");
+        assert_eq!(modes.all(), [(1, Mode::On), (2, Mode::On), (3, Mode::React)]);
         assert_eq!(modes.get(9), Mode::Off);
         assert_eq!(modes.set(2, Mode::Off), "1:on 3:react");
-        assert_eq!(Modes::parse(&modes.set(7, Mode::Shadow)), modes);
-        // Shadow never acts; react only reacts; on does both.
+        assert_eq!(Modes::parse(&modes.set(7, Mode::React)), modes);
+        // React only reacts; on does both.
         for kind in [Kind::Line, Kind::React] {
-            assert!(!Mode::Off.permits(kind) && !Mode::Shadow.permits(kind) && Mode::On.permits(kind));
+            assert!(!Mode::Off.permits(kind) && Mode::On.permits(kind));
         }
         assert!(Mode::React.permits(Kind::React) && !Mode::React.permits(Kind::Line));
     }

@@ -210,8 +210,7 @@ async fn look(agents: &Arc<Agents>, channel: Id) -> Result<(), String> {
     let (Some(last), me) = (recent.last(), app.cache().me.map(|id| id.to_string()).unwrap_or_default()) else { return Ok(()) };
     let Some(guild) = last.guild_id.clone() else { return Ok(()) };
     // Only memories this channel may see, and never a sensitive one.
-    let mut readable = app.cache().searchable(channel).unwrap_or_default();
-    readable.push(key.clone());
+    let readable = app.cache().readable(channel);
     let memories: Vec<Memory> =
         server_memories(app, &guild).await?.iter().filter(|memory| !memory.sensitive && readable.contains(&memory.channel_id)).cloned().collect();
     let activity = db.activity(&memories.iter().map(|memory| memory.id.clone()).collect::<Vec<_>>(), at).await?;
@@ -279,7 +278,7 @@ async fn look(agents: &Arc<Agents>, channel: Id) -> Result<(), String> {
             return Ok(());
         }
     };
-    // Shadow never acts, and react mode only reacts: what it would have done is logged.
+    // React mode only reacts: what it would have said is logged.
     if !mode.permits(plan.kind) {
         skip(Skip::Mode, Some(plan.kind.as_str()));
         return Ok(());
@@ -307,7 +306,7 @@ struct Plan {
 }
 
 /// Checks a proposal against what code enforces: the room, what's in mind, whether imp is already
-/// in the conversation, boundaries and the manners (ambient.rs). Reads only, so shadow can run it.
+/// in the conversation, boundaries and the manners (ambient.rs). Reads only.
 #[allow(clippy::too_many_arguments)]
 async fn vet(
     agents: &Agents,
@@ -427,8 +426,7 @@ async fn act(app: &App, channel: Id, guild: &str, plan: &Plan, proposal: &notice
 /// people around are referencing by the noticer's last look, and now and then what comes to mind.
 /// It reads the last look already kept, so it adds no model call.
 pub async fn recall(app: &App, channel: Id, session: &str, asker: &str, said: &[Said], message: &str) -> Option<String> {
-    let mut readable = app.cache().searchable(channel).unwrap_or_default();
-    readable.push(channel.to_string());
+    let readable = app.cache().readable(channel);
     let replay = app.replay_time(session);
     let at = replay.unwrap_or_else(now);
     let memories = app.db().memories(&readable, replay.map_or(i64::MAX, |at| at + 1)).await.ok()?;
