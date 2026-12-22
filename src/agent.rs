@@ -223,8 +223,8 @@ pub async fn backup(app: &Arc<App>, store: &SessionStore) -> Result<Option<(Nano
         return Ok(None);
     }
     let id = match &app.config.model {
-        Model::Claude(model) => format!("anthropic/{}", dotted(model.as_str())),
-        Model::ClaudeId(model) => format!("anthropic/{}", dotted(model)),
+        Model::Claude(model) => format!("anthropic/{}", crate::llm::dotted(model.as_str())),
+        Model::ClaudeId(model) => format!("anthropic/{}", crate::llm::dotted(model)),
         Model::Gemini(model) => format!("google/{model}"),
         Model::OpenAi(model) => format!("openai/{model}"),
         Model::OpenRouter(_) => return Ok(None),
@@ -235,14 +235,6 @@ pub async fn backup(app: &Arc<App>, store: &SessionStore) -> Result<Option<(Nano
     }
     let runtime = build(app, store, &Model::OpenRouter(id.clone())).await?;
     Ok(Some((runtime, id)))
-}
-
-/// A Claude id as OpenRouter writes it: the version's last dash is a dot (claude-opus-5-5 is claude-opus-5.5).
-fn dotted(id: &str) -> String {
-    match id.rsplit_once('-') {
-        Some((head, tail)) if tail.bytes().all(|b| b.is_ascii_digit()) && head.ends_with(|c: char| c.is_ascii_digit()) => format!("{head}.{tail}"),
-        _ => id.to_owned(),
-    }
 }
 
 pub async fn fallback(app: &Arc<App>, store: &SessionStore) -> Result<Option<(Nanocode, String)>, String> {
@@ -1360,7 +1352,7 @@ fn input(prompt: &str, images: &[String]) -> Prompt {
 struct Seen {
     cost: Option<Value>,
     /// What the run's model calls cost by list price, for providers that report tokens but no
-    /// dollars (Gemini's API): used when the run reports no cost of its own.
+    /// dollars (Anthropic's and Gemini's own APIs): used when the run reports no cost of its own.
     priced: Option<f64>,
     steered: Vec<String>,
     tools: Vec<String>,
@@ -1377,9 +1369,8 @@ impl Seen {
             AgentEventKind::RunCompleted => self.cost = payload.get("cost_usd").cloned(),
             AgentEventKind::RunSteered => self.steered.extend(payload["message_id"].as_str().map(str::to_owned)),
             AgentEventKind::ModelCallCompleted => {
-                let usage = &payload["usage"];
-                let (input, output) = (usage["input_tokens"].as_u64().unwrap_or(0), usage["output_tokens"].as_u64().unwrap_or(0));
-                if let Some(cost) = payload["model"].as_str().and_then(|model| crate::llm::list_price(model, input, output)) {
+                let usage = crate::llm::Usage::event(&payload["usage"]);
+                if let Some(cost) = payload["model"].as_str().and_then(|model| crate::llm::list_price(model, usage)) {
                     *self.priced.get_or_insert(0.0) += cost;
                 }
             }
