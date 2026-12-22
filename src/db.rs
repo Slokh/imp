@@ -149,16 +149,6 @@ const SCHEMA: [&str; 74] = [
               AND created_at <= coalesce(nullif(current_setting(''imp.as_of'', true), '''')::bigint, 9223372036854775807)'
            USING pattern;
        END $$",
-    // Server memory: notes people ask imp to keep. A note shows in every channel that can read the one it was made in.
-    "CREATE TABLE IF NOT EXISTS notes (
-       id BIGSERIAL PRIMARY KEY,
-       guild_id TEXT NOT NULL,
-       channel_id TEXT NOT NULL,
-       author_id TEXT NOT NULL,
-       text TEXT NOT NULL,
-       created_at BIGINT NOT NULL
-     )",
-    "ALTER TABLE sessions ADD COLUMN IF NOT EXISTS notes TEXT NOT NULL DEFAULT ''",
     // Each person's IANA time zone: set when they say it (source set), or guessed from when they post (source guess).
     "CREATE TABLE IF NOT EXISTS zones (user_id TEXT PRIMARY KEY, zone TEXT NOT NULL, source TEXT NOT NULL, updated_at BIGINT NOT NULL)",
     // Turns imp runs later on its own: reminders and recurring posts. A one-off row goes when it runs; a recurring one moves to its next time.
@@ -208,13 +198,7 @@ const SCHEMA: [&str; 74] = [
     "ALTER TABLE schedules ADD COLUMN IF NOT EXISTS failures INT NOT NULL DEFAULT 0",
     // What each paid Mercator run cost, for the daily cap.
     "CREATE TABLE IF NOT EXISTS mercator_runs (job_id TEXT PRIMARY KEY, request_id TEXT NOT NULL, usd DOUBLE PRECISION NOT NULL, created_at BIGINT NOT NULL)",
-    // Tiered memory (memory.rs): a rule always shows, a person note when they take part, a bit when its cues come up.
-    "ALTER TABLE notes ADD COLUMN IF NOT EXISTS kind TEXT NOT NULL DEFAULT 'rule'",
-    "ALTER TABLE notes ADD COLUMN IF NOT EXISTS person_id TEXT",
-    // A bit's cues, as a JSON array of phrases.
-    "ALTER TABLE notes ADD COLUMN IF NOT EXISTS cues TEXT",
-    "ALTER TABLE notes ADD COLUMN IF NOT EXISTS last_shown BIGINT",
-    // The server store: JSON values imp keeps under keys it names (bets, leaderboards, queues). Like a note,
+    // The server store: JSON values imp keeps under keys it names (bets, leaderboards, queues). Like a memory,
     // a key is readable from the channels that can read the one it was made in.
     "CREATE TABLE IF NOT EXISTS store (
        guild_id TEXT NOT NULL,
@@ -240,15 +224,13 @@ const SCHEMA: [&str; 74] = [
        join_only BOOLEAN NOT NULL DEFAULT false,
        sensitive BOOLEAN NOT NULL DEFAULT false,
        created_by TEXT NOT NULL,
-       created_at BIGINT NOT NULL,
-       note_id BIGINT UNIQUE
+       created_at BIGINT NOT NULL
      )",
-    // The notes kept before become memories once; the setting stops a forgotten one coming back on a later start.
-    "INSERT INTO memories (guild_id, channel_id, text, about, created_by, created_at, note_id)
-     SELECT guild_id, channel_id, text, coalesce(person_id, ''), author_id, created_at, id FROM notes
-     WHERE NOT EXISTS (SELECT 1 FROM settings WHERE key = 'memories_from_notes')
-     ON CONFLICT (note_id) DO NOTHING",
-    "INSERT INTO settings (key, value) VALUES ('memories_from_notes', 'done') ON CONFLICT (key) DO NOTHING",
+    // Notes, the memory before memories, were copied into memories once and are gone, with what tracked the copy.
+    "DROP TABLE IF EXISTS notes",
+    "ALTER TABLE sessions DROP COLUMN IF EXISTS notes",
+    "ALTER TABLE memories DROP COLUMN IF EXISTS note_id",
+    "DELETE FROM settings WHERE key = 'memories_from_notes'",
     // The nicknames each person gave themselves (a JSON array), for the roster.
     "CREATE TABLE IF NOT EXISTS nicknames (guild_id TEXT NOT NULL, user_id TEXT NOT NULL, nicknames TEXT NOT NULL, updated_at BIGINT NOT NULL, PRIMARY KEY (guild_id, user_id))",
     // Boundaries people set about themselves: lasting (until null) or a hold until a time; each start drops ended holds.
@@ -1881,29 +1863,23 @@ mod tests {
             assert!(db.forget(&kept, &allowed).await.unwrap());
             assert!(db.memories(&allowed, i64::MAX).await.unwrap().is_empty());
 
-            // Notes kept before become memories once, with their author; boundaries never come from them.
-            db.query(
-                SqlAccess::Write,
-                "imp.test_note",
-                "INSERT INTO notes (guild_id, channel_id, author_id, text, created_at, kind, person_id) VALUES ('g1', '1001', 'u5', 'no pings', 4, 'rule', '9')",
-                &[],
-            )
-            .await
-            .unwrap();
-            db.query(SqlAccess::Write, "imp.test_unflag", "DELETE FROM settings WHERE key = 'memories_from_notes'", &[]).await.unwrap();
-            let migrate = || async {
-                let statements: Vec<SqlStatement<'_>> = SCHEMA.iter().map(|sql| SqlStatement { params: Vec::new(), sql }).collect();
-                db.sql.run(SqlAccess::Schema, "imp.migrate", &statements).await.unwrap();
-            };
-            migrate().await;
-            migrate().await;
-            let moved = db.memories(&allowed, i64::MAX).await.unwrap();
-            assert_eq!(moved.len(), 1);
-            assert_eq!((moved[0].text.as_str(), moved[0].created_by.as_str(), moved[0].about.as_slice()), ("no pings", "u5", ["9".to_owned()].as_slice()));
-            assert!(db.boundaries("g1", &[], 0).await.unwrap().is_empty());
-            db.forget(&moved[0].id, &allowed).await.unwrap();
-            migrate().await;
-            assert!(db.memories(&allowed, i64::MAX).await.unwrap().is_empty());
+            // A database from before memories still has notes: migrating drops them, and again changes nothing.
+            let old = ["CREATE TABLE notes (id BIGSERIAL PRIMARY KEY, text TEXT NOT NULL)", "ALTER TABLE sessions ADD COLUMN notes TEXT NOT NULL DEFAULT ''", "ALTER TABLE memories ADD COLUMN note_id BIGINT UNIQUE"];
+            let old: Vec<SqlStatement<'_>> = old.iter().map(|sql| SqlStatement { params: Vec::new(), sql }).collect();
+            db.sql.run(SqlAccess::Schema, "imp.test_old_schema", &old).await.unwrap();
+            let schema: Vec<SqlStatement<'_>> = SCHEMA.iter().map(|sql| SqlStatement { params: Vec::new(), sql }).collect();
+            db.sql.run(SqlAccess::Schema, "imp.migrate", &schema).await.unwrap();
+            db.sql.run(SqlAccess::Schema, "imp.migrate", &schema).await.unwrap();
+            let left = db
+                .query(
+                    SqlAccess::Read,
+                    "imp.test_notes_gone",
+                    "SELECT count(*)::text FROM information_schema.columns WHERE table_schema = current_schema() AND (table_name = 'notes' OR column_name IN ('notes', 'note_id'))",
+                    &[],
+                )
+                .await
+                .unwrap();
+            assert_eq!(left[0], [Some("0".to_owned())]);
 
             // Nicknames and zones make the roster: whoever named themselves first, then the most active.
             db.set_nicknames("g1", "u9", &["niner".to_owned()], 1).await.unwrap();
