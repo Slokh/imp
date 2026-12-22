@@ -1,4 +1,5 @@
 pub mod cache;
+pub mod components;
 pub mod gateway;
 pub mod rest;
 

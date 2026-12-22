@@ -5,7 +5,7 @@ use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use twilight_model::channel::{Channel, Message};
 
-use super::Id;
+use super::{Id, components};
 
 const SUPPRESS_EMBEDS: u64 = 1 << 2;
 
@@ -28,6 +28,8 @@ pub type Result<T> = std::result::Result<T, Error>;
 pub struct File {
     pub bytes: Vec<u8>,
     pub name: String,
+    /// Hidden behind Discord's spoiler cover until tapped.
+    pub spoiler: bool,
 }
 
 pub struct Rest {
@@ -130,19 +132,6 @@ impl Rest {
         }
     }
 
-    /// Replies to a message. Discord posts one message per nonce for a few minutes,
-    /// so a reply sent again after a restart doesn't appear twice.
-    pub async fn reply(&self, channel: Id, message: Id, content: &str, files: &[File], nonce: &str) -> Result<Value> {
-        let payload = json!({
-            "allowed_mentions": { "parse": [], "replied_user": true },
-            "content": content,
-            "enforce_nonce": true,
-            "message_reference": { "fail_if_not_exists": false, "message_id": message.to_string() },
-            "nonce": nonce,
-        });
-        self.send(channel, &payload, files).await
-    }
-
     pub async fn react(&self, channel: Id, message: Id, emoji: &str) -> Result<()> {
         let path = format!("/channels/{channel}/messages/{message}/reactions/{}/@me", encode(&reaction(emoji)));
         self.call(Method::PUT, &path, Body::Empty).await.map(drop)
@@ -171,6 +160,23 @@ impl Rest {
     pub async fn edit(&self, channel: Id, message: Id, content: &str) -> Result<()> {
         let payload = json!({ "allowed_mentions": { "parse": [] }, "content": content });
         self.call(Method::PATCH, &format!("/channels/{channel}/messages/{message}"), Body::Json(&payload)).await.map(drop)
+    }
+
+    /// Replaces the words of one of imp's messages, keeping its images and menu when it is made of components.
+    pub async fn rewrite(&self, channel: Id, message: Id, content: &str) -> Result<()> {
+        let now = self.message_json(channel, message).await?;
+        if now["flags"].as_u64().unwrap_or(0) & components::FLAG == 0 {
+            return self.edit(channel, message, &components::flat(content)).await;
+        }
+        let payload = json!({ "allowed_mentions": { "parse": [] }, "components": components::edited(&now["components"], content) });
+        self.call(Method::PATCH, &format!("/channels/{channel}/messages/{message}"), Body::Json(&payload)).await.map(drop)
+    }
+
+    /// Answers a click, which Discord waits 3 seconds for.
+    pub async fn answer_interaction(&self, id: Id, token: &str, answer: &Value) -> Result<()> {
+        let sent = self.call(Method::POST, &format!("/interactions/{id}/{token}/callback"), Body::Json(answer)).await;
+        // The token can post as imp for a while, so it stays out of logs.
+        sent.map(drop).map_err(|Error(error)| Error(error.replace(token, "<token>")))
     }
 
     pub async fn delete(&self, channel: Id, message: Id) -> Result<()> {
@@ -229,7 +235,9 @@ impl Rest {
     }
 
     pub async fn message(&self, channel: Id, message: Id) -> Result<Message> {
-        self.get(&format!("/channels/{channel}/messages/{message}")).await
+        let mut found = self.message_json(channel, message).await?;
+        components::fold(&mut found);
+        serde_json::from_value(found).map_err(|error| Error(error.to_string()))
     }
 
     /// A message as Discord sends it, with the fields the typed message leaves out (a poll's results).
@@ -276,7 +284,9 @@ impl Rest {
 
     pub async fn messages(&self, channel: Id, before: Option<Id>) -> Result<Vec<Message>> {
         let before = before.map(|id| format!("&before={id}")).unwrap_or_default();
-        self.get(&format!("/channels/{channel}/messages?limit=100{before}")).await
+        let mut found: Value = self.get(&format!("/channels/{channel}/messages?limit=100{before}")).await?;
+        found.as_array_mut().into_iter().flatten().for_each(components::fold);
+        serde_json::from_value(found).map_err(|error| Error(error.to_string()))
     }
 
     pub async fn active_threads(&self, guild: Id) -> Result<Vec<Channel>> {
@@ -300,7 +310,14 @@ impl Rest {
 fn multipart(payload: &Value, files: &[File]) -> (String, Vec<u8>) {
     let boundary = format!("imp{:016x}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |time| time.as_nanos()));
     let mut payload = payload.clone();
-    payload["attachments"] = files.iter().enumerate().map(|(index, file)| json!({ "filename": file.name, "id": index })).collect();
+    let described = files.iter().enumerate().map(|(index, file)| {
+        let mut described = json!({ "filename": file.name, "id": index });
+        if file.spoiler {
+            described["is_spoiler"] = true.into();
+        }
+        described
+    });
+    payload["attachments"] = described.collect();
 
     let mut body = Vec::new();
     body.extend_from_slice(
@@ -362,9 +379,11 @@ mod tests {
 
     #[test]
     fn multipart_names_each_file_in_the_payload() {
-        let (boundary, body) = multipart(&json!({ "content": "hi" }), &[File { bytes: b"a,b".to_vec(), name: "x.csv".into() }]);
+        let file = |name: &str, spoiler| File { bytes: b"a,b".to_vec(), name: name.into(), spoiler };
+        let files = [file("x.csv", false), file("end.csv", true)];
+        let (boundary, body) = multipart(&json!({ "content": "hi" }), &files);
         let body = String::from_utf8(body).unwrap();
-        assert!(body.contains("\"attachments\":[{\"filename\":\"x.csv\",\"id\":0}]"));
+        assert!(body.contains("\"attachments\":[{\"filename\":\"x.csv\",\"id\":0},{\"filename\":\"end.csv\",\"id\":1,\"is_spoiler\":true}]"));
         assert!(body.contains("name=\"files[0]\"; filename=\"x.csv\""));
         assert!(body.ends_with(&format!("--{boundary}--\r\n")));
     }
