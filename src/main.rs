@@ -141,8 +141,11 @@ async fn run(backfill: bool, mut replay: Option<replay::Options>) -> Result<(), 
     config.dry = replay.is_some();
     let (sql, options) = postgres::app(&config.database_url).await?;
     let db = Db::open(sql, options).await?;
-    // List prices for turns and calls whose provider reports tokens but no dollars.
-    nanocode_executor::spawn(llm::load_prices());
+    // List prices for turns and calls whose provider reports tokens but no dollars, loaded before
+    // the first turn so none goes unpriced; on failure keep starting and retry in the background.
+    if !llm::load_prices_once(1).await {
+        nanocode_executor::spawn(llm::retry_prices());
+    }
     // The maintainer can switch the model from Discord (`switch_model`); it holds across restarts.
     if let Some(saved) = db.setting("model").await?.filter(|saved| !saved.trim().is_empty()) {
         match config.resolve(&saved) {
