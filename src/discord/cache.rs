@@ -562,6 +562,11 @@ impl Guild {
         self.channels.get(&id).and_then(|channel| channel.name.as_deref())
     }
 
+    /// The channel a thread is in.
+    pub fn thread_parent(&self, id: Id) -> Option<Id> {
+        self.channels.get(&id).filter(|channel| is_thread(channel.kind)).and_then(|channel| channel.parent_id).map(|parent| parent.get())
+    }
+
     /// A channel's kind and name, such as to tell a voice channel from a text one.
     pub fn channel_info(&self, id: Id) -> Option<(ChannelType, String)> {
         self.channels.get(&id).map(|channel| (channel.kind, channel.name.clone().unwrap_or_default()))
