@@ -118,10 +118,8 @@ fn output_schema(name: &str) -> Value {
         "report_issue" => json!({ "type": "object", "properties": { "id": { "type": "string" } } }),
         "switch_model" => json!({ "type": "object", "properties": { "model": { "type": "string" }, "switched": { "type": "boolean" } } }),
         "ambient" => json!({ "type": "object", "properties": {
-            "channel": { "type": "string" },
-            "mode": { "type": "string" },
-            "paused_until": { "type": "string" },
-            "channels": { "type": "array", "items": { "type": "object", "properties": { "channel": { "type": "string" }, "mode": { "type": "string" } } }, "description": "The channels in this server where ambient isn't off, with their modes." },
+            "server": { "type": "string", "description": "The mode of every channel not listed in channels." },
+            "channels": { "type": "array", "items": { "type": "object", "properties": { "channel": { "type": "string" }, "mode": { "type": "string" } } }, "description": "The channels with a mode of their own." },
             "paused": { "type": "array", "items": { "type": "object", "properties": { "channel": { "type": "string" }, "until": { "type": "string" } } } },
         } }),
         "fetch_url" => {
@@ -498,15 +496,18 @@ fn definitions() -> Vec<(&'static str, &'static str, Value)> {
         ),
         (
             "ambient",
-            "Ambient: in channels your maintainer opts in, you notice the conversation in the background and now and then react or add a short line nobody asked for. \
-             Each channel has a mode: off (nothing, the default), react (reactions only) \
-             or on (reactions and short lines). status says each channel's mode and pauses; off, react and on set a channel's mode (this one when left out), \
-             and only your maintainer can: for anyone else it fails, so say only they can. pause, which anyone can ask for (\"imp, chill\"), stops it in a channel for a few hours.",
+            "Ambient: where your maintainer turns it on, you notice the conversation in the background and now and then react or add a short line nobody asked for. \
+             Modes: off (nothing, the default), react (reactions only) or on (reactions and short lines). status says where it is on and what is paused. \
+             off, react and on set the mode where scope says, and only your maintainer can: for anyone else it fails, so say only they can. \
+             Do just what they asked: \"enable everywhere\" is on with scope everywhere; \"disable everywhere\" is off with scope everywhere; \"enable only in #a\" or \"disable everywhere except #a\" is on with scope only; \
+             \"disable only in #a\" or \"enable everywhere except #a\" is off with scope only; \"enable in #a\" is on with scope channels. Then say where it is on now. \
+             pause, which anyone can ask for (\"imp, chill\"), stops it in channels for a few hours.",
             json!({
                 "type": "object",
                 "properties": {
                     "action": { "type": "string", "enum": ["status", "off", "react", "on", "pause"] },
-                    "channel": { "type": "string", "description": "For a mode or pause: a channel name, #mention or id; this channel when left out." },
+                    "scope": { "type": "string", "enum": ["channels", "only", "everywhere"], "description": "For a mode: channels (the default) changes the named channels and leaves the rest as they are; only gives the named channels the mode and every other channel the opposite; everywhere sets the whole server, new channels too." },
+                    "channels": { "type": "array", "items": { "type": "string" }, "description": "Channel names, #mentions or ids; this channel when left out. Leave out for everywhere." },
                     "hours": { "type": "number", "exclusiveMinimum": 0, "maximum": crate::ambient::PAUSE_HOURS, "description": "For pause: how long." },
                 },
                 "required": ["action"],
@@ -1770,54 +1771,79 @@ async fn by_maintainer(app: &App, turn: &Turn) -> bool {
     maintainer.is_some() && asker == maintainer
 }
 
-/// Says where ambient chime-ins are on in this server, or turns them on or off for a channel (the maintainer only).
+/// Says where ambient chime-ins are on in this server, sets where they are (the maintainer only), or pauses them.
 async fn ambient(app: &App, turn: &Turn, input: &Value) -> Result<Value, String> {
-    let names = |channels: Vec<Id>| -> Vec<String> {
-        let cache = app.cache();
-        let Some(guild) = cache.guild_of(turn.channel) else { return Vec::new() };
-        channels.into_iter().filter_map(|id| guild.channel_name(id).map(|name| format!("#{name}"))).collect()
-    };
     let now = crate::agent::now();
-    let paused = || -> Vec<Value> {
-        app.ambient_pauses(now)
-            .into_iter()
-            .map(|(channel, until)| json!({ "channel": names(vec![channel]).pop().unwrap_or_else(|| channel.to_string()), "until": text::timestamp(until) }))
-            .collect()
-    };
-    let target = match string(input, "channel") {
-        Some(reference) => app.cache().guild_of(turn.channel).and_then(|guild| guild.find_channel(reference)).ok_or(format!("No channel {reference} here"))?,
-        None => turn.channel,
-    };
-    let listed = || -> Vec<Value> {
-        app.ambient_channels()
-            .into_iter()
-            .map(|(channel, mode)| json!({ "channel": names(vec![channel]).pop().unwrap_or_else(|| channel.to_string()), "mode": mode.as_str() }))
-            .collect()
-    };
-    let mode = match string(input, "action") {
-        Some("status") => return Ok(json!({ "channels": listed(), "paused": paused() })),
-        // Anyone can ask for a break.
-        Some("pause") => {
-            let until = crate::ambient::pause_until(input["hours"].as_f64(), now)?;
-            let saved = app.pause_ambient(target, Some(until), now);
-            app.db().save_setting("ambient_paused", &saved).await?;
-            crate::log(json!({ "event": "ambient.paused", "channel": target, "until": until, "request": turn.request }));
-            let channel = names(vec![target]).pop().unwrap_or_else(|| target.to_string());
-            return Ok(json!({ "channel": channel, "paused_until": text::timestamp(until), "channels": listed() }));
+    let wrong = "action must be status, off, react, on or pause";
+    let action = string(input, "action").ok_or(wrong)?;
+    // Every channel is found before anything changes.
+    let (server, targets) = {
+        let cache = app.cache();
+        let guild = cache.guild_of(turn.channel).ok_or("Ambient is only for servers")?;
+        let mut targets = Vec::new();
+        for reference in input["channels"].as_array().into_iter().flatten().filter_map(Value::as_str) {
+            targets.push(guild.find_channel(reference).ok_or(format!("No channel {reference} here"))?);
         }
-        Some(action) => crate::ambient::Mode::parse(action).ok_or("action must be status, off, react, on or pause")?,
-        None => return Err("action must be status, off, react, on or pause".into()),
+        if targets.is_empty() {
+            targets.push(turn.channel);
+        }
+        (guild.id, targets)
     };
-    if !by_maintainer(app, turn).await {
-        return Err("Only the maintainer can change ambient for a channel".into());
+    // Channels of no server imp knows were deleted, or are old threads.
+    let ours = |channel: Id| app.cache().guild_of(channel).is_none_or(|guild| guild.id == server);
+    let status = || {
+        let (mode, channels) = {
+            let modes = app.ambient();
+            (modes.server(server), modes.channels())
+        };
+        let pauses = app.ambient_pauses(now);
+        let cache = app.cache();
+        let name = |channel: Id| cache.guild(server).and_then(|guild| guild.channel_name(channel)).map(|name| format!("#{name}"));
+        let channels: Vec<Value> =
+            channels.into_iter().filter_map(|(channel, mode)| Some(json!({ "channel": name(channel)?, "mode": mode.as_str() }))).collect();
+        let paused: Vec<Value> =
+            pauses.into_iter().filter_map(|(channel, until)| Some(json!({ "channel": name(channel)?, "until": text::timestamp(until) }))).collect();
+        json!({ "server": mode.as_str(), "channels": channels, "paused": paused })
+    };
+    if action == "status" {
+        return Ok(status());
     }
-    let saved = app.set_ambient(target, mode);
-    app.db().save_setting("ambient", &saved).await?;
+    let scope = string(input, "scope").unwrap_or("channels");
+    // Anyone can ask for a break.
+    if action == "pause" {
+        if scope != "channels" {
+            return Err("pause takes channels, not a scope".into());
+        }
+        let until = crate::ambient::pause_until(input["hours"].as_f64(), now)?;
+        let saved = targets.iter().map(|channel| app.pause_ambient(*channel, Some(until), now)).next_back().unwrap_or_default();
+        app.db().save_setting("ambient_paused", &saved).await?;
+        crate::log(json!({ "event": "ambient.paused", "channels": targets, "until": until, "request": turn.request }));
+        return Ok(status());
+    }
+    let mode = crate::ambient::Mode::parse(action).ok_or(wrong)?;
+    if !by_maintainer(app, turn).await {
+        return Err("Only the maintainer can change where ambient is on".into());
+    }
+    if scope == "everywhere" && input["channels"].as_array().is_some_and(|channels| !channels.is_empty()) {
+        return Err("everywhere takes no channels; to leave some out, use scope only".into());
+    }
+    let mut modes = crate::ambient::Modes::parse(&app.ambient().saved());
+    match scope {
+        "channels" => modes.set(server, &targets, mode),
+        "only" => modes.set_only(server, &targets, mode, ours),
+        "everywhere" => modes.set_everywhere(server, mode, ours),
+        _ => return Err("scope must be channels, only or everywhere".into()),
+    }
+    app.db().save_setting("ambient", &modes.saved()).await?;
+    *app.ambient() = modes;
     // Changing a channel's mode ends any pause there.
-    let unpaused = app.pause_ambient(target, None, now);
-    app.db().save_setting("ambient_paused", &unpaused).await?;
-    crate::log(json!({ "event": "ambient.set", "channel": target, "mode": mode.as_str(), "request": turn.request }));
-    Ok(json!({ "channel": names(vec![target]).pop().unwrap_or_else(|| target.to_string()), "mode": mode.as_str(), "channels": listed() }))
+    let paused: Vec<Id> = app.ambient_pauses(now).into_iter().map(|(channel, _)| channel).collect();
+    for channel in paused.into_iter().filter(|channel| if scope == "channels" { targets.contains(channel) } else { ours(*channel) }) {
+        let saved = app.pause_ambient(channel, None, now);
+        app.db().save_setting("ambient_paused", &saved).await?;
+    }
+    crate::log(json!({ "event": "ambient.set", "scope": scope, "channels": targets, "mode": mode.as_str(), "request": turn.request }));
+    Ok(status())
 }
 
 /// Whether OpenRouter lists a model id, so a typo can't leave imp on a model that fails every turn.

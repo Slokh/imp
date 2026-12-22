@@ -1,4 +1,4 @@
-//! Ambient initiative: in a channel the maintainer opted in, imp notices the conversation in the
+//! Ambient initiative: where the maintainer turned it on, imp notices the conversation in the
 //! background (noticer.rs) and now and then reacts or adds a short line nobody asked for. Each
 //! channel has a mode: off, react (reactions only) or on.
 //! Code keeps the manners: a proposal goes stale when people kept talking, imp never double-texts,
@@ -53,41 +53,85 @@ impl Mode {
     }
 }
 
-/// The modes of the channels where ambient isn't off.
+/// Where ambient is on: each server's own mode (off unless set) and the channels that differ from it.
 #[derive(Debug, Default, PartialEq, Eq)]
-pub struct Modes(BTreeMap<u64, Mode>);
+pub struct Modes {
+    servers: BTreeMap<u64, Mode>,
+    channels: BTreeMap<u64, Mode>,
+}
 
 impl Modes {
-    /// Reads the saved setting: channel:mode pairs separated by spaces. A bare channel id (the
-    /// setting from before modes) is on.
+    /// Reads the saved setting: channel:mode and *server:mode pairs separated by spaces. A bare
+    /// channel id (the setting from before modes) is on.
     pub fn parse(saved: &str) -> Self {
-        Self(
-            saved
-                .split_whitespace()
-                .filter_map(|entry| {
-                    let (channel, mode) = entry.split_once(':').unwrap_or((entry, "on"));
-                    Some((channel.parse().ok()?, Mode::parse(mode)?))
-                })
-                .filter(|(_, mode)| *mode != Mode::Off)
-                .collect(),
-        )
-    }
-
-    pub fn get(&self, channel: u64) -> Mode {
-        self.0.get(&channel).copied().unwrap_or_default()
-    }
-
-    /// Sets a channel's mode, returning the setting to save.
-    pub fn set(&mut self, channel: u64, mode: Mode) -> String {
-        match mode {
-            Mode::Off => drop(self.0.remove(&channel)),
-            mode => drop(self.0.insert(channel, mode)),
+        let mut modes = Self::default();
+        for entry in saved.split_whitespace() {
+            let (id, mode) = entry.split_once(':').unwrap_or((entry, "on"));
+            let Some(mode) = Mode::parse(mode) else { continue };
+            let (id, into) = id.strip_prefix('*').map_or((id, &mut modes.channels), |id| (id, &mut modes.servers));
+            if let Ok(id) = id.parse() {
+                into.insert(id, mode);
+            }
         }
-        self.0.iter().map(|(channel, mode)| format!("{channel}:{}", mode.as_str())).collect::<Vec<_>>().join(" ")
+        modes
     }
 
-    pub fn all(&self) -> Vec<(u64, Mode)> {
-        self.0.iter().map(|(channel, mode)| (*channel, *mode)).collect()
+    /// The setting to save.
+    pub fn saved(&self) -> String {
+        let servers = self.servers.iter().map(|(id, mode)| format!("*{id}:{}", mode.as_str()));
+        servers.chain(self.channels.iter().map(|(id, mode)| format!("{id}:{}", mode.as_str()))).collect::<Vec<_>>().join(" ")
+    }
+
+    /// The mode of a server's channels that aren't set on their own.
+    pub fn server(&self, server: u64) -> Mode {
+        self.servers.get(&server).copied().unwrap_or_default()
+    }
+
+    /// A channel's mode. Where the server's isn't off, a thread follows its parent channel, so
+    /// turning a channel off covers its threads; elsewhere only what was named is on.
+    pub fn get(&self, server: u64, channel: u64, parent: Option<u64>) -> Mode {
+        let own = self.channels.get(&channel);
+        match self.server(server) {
+            Mode::Off => own.copied().unwrap_or_default(),
+            mode => own.or_else(|| self.channels.get(&parent?)).copied().unwrap_or(mode),
+        }
+    }
+
+    /// Sets some channels' mode, leaving the rest as they are.
+    pub fn set(&mut self, server: u64, channels: &[u64], mode: Mode) {
+        for channel in channels {
+            if mode == Mode::Off && self.server(server) == Mode::Off {
+                self.channels.remove(channel);
+            } else {
+                self.channels.insert(*channel, mode);
+            }
+        }
+    }
+
+    /// Sets the whole server's mode. No channel keeps its own; ours says which channels are the server's.
+    pub fn set_everywhere(&mut self, server: u64, mode: Mode, ours: impl Fn(u64) -> bool) {
+        self.channels.retain(|channel, _| !ours(*channel));
+        match mode {
+            Mode::Off => drop(self.servers.remove(&server)),
+            mode => drop(self.servers.insert(server, mode)),
+        }
+    }
+
+    /// Sets a mode in these channels alone: on or react only here means off elsewhere, and off only
+    /// here means the server's mode elsewhere (on, when it was off).
+    pub fn set_only(&mut self, server: u64, channels: &[u64], mode: Mode, ours: impl Fn(u64) -> bool) {
+        let elsewhere = match (mode, self.server(server)) {
+            (Mode::Off, Mode::Off) => Mode::On,
+            (Mode::Off, mode) => mode,
+            _ => Mode::Off,
+        };
+        self.set_everywhere(server, elsewhere, ours);
+        self.set(server, channels, mode);
+    }
+
+    /// The channels set on their own, with their modes.
+    pub fn channels(&self) -> Vec<(u64, Mode)> {
+        self.channels.iter().map(|(channel, mode)| (*channel, *mode)).collect()
     }
 }
 
@@ -273,16 +317,47 @@ mod tests {
 
     #[test]
     fn modes_read_the_old_setting_and_only_on_speaks() {
-        let mut modes = Modes::parse("1 2:on 3:react 4:off 5:loud 6:shadow x:on");
-        assert_eq!(modes.all(), [(1, Mode::On), (2, Mode::On), (3, Mode::React)]);
-        assert_eq!(modes.get(9), Mode::Off);
-        assert_eq!(modes.set(2, Mode::Off), "1:on 3:react");
-        assert_eq!(Modes::parse(&modes.set(7, Mode::React)), modes);
+        let modes = Modes::parse("1 2:on 3:react 5:loud 6:shadow x:on *y:on");
+        assert_eq!(modes.channels(), [(1, Mode::On), (2, Mode::On), (3, Mode::React)]);
+        assert_eq!((modes.get(8, 1, None), modes.get(8, 9, None), modes.server(8)), (Mode::On, Mode::Off, Mode::Off));
+        assert_eq!(modes.saved(), "1:on 2:on 3:react");
         // React only reacts; on does both.
         for kind in [Kind::Line, Kind::React] {
             assert!(!Mode::Off.permits(kind) && Mode::On.permits(kind));
         }
         assert!(Mode::React.permits(Kind::React) && !Mode::React.permits(Kind::Line));
+    }
+
+    #[test]
+    fn the_maintainer_sets_channels_or_the_whole_server() {
+        // Channels 1 to 9 are server 100's; 50 is another server's.
+        let ours = |channel: u64| channel < 10;
+        let mut modes = Modes::parse("1:on 50:on");
+        let on = |modes: &Modes| (1..5).filter(|channel| modes.get(100, *channel, None) == Mode::On).collect::<Vec<_>>();
+        // "Enable everywhere", then "disable in 2".
+        modes.set_everywhere(100, Mode::On, ours);
+        assert_eq!((on(&modes), modes.saved().as_str()), (vec![1, 2, 3, 4], "*100:on 50:on"));
+        modes.set(100, &[2], Mode::Off);
+        assert_eq!((on(&modes), Modes::parse(&modes.saved()) == modes), (vec![1, 3, 4], true));
+        // A thread follows its channel, unless it was set itself.
+        assert_eq!((modes.get(100, 7, Some(2)), modes.get(100, 7, Some(1))), (Mode::Off, Mode::On));
+        modes.set(100, &[7], Mode::On);
+        assert_eq!(modes.get(100, 7, Some(2)), Mode::On);
+        // "Disable only in 3" turns 2 back on.
+        modes.set_only(100, &[3], Mode::Off, ours);
+        assert_eq!(on(&modes), [1, 2, 4]);
+        // "Enable only in 1 and 4"; their threads weren't named.
+        modes.set_only(100, &[1, 4], Mode::On, ours);
+        assert_eq!((on(&modes), modes.get(100, 7, Some(1))), (vec![1, 4], Mode::Off));
+        // From off, "disable only in 3" means on elsewhere; from react, it stays react.
+        modes.set_only(100, &[3], Mode::Off, ours);
+        assert_eq!(on(&modes), [1, 2, 4]);
+        modes.set_everywhere(100, Mode::React, ours);
+        modes.set_only(100, &[3], Mode::Off, ours);
+        assert_eq!((modes.get(100, 1, None), modes.get(100, 3, None)), (Mode::React, Mode::Off));
+        // "Disable everywhere" leaves the other server alone.
+        modes.set_everywhere(100, Mode::Off, ours);
+        assert_eq!((on(&modes), modes.saved().as_str()), (vec![], "50:on"));
     }
 
     #[test]

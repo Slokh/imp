@@ -43,7 +43,7 @@ pub struct App {
     maintainer: Mutex<Option<u64>>,
     /// Each reply chain's session generation ("channel:thread"), loaded on start.
     generations: Mutex<HashMap<String, u32>>,
-    /// Each channel's ambient mode, as the maintainer set it (the ambient setting), loaded on start.
+    /// Where ambient is on, as the maintainer set it (the ambient setting), loaded on start.
     ambient: Mutex<crate::ambient::Modes>,
     /// Channels where someone paused ambient chime-ins (the ambient_paused setting), loaded on start.
     pauses: Mutex<crate::ambient::Pauses>,
@@ -197,18 +197,22 @@ impl App {
         *self.maintainer.lock().expect("maintainer lock") = saved.and_then(|id| id.trim().parse().ok());
     }
 
-    /// The ambient setting: channel:mode pairs (or bare channel ids, which are on) separated by spaces.
+    /// The ambient setting, as ambient::Modes reads it.
     pub fn load_ambient(&self, saved: Option<String>) {
-        *self.ambient.lock().expect("ambient lock") = crate::ambient::Modes::parse(&saved.unwrap_or_default());
+        *self.ambient() = crate::ambient::Modes::parse(&saved.unwrap_or_default());
+    }
+
+    /// Where ambient is on, as the maintainer set it.
+    pub fn ambient(&self) -> std::sync::MutexGuard<'_, crate::ambient::Modes> {
+        self.ambient.lock().expect("ambient lock")
     }
 
     pub fn ambient_mode(&self, channel: Id) -> crate::ambient::Mode {
-        self.ambient.lock().expect("ambient lock").get(channel)
-    }
-
-    /// The channels where ambient isn't off, with their modes.
-    pub fn ambient_channels(&self) -> Vec<(Id, crate::ambient::Mode)> {
-        self.ambient.lock().expect("ambient lock").all()
+        let (server, parent) = {
+            let cache = self.cache();
+            cache.guild_of(channel).map_or((0, None), |guild| (guild.id, guild.thread_parent(channel)))
+        };
+        self.ambient().get(server, channel, parent)
     }
 
     /// Forgets a server's memories read for matching, after one changed.
@@ -247,11 +251,6 @@ impl App {
     /// Who posted an image with exactly these bytes, when imp saved it.
     pub fn posted_by(&self, bytes: &[u8]) -> Option<String> {
         self.posted.lock().expect("posted lock").get(&bytes_hash(bytes)).cloned()
-    }
-
-    /// Sets a channel's ambient mode, returning the setting to save.
-    pub fn set_ambient(&self, channel: Id, mode: crate::ambient::Mode) -> String {
-        self.ambient.lock().expect("ambient lock").set(channel, mode)
     }
 
     pub fn load_generations(&self, saved: Vec<(String, u32)>) {
