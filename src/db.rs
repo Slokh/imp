@@ -435,17 +435,17 @@ const ANCESTORS: &str = select!(
              WHERE chain.depth < 1000)
            SELECT * FROM chain) chain ORDER BY depth"
 );
-const OLDEST: &str = select!("FROM messages WHERE channel_id = $1 ORDER BY created_at ASC LIMIT 1");
+const OLDEST: &str = select!("FROM messages WHERE channel_id = $1 ORDER BY messages.created_at ASC LIMIT 1");
 const RECENT: &str = select!(
     "FROM (SELECT * FROM messages WHERE channel_id = $1 AND created_at > $2::bigint AND created_at < $3::bigint
-           ORDER BY created_at DESC LIMIT $4::bigint) recent ORDER BY created_at ASC"
+           ORDER BY created_at DESC LIMIT $4::bigint) recent ORDER BY recent.created_at ASC"
 );
 const LATEST: &str = select!(
     ", content AS snippet FROM messages
      WHERE channel_id = ANY($1::text[])
        AND (cardinality($2::text[]) = 0 OR author_id = ANY($2::text[]))
        AND created_at > $3::bigint AND created_at < $4::bigint
-     ORDER BY created_at DESC LIMIT $5::bigint"
+     ORDER BY messages.created_at DESC LIMIT $5::bigint"
 );
 const MATCHING: &str = select!(
     ", ts_headline('english', content, query, 'StartSel=**, StopSel=**, MaxWords=35, MinWords=12, MaxFragments=1') AS snippet
@@ -454,7 +454,7 @@ const MATCHING: &str = select!(
        AND channel_id = ANY($1::text[])
        AND (cardinality($2::text[]) = 0 OR author_id = ANY($2::text[]))
        AND created_at > $3::bigint AND created_at < $4::bigint
-     ORDER BY ts_rank_cd(search, query) DESC, created_at DESC LIMIT $5::bigint"
+     ORDER BY ts_rank_cd(search, query) DESC, messages.created_at DESC LIMIT $5::bigint"
 );
 
 pub struct Db {
@@ -727,7 +727,7 @@ impl Db {
                 SqlAccess::Read,
                 "imp.memories",
                 "SELECT id::text, text, aliases, about, join_only::text, sensitive::text, channel_id, created_by, created_at::text FROM memories
-                 WHERE channel_id = ANY($1::text[]) AND created_at < $3::bigint ORDER BY id LIMIT $2::bigint",
+                 WHERE channel_id = ANY($1::text[]) AND created_at < $3::bigint ORDER BY memories.id LIMIT $2::bigint",
                 &[&array(channels.ids()), &MEMORIES.to_string(), &before.to_string()],
             )
             .await?;
@@ -741,7 +741,7 @@ impl Db {
                 SqlAccess::Read,
                 "imp.guild_memories",
                 "SELECT id::text, text, aliases, about, join_only::text, sensitive::text, channel_id, created_by, created_at::text FROM memories
-                 WHERE guild_id = $1 ORDER BY id LIMIT $2::bigint",
+                 WHERE guild_id = $1 ORDER BY memories.id LIMIT $2::bigint",
                 &[guild, &MEMORIES.to_string()],
             )
             .await?;
@@ -820,7 +820,7 @@ impl Db {
             .query(
                 SqlAccess::Read,
                 "imp.uses_in",
-                "SELECT memory_id::text FROM memory_uses WHERE message_id = $1 AND how <> 'reaction' ORDER BY memory_id",
+                "SELECT memory_id::text FROM memory_uses WHERE message_id = $1 AND how <> 'reaction' ORDER BY memory_uses.memory_id",
                 &[message],
             )
             .await?;
@@ -839,7 +839,7 @@ impl Db {
             .query(
                 SqlAccess::Read,
                 "imp.mentions",
-                "SELECT memory_id::text, kind, at::text FROM memory_mentions WHERE memory_id = ANY($1::bigint[]) AND at <= $2::bigint ORDER BY at DESC LIMIT 5000",
+                "SELECT memory_id::text, kind, at::text FROM memory_mentions WHERE memory_id = ANY($1::bigint[]) AND at <= $2::bigint ORDER BY memory_mentions.at DESC LIMIT 5000",
                 &[&ids, &now_text],
             )
             .await?;
@@ -859,7 +859,7 @@ impl Db {
             .query(
                 SqlAccess::Read,
                 "imp.uses",
-                "SELECT memory_id::text, at::text FROM memory_uses WHERE memory_id = ANY($1::bigint[]) AND at <= $2::bigint ORDER BY at DESC LIMIT 2000",
+                "SELECT memory_id::text, at::text FROM memory_uses WHERE memory_id = ANY($1::bigint[]) AND at <= $2::bigint ORDER BY memory_uses.at DESC LIMIT 2000",
                 &[&ids, &now_text],
             )
             .await?;
@@ -1023,7 +1023,7 @@ impl Db {
             .query(
                 SqlAccess::Read,
                 "imp.reactions",
-                "SELECT message_id, channel_id, user_id, emoji, added::text, at::text FROM reactions WHERE message_id = $1 ORDER BY at",
+                "SELECT message_id, channel_id, user_id, emoji, added::text, at::text FROM reactions WHERE message_id = $1 ORDER BY reactions.at",
                 &[message],
             )
             .await?;
@@ -1122,7 +1122,7 @@ impl Db {
             .query(
                 SqlAccess::Read,
                 "imp.chimes",
-                "SELECT channel_id, at::text, kind, user_id, emoji FROM chimes WHERE guild_id = $1 AND at > $2::bigint ORDER BY at",
+                "SELECT channel_id, at::text, kind, user_id, emoji FROM chimes WHERE guild_id = $1 AND at > $2::bigint ORDER BY chimes.at",
                 &[guild, &after.to_string()],
             )
             .await?;
@@ -1309,7 +1309,7 @@ impl Db {
     /// The schedules in these channels, soonest first.
     pub async fn schedules(&self, channels: &Readable) -> Result<Vec<Schedule>> {
         const SQL: &str = "SELECT id::text, channel_id, author_id, author_name, due_at::text, every_ms::text, prompt, watch, last_value, expires_at::text, pings, follow_up::text, post::text, on_message FROM schedules
-                           WHERE channel_id = ANY($1::text[]) ORDER BY due_at";
+                           WHERE channel_id = ANY($1::text[]) ORDER BY schedules.due_at";
         let rows = self.query(SqlAccess::Read, "imp.schedules", SQL, &[&array(channels.ids())]).await?;
         Ok(rows.iter().map(to_schedule).collect())
     }
@@ -1328,7 +1328,7 @@ impl Db {
 
     pub async fn due_schedules(&self, now: i64) -> Result<Vec<Schedule>> {
         const SQL: &str = "SELECT id::text, channel_id, author_id, author_name, due_at::text, every_ms::text, prompt, watch, last_value, expires_at::text, pings, follow_up::text, post::text, on_message FROM schedules
-                           WHERE due_at <= $1::bigint ORDER BY due_at LIMIT 20";
+                           WHERE due_at <= $1::bigint ORDER BY schedules.due_at LIMIT 20";
         let rows = self.query(SqlAccess::Read, "imp.due_schedules", SQL, &[&now.to_string()]).await?;
         Ok(rows.iter().map(to_schedule).collect())
     }
@@ -1483,7 +1483,7 @@ impl Db {
             .query(
                 SqlAccess::Read,
                 "imp.trace_replies",
-                "SELECT id, created_at::text, left(content, 300), jsonb_array_length(attachments)::text FROM messages WHERE reply_to = $1 AND bot ORDER BY created_at",
+                "SELECT id, created_at::text, left(content, 300), jsonb_array_length(attachments)::text FROM messages WHERE reply_to = $1 AND bot ORDER BY messages.created_at",
                 &[request],
             )
             .await?;
@@ -1498,7 +1498,7 @@ impl Db {
             .query(
                 SqlAccess::Read,
                 "imp.trace_events",
-                "SELECT at::text, event, left(line::text, 600) FROM events WHERE strpos(line::text, $1) > 0 ORDER BY at DESC LIMIT 30",
+                "SELECT at::text, event, left(line::text, 600) FROM events WHERE strpos(line::text, $1) > 0 ORDER BY events.at DESC LIMIT 30",
                 &[request],
             )
             .await?;

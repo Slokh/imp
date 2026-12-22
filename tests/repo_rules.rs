@@ -1,4 +1,4 @@
-//! Repository rules that used to live as prose in AGENTS.md, checked instead.
+//! Repository rules, checked instead of written down.
 
 use std::{
     fs,
@@ -169,6 +169,63 @@ fn no_real_discord_ids() {
             let placeholder = distinct.len() <= 2 || digits.contains("23456789") || digits.parse() == Ok(i64::MAX);
             assert!(placeholder, "{relative} holds {digits}, which looks like a real Discord id; use a placeholder such as 123456789012345678");
         }
+    }
+}
+
+/// The columns a query sorts by while also returning them cast to text under the same name.
+fn sorts_as_text(source: &str) -> Vec<String> {
+    let macro_columns = source.split("concat!(\"SELECT ").nth(1).and_then(|rest| rest.split('"').next()).unwrap_or_default();
+    let mut found = Vec::new();
+    for (at, order) in source.match_indices("ORDER BY ") {
+        // Back to the SELECT this ORDER BY belongs to, past any subquery in between.
+        let (mut depth, mut columns) = (0, None);
+        for (start, char) in source[..at].char_indices().rev() {
+            match char {
+                ')' => depth += 1,
+                '(' if depth == 0 => {
+                    columns = source[..start].ends_with("select!").then_some(macro_columns);
+                    break;
+                }
+                '(' => depth -= 1,
+                'S' if depth == 0 && source[start..].starts_with("SELECT ") => {
+                    columns = Some(&source[start..at]);
+                    break;
+                }
+                _ => {}
+            }
+        }
+        let Some(columns) = columns else { continue };
+        let keys = source[at + order.len()..].split(['"', ';']).next().unwrap_or_default().split(" LIMIT ").next().unwrap_or_default();
+        for key in keys.split(',').filter_map(|key| key.split_whitespace().next()) {
+            let cast = |(at, _): (usize, &str)| !columns[..at].ends_with(|char: char| char.is_ascii_alphanumeric() || char == '_' || char == '.');
+            if columns.match_indices(&format!("{key}::text")).any(cast) {
+                found.push(key.to_owned());
+            }
+        }
+    }
+    found
+}
+
+/// "SELECT id::text ... ORDER BY id" sorts the text, so 10 comes before 9 and no index helps.
+#[test]
+fn queries_sort_by_the_column_not_its_text() {
+    for (path, source) in rust_sources() {
+        let found = sorts_as_text(&source);
+        assert!(found.is_empty(), "{path} sorts by the text of {found:?}; name the table, as in ORDER BY memories.id");
+    }
+}
+
+#[test]
+fn text_sorts_are_found() {
+    let select = "concat!(\"SELECT id, created_at::text \", $rest)";
+    let query = |rest: &str| sorts_as_text(&format!("{select} {rest}"));
+    assert_eq!(query("\"SELECT id::text FROM a WHERE b = ANY($1) ORDER BY id LIMIT 2\""), ["id"]);
+    assert_eq!(query("\"SELECT a_id::text FROM a ORDER BY rank(x, y) DESC, a_id\""), ["a_id"]);
+    assert_eq!(query("select!(\"FROM (SELECT * FROM a ORDER BY created_at DESC) recent ORDER BY created_at\")"), ["created_at"]);
+    for fine in
+        ["\"SELECT id::text FROM a ORDER BY a.id\"", "\"SELECT memory_id::text FROM a ORDER BY id\"", "\"SELECT string_agg(x, ' ' ORDER BY at) FROM a\""]
+    {
+        assert!(query(fine).is_empty(), "{fine}");
     }
 }
 
