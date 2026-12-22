@@ -54,6 +54,8 @@ pub enum TurnStatus {
     Delivered,
     Pending,
     Steered,
+    /// Finished, but Discord refused some or all of the reply; the turn's error says why.
+    Undelivered,
 }
 
 impl TurnStatus {
@@ -62,6 +64,7 @@ impl TurnStatus {
             Self::Delivered => "delivered",
             Self::Pending => "pending",
             Self::Steered => "steered",
+            Self::Undelivered => "undelivered",
         }
     }
 
@@ -70,6 +73,7 @@ impl TurnStatus {
             "delivered" => Some(Self::Delivered),
             "pending" => Some(Self::Pending),
             "steered" => Some(Self::Steered),
+            "undelivered" => Some(Self::Undelivered),
             _ => None,
         }
     }
@@ -1436,6 +1440,20 @@ impl Db {
         .map(drop)
     }
 
+    /// Finishes a turn whose reply Discord refused, adding why to any error it already has.
+    pub async fn undelivered_turn(&self, request_id: &str, channel_id: &str, error: &str, now: i64) -> Result<()> {
+        let error: String = error.chars().take(ROW_CHARS).collect();
+        self.query(
+            SqlAccess::Write,
+            "imp.undelivered_turn",
+            "INSERT INTO turns (request_id, channel_id, status, error, created_at) VALUES ($1, $2, $3, $4, $5::bigint)
+             ON CONFLICT (request_id) DO UPDATE SET status = excluded.status, error = concat_ws('; then ', turns.error, excluded.error), prompt = NULL, images = NULL",
+            &[request_id, channel_id, TurnStatus::Undelivered.as_str(), &error, &now.to_string()],
+        )
+        .await
+        .map(drop)
+    }
+
     /// Keeps what a turn cost beside it, so cost outlives the pod's logs (scripts/debug.sh costs).
     pub async fn cost_turn(&self, request_id: &str, cost: Option<f64>, tool_cost: f64, tools: &str) -> Result<()> {
         let cost = cost.map(|cost| cost.to_string()).unwrap_or_default();
@@ -1800,6 +1818,7 @@ mod tests {
             let turn =
                 PendingTurn { channel_id: "c".into(), images: vec!["data:x".into()], prompt: "hi".into(), request_id: "r".into(), thread_id: "t".into() };
             db.start_turn(&turn, 1).await.unwrap();
+            let turn_to_refuse = turn.clone();
 
             let winter = 1_765_216_620_000; // 2025-12-08T17:57:00Z
             assert_eq!(db.local(winter, "America/New_York").await.unwrap(), "Mon 2025-12-08 12:57 UTC-05:00");
@@ -1815,6 +1834,15 @@ mod tests {
             db.finish_turn("r", "c", TurnStatus::Delivered, 2).await.unwrap();
             assert!(db.pending_turns().await.unwrap().is_empty());
             assert_eq!(db.turn_status("r").await.unwrap(), Some(TurnStatus::Delivered));
+            let refused = PendingTurn { request_id: "refused".into(), ..turn_to_refuse };
+            db.start_turn(&refused, 1).await.unwrap();
+            db.fail_turn("refused", "HTTP 500").await.unwrap();
+            db.undelivered_turn("refused", "c", "403 Missing Permissions", 2).await.unwrap();
+            db.undelivered_turn("unstarted", "c", "403", 2).await.unwrap();
+            assert!(db.pending_turns().await.unwrap().is_empty());
+            assert_eq!(db.turn_status("refused").await.unwrap(), Some(TurnStatus::Undelivered));
+            let errors = db.query(SqlAccess::Read, "imp.test_refused", "SELECT error FROM turns WHERE status = 'undelivered' ORDER BY request_id", &[]).await.unwrap();
+            assert_eq!((errors[0][0].as_deref(), errors[1][0].as_deref()), (Some("HTTP 500; then 403 Missing Permissions"), Some("403")));
             db.cost_turn("r", Some(0.25), 0.03, "exec,discord_ask").await.unwrap();
             let cost = db
                 .query(SqlAccess::Read, "imp.test_cost", "SELECT cost_usd::text, tool_cost_usd::text, tools FROM turns WHERE request_id = 'r'", &[])
