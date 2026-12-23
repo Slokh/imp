@@ -5,6 +5,7 @@ const assets = {
   '/design/': ['public/index.html', 'text/html; charset=utf-8'],
   '/design/viewer.css': ['public/viewer.css', 'text/css; charset=utf-8'],
   '/design/viewer.mjs': ['public/viewer.mjs', 'text/javascript; charset=utf-8'],
+  '/design/imp-mark.svg': ['public/imp-mark.svg', 'image/svg+xml'],
   '/design/chart-dark.svg': ['public/chart-dark.svg', 'image/svg+xml'],
   '/design/chart-light.svg': ['public/chart-light.svg', 'image/svg+xml'],
   '/imp.css': ['../../packages/ui/imp.css', 'text/css; charset=utf-8'],

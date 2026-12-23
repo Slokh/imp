@@ -302,6 +302,7 @@ fn design_asset(path: &str) -> Option<Reply> {
         "/design/" => ("text/html; charset=utf-8", include_str!("../../apps/stylebook/public/index.html")),
         "/design/viewer.css" => ("text/css; charset=utf-8", include_str!("../../apps/stylebook/public/viewer.css")),
         "/design/viewer.mjs" => ("text/javascript; charset=utf-8", include_str!("../../apps/stylebook/public/viewer.mjs")),
+        "/design/imp-mark.svg" => ("image/svg+xml", include_str!("../../apps/stylebook/public/imp-mark.svg")),
         "/design/chart-dark.svg" => ("image/svg+xml", include_str!("../../apps/stylebook/public/chart-dark.svg")),
         "/design/chart-light.svg" => ("image/svg+xml", include_str!("../../apps/stylebook/public/chart-light.svg")),
         _ => return None,

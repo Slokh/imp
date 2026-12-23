@@ -14,7 +14,7 @@
   <header class="masthead">
     <div class="imp-page masthead-inner">
       <a class="wordmark" href="/design/" aria-label="imp design system home">
-        <svg width="32" height="32" viewBox="0 0 32 32" aria-hidden="true"><rect width="32" height="32" rx="8" fill="currentColor"/><path d="M8 12h7v3H8zm9 5h7v3h-7zM14 7h3v7h-3zm1 11h3v7h-3z" fill="var(--imp-color-on-accent)"/></svg>
+        <img src="/design/imp-mark.svg" width="32" height="32" alt="">
         <span>imp<span class="mark-slash"> / </span><span class="wordmark-sub">design system</span></span>
       </a>
       <nav aria-label="Guide sections">
@@ -31,59 +31,65 @@
     <section class="hero" aria-labelledby="hero-title">
       <div class="hero-copy">
         <p class="imp-label hero-label">The imp design system</p>
-        <h1 class="imp-display" id="hero-title">Good defaults.<br>Make it yours.</h1>
+        <h1 class="imp-display" id="hero-title">Good defaults.<br><em>Make it yours.</em></h1>
         <p class="hero-description">A shared UI kit for tools, guides, games, and whatever you make next. Built to feel at home on the web and in Discord.</p>
         <div class="imp-row hero-actions">
           <a class="imp-button" href="#components">Browse components <span aria-hidden="true">↓</span></a>
           <a class="imp-link" href="#use">Get started</a>
         </div>
       </div>
-      <div class="demo" aria-label="Interactive examples">
-        <div class="demo-top">
-          <span class="demo-caption">Try an example</span>
-          <span class="demo-caption demo-caption-meta">Same kit, different jobs</span>
-        </div>
-        <div class="demo-tabs" role="tablist" aria-label="Examples">
-          <button type="button" role="tab" id="tab-tool" aria-selected="true" aria-controls="example-tool">Tool</button>
-          <button type="button" role="tab" id="tab-guide" aria-selected="false" aria-controls="example-guide" tabindex="-1">Guide</button>
-          <button type="button" role="tab" id="tab-game" aria-selected="false" aria-controls="example-game" tabindex="-1">Game</button>
-        </div>
-        <section class="demo-panel imp-stack" role="tabpanel" id="example-tool" aria-labelledby="tab-tool">
-          <div class="imp-stack" data-gap="tight">
-            <h2 class="imp-title">Find a time</h2>
-            <p class="imp-copy">Pick a time for the next hangout.</p>
+      <div class="demo-stage">
+        <svg viewBox="0 0 100 100" preserveAspectRatio="none" fill="none" class="stage-traces" aria-hidden="true">
+          <path d="M0 51H8C16 51 16 18 27 18H100M0 72H10C22 72 20 31 33 31H100M0 93H16C29 93 27 44 41 44H100"/>
+          <path d="M58 0V8C58 14 66 15 66 22V100M78 0V6C78 14 86 15 86 22V100"/>
+        </svg>
+        <div class="demo">
+          <div class="demo-top">
+            <span class="demo-caption"><span class="demo-signal" aria-hidden="true"></span> Try an example</span>
+            <span class="demo-caption demo-caption-meta">Interactive</span>
           </div>
-          <form class="imp-stack" id="time-demo">
-            <fieldset class="imp-field">
-              <legend>Friday evening</legend>
-              <div class="imp-row">
-                <span class="imp-choice"><input type="radio" name="time" id="at-six" value="6:00 PM" checked><label for="at-six">6:00 PM</label></span>
-                <span class="imp-choice"><input type="radio" name="time" id="at-seven" value="7:00 PM"><label for="at-seven">7:00 PM</label></span>
-                <span class="imp-choice"><input type="radio" name="time" id="at-eight" value="8:00 PM"><label for="at-eight">8:00 PM</label></span>
-              </div>
-            </fieldset>
-            <div class="imp-row"><button class="imp-button">Save choice</button><span id="time-result" class="imp-hint" role="status">Demo only. Nothing is posted.</span></div>
-          </form>
-        </section>
-        <section class="demo-panel imp-prose" role="tabpanel" id="example-guide" aria-labelledby="tab-guide" tabindex="0" hidden>
-          <h2 class="imp-title">Sharing a link</h2>
-          <p>Anyone with the link can open a public site. They don’t need to be signed in just to read or look around.</p>
-          <h3>When to ask for sign-in</h3>
-          <p>Ask when someone wants to save a vote, join a shared session, or do something that needs their identity.</p>
-        </section>
-        <section class="demo-panel imp-stack" role="tabpanel" id="example-game" aria-labelledby="tab-game" hidden>
-          <div class="imp-stack" data-gap="tight">
-            <h2 class="imp-title">Word scramble</h2>
-            <p class="imp-copy">Unscramble <strong class="imp-mono scramble">Y A P L</strong>.</p>
+          <div class="demo-tabs" role="tablist" aria-label="Examples">
+            <button type="button" role="tab" id="tab-tool" aria-selected="true" aria-controls="example-tool">Tool</button>
+            <button type="button" role="tab" id="tab-guide" aria-selected="false" aria-controls="example-guide" tabindex="-1">Guide</button>
+            <button type="button" role="tab" id="tab-game" aria-selected="false" aria-controls="example-game" tabindex="-1">Game</button>
           </div>
-          <form class="imp-stack" id="game-demo">
-            <div class="imp-field">
-              <label for="guess">Your answer</label>
-              <input id="guess" class="imp-input" autocomplete="off" required maxlength="16">
+          <section class="demo-panel imp-stack" role="tabpanel" id="example-tool" aria-labelledby="tab-tool">
+            <div class="imp-stack" data-gap="tight">
+              <h2 class="imp-title">Find a time</h2>
+              <p class="imp-copy">Pick a time for the next hangout.</p>
             </div>
-            <div class="imp-row"><button class="imp-button">Check answer</button><span id="game-result" class="imp-hint" role="status"></span></div>
-          </form>
-        </section>
+            <form class="imp-stack" id="time-demo">
+              <fieldset class="imp-field">
+                <legend>Friday evening</legend>
+                <div class="imp-row">
+                  <span class="imp-choice"><input type="radio" name="time" id="at-six" value="6:00 PM" checked><label for="at-six">6:00 PM</label></span>
+                  <span class="imp-choice"><input type="radio" name="time" id="at-seven" value="7:00 PM"><label for="at-seven">7:00 PM</label></span>
+                  <span class="imp-choice"><input type="radio" name="time" id="at-eight" value="8:00 PM"><label for="at-eight">8:00 PM</label></span>
+                </div>
+              </fieldset>
+              <div class="imp-row"><button class="imp-button">Save choice</button><span id="time-result" class="imp-hint" role="status">Demo only. Nothing is posted.</span></div>
+            </form>
+          </section>
+          <section class="demo-panel imp-prose" role="tabpanel" id="example-guide" aria-labelledby="tab-guide" tabindex="0" hidden>
+            <h2 class="imp-title">Sharing a link</h2>
+            <p>Anyone with the link can open a public site. They don’t need to be signed in just to read or look around.</p>
+            <h3>When to ask for sign-in</h3>
+            <p>Ask when someone wants to save a vote, join a shared session, or do something that needs their identity.</p>
+          </section>
+          <section class="demo-panel imp-stack" role="tabpanel" id="example-game" aria-labelledby="tab-game" hidden>
+            <div class="imp-stack" data-gap="tight">
+              <h2 class="imp-title">Word scramble</h2>
+              <p class="imp-copy">Unscramble <strong class="imp-mono scramble">Y A P L</strong>.</p>
+            </div>
+            <form class="imp-stack" id="game-demo">
+              <div class="imp-field">
+                <label for="guess">Your answer</label>
+                <input id="guess" class="imp-input" autocomplete="off" required maxlength="16">
+              </div>
+              <div class="imp-row"><button class="imp-button">Check answer</button><span id="game-result" class="imp-hint" role="status"></span></div>
+            </form>
+          </section>
+        </div>
       </div>
     </section>
 
@@ -182,14 +188,17 @@
       </div>
       <div class="pattern-grid">
         <article class="imp-card imp-stack">
+          <span class="pattern-symbol" data-pattern="1"><svg viewBox="0 0 20 20" width="20" height="20" aria-hidden="true"><path d="M4 6h12M4 10h12M4 14h12M7 4v4m6 0v4m-5 0v4"/></svg></span>
           <h3 class="imp-title">Tools</h3>
           <p class="imp-copy">Put the task first, give fields clear labels, and say what happened after someone saves. Keep unrelated settings out of the way.</p>
         </article>
         <article class="imp-card imp-stack">
+          <span class="pattern-symbol" data-pattern="2"><svg viewBox="0 0 20 20" width="20" height="20" aria-hidden="true"><path d="M5 3h7l3 3v11H5zM8 9h4m-4 3h4"/></svg></span>
           <h3 class="imp-title">Guides</h3>
           <p class="imp-copy">Use <code>.imp-prose</code> for a readable line length, real headings, and links that describe where they go.</p>
         </article>
         <article class="imp-card imp-stack">
+          <span class="pattern-symbol" data-pattern="3"><svg viewBox="0 0 20 20" width="20" height="20" aria-hidden="true"><path d="M5 6h10l2 7a2 2 0 0 1-3 2l-2-2H8l-2 2a2 2 0 0 1-3-2l2-7zm2 4h3m-1.5-1.5v3M13 10h.1"/></svg></span>
           <h3 class="imp-title">Games</h3>
           <p class="imp-copy">Give the play area its own look. Keep the controls clear and let people try it before asking them to sign in for shared play.</p>
         </article>

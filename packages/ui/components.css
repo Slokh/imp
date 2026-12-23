@@ -73,7 +73,10 @@
   border-radius: var(--imp-radius-panel);
   padding: var(--imp-space-5);
 }
-.imp-ui :where(.imp-card[data-tone="raised"]) { background: var(--imp-color-raised); }
+.imp-ui :where(.imp-card[data-tone="raised"]) {
+  background: var(--imp-color-raised);
+  box-shadow: var(--imp-shadow-lift);
+}
 
 .imp-ui :where(.imp-button, .imp-choice > label) {
   box-sizing: border-box;
@@ -147,9 +150,9 @@
 .imp-ui :where(.imp-choice) { position: relative; display: inline-flex; }
 .imp-ui :where(.imp-choice > input) { position: absolute; inline-size: 1px; block-size: 1px; opacity: 0; }
 .imp-ui .imp-choice > input:checked + label {
-  color: var(--imp-color-on-accent);
-  background: var(--imp-color-accent);
-  border-color: transparent;
+  color: var(--imp-color-link);
+  background: var(--imp-color-selected);
+  border-color: var(--imp-color-focus);
 }
 .imp-ui .imp-choice > input:disabled + label { cursor: not-allowed; opacity: .65; }
 

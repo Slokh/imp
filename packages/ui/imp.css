@@ -18,6 +18,7 @@
   --imp-font-body: system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
   --imp-font-display: system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
   --imp-font-mono: ui-monospace, 'Cascadia Mono', 'Segoe UI Mono', monospace;
+  --imp-shadow-lift: 0 2px 4px rgb(8 12 30 / .16), 0 14px 30px -10px rgb(8 12 30 / .38);
   --imp-motion-press: 110ms;
   --imp-motion-settle: 180ms;
 }
@@ -35,6 +36,7 @@
   --imp-color-on-accent: #191e49;
   --imp-color-link: #bcc3ff;
   --imp-color-focus: #bcc3ff;
+  --imp-color-selected: #2c3457;
   --imp-color-success: #92d5ae;
   --imp-color-success-bg: #1e342a;
   --imp-color-danger: #ffb0aa;
@@ -59,6 +61,7 @@
   --imp-color-on-accent: #ffffff;
   --imp-color-link: #3e469e;
   --imp-color-focus: #454bb5;
+  --imp-color-selected: #eeefff;
   --imp-color-success: #225e43;
   --imp-color-success-bg: #e3f3e9;
   --imp-color-danger: #a12f2c;
@@ -145,7 +148,10 @@
   border-radius: var(--imp-radius-panel);
   padding: var(--imp-space-5);
 }
-.imp-ui :where(.imp-card[data-tone="raised"]) { background: var(--imp-color-raised); }
+.imp-ui :where(.imp-card[data-tone="raised"]) {
+  background: var(--imp-color-raised);
+  box-shadow: var(--imp-shadow-lift);
+}
 
 .imp-ui :where(.imp-button, .imp-choice > label) {
   box-sizing: border-box;
@@ -219,9 +225,9 @@
 .imp-ui :where(.imp-choice) { position: relative; display: inline-flex; }
 .imp-ui :where(.imp-choice > input) { position: absolute; inline-size: 1px; block-size: 1px; opacity: 0; }
 .imp-ui .imp-choice > input:checked + label {
-  color: var(--imp-color-on-accent);
-  background: var(--imp-color-accent);
-  border-color: transparent;
+  color: var(--imp-color-link);
+  background: var(--imp-color-selected);
+  border-color: var(--imp-color-focus);
 }
 .imp-ui .imp-choice > input:disabled + label { cursor: not-allowed; opacity: .65; }
 

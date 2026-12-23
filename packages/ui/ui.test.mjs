@@ -21,11 +21,12 @@ for (const [theme, colors] of Object.entries(tokens.themes)) {
     for (const color of Object.values(colors)) assert.match(color, /^#[0-9a-f]{6}$/i);
     for (const pair of [
       ['ink', 'canvas'], ['ink', 'surface'], ['ink', 'raised'], ['muted', 'canvas'], ['muted', 'surface'], ['muted', 'raised'],
-      ['link', 'canvas'], ['link', 'surface'], ['link', 'raised'], ['on-accent', 'accent'],
+      ['link', 'canvas'], ['link', 'surface'], ['link', 'raised'], ['link', 'selected'], ['on-accent', 'accent'],
       ['success', 'success-bg'], ['danger', 'danger-bg'], ['danger', 'canvas'],
     ]) {
       assert.ok(ratio(...pair.map((key) => colors[key])) >= 4.5, pair.join(' / ') + ' must reach 4.5:1');
     }
+    assert.ok(ratio(colors.focus, colors.selected) >= 3, 'selected outline must reach 3:1');
     for (const key of ['control', 'focus', ...tokens.chart.category]) {
       for (const surface of ['canvas', 'surface', 'raised']) {
         assert.ok(ratio(colors[key], colors[surface]) >= 3, key + ' / ' + surface + ' must reach 3:1');
