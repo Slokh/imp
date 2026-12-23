@@ -154,7 +154,7 @@ jobs:
         run: |
           curl --fail --silent --show-error --max-time 10 --retry 12 --retry-all-errors --retry-delay 10             -D "$RUNNER_TEMP/sites-headers" -o "$RUNNER_TEMP/sites-landing" https://imp.house/
           grep -qi '^x-robots-tag: noindex' "$RUNNER_TEMP/sites-headers"
-          grep -Fq 'Little games and sites made with imp.' "$RUNNER_TEMP/sites-landing"
+          grep -Fq 'Tools, guides, games, and other things made with imp.' "$RUNNER_TEMP/sites-landing"
           curl --fail --silent --show-error --max-time 10 --retry 12 --retry-all-errors --retry-delay 10 \
             -D "$RUNNER_TEMP/sites-wildcard-headers" -o "$RUNNER_TEMP/sites-helper" https://probe-sites.imp.house/imp.js
           grep -qi '^x-robots-tag: noindex' "$RUNNER_TEMP/sites-wildcard-headers"

@@ -545,7 +545,8 @@ async function sites(dispatch) {
   check('root landing and robots header', landing.status === 200 && landing.body.includes('imp.house') && landing.headers['x-robots-tag'].includes('noindex') && !landing.headers['set-cookie'])
   const viewer = await req('imp.house', '/design/')
   check('the apex hosts the design system viewer', viewer.status === 200 && viewer.body.includes('imp design system') &&
-    viewer.headers['x-robots-tag'].includes('noindex') && (await req('imp.house', '/design/viewer.mjs')).status === 200)
+    viewer.headers['x-robots-tag'].includes('noindex') && (await req('imp.house', '/design/viewer.mjs')).status === 200 &&
+    ['Find a time', 'Sharing a link', 'Word scramble'].every((title) => viewer.body.includes(title)))
   const css = await req('example.imp.house', '/imp.css')
   const tokens = await req('example.imp.house', '/imp-tokens.json')
   check('published sites can use the shared CSS and portable tokens', css.status === 200 && css.headers['content-type'].startsWith('text/css') &&

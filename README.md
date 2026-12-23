@@ -112,7 +112,7 @@ The SDK bundle is pinned and checked in so Cargo and the running bot don't need 
 
 ## Design system
 
-Open the [design viewer](https://imp.house/design/) for foundations, interactive components, game patterns, and an exportable SVG chart. Published sites opt in with `<link rel="stylesheet" href="/imp.css">` and an `imp-ui` wrapper. The same semantic tokens are served as `/imp-tokens.json` for standalone charts and artifacts. Existing sites are unchanged unless they opt in.
+Open the [design viewer](https://imp.house/design/) for foundations, interactive components, utility, guide, and game patterns, and an exportable SVG chart. Published sites opt in with `<link rel="stylesheet" href="/imp.css">` and an `imp-ui` wrapper. The same semantic tokens are served as `/imp-tokens.json` for standalone charts and artifacts. Existing sites are unchanged unless they opt in.
 
 The Rust bot stays at the repo root. Frontend workspaces live in `packages/` (reusable packages, starting with [`@imp/ui`](packages/ui)) and `apps/` (complete apps, starting with [the viewer](apps/stylebook)). Use Node and npm to run `npm run preview`, `npm run build`, or `npm test`. The binary serves the checked-in assets, so production does not need Node or another service.
 

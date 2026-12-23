@@ -16,7 +16,6 @@ function setTheme(theme) {
   body.dataset.impTheme = theme;
   const light = theme === 'light';
   themeButton.setAttribute('aria-pressed', String(light));
-  document.getElementById('theme-label').textContent = light ? 'Lights off' : 'Lights on';
   chart.src = chartLink.href = '/design/chart-' + theme + '.svg';
   const computed = getComputedStyle(body);
   for (const swatch of document.querySelectorAll('.swatch')) {
@@ -63,3 +62,41 @@ for (const button of document.querySelectorAll('[data-ping]')) button.addEventLi
 for (const swatch of document.querySelectorAll('.swatch')) swatch.addEventListener('click', () => copy(swatch.querySelector('code').textContent));
 document.getElementById('volume').addEventListener('input', (event) => { document.getElementById('amount').textContent = event.target.value + '%'; });
 setTheme(body.dataset.impTheme);
+
+const tabs = [...document.querySelectorAll('.demo-tabs [role="tab"]')];
+function showExample(selected) {
+  for (const tab of tabs) {
+    const active = tab === selected;
+    tab.setAttribute('aria-selected', String(active));
+    tab.tabIndex = active ? 0 : -1;
+    document.getElementById(tab.getAttribute('aria-controls')).hidden = !active;
+  }
+  selected.focus();
+}
+
+for (const [index, tab] of tabs.entries()) {
+  tab.addEventListener('click', () => showExample(tab));
+  tab.addEventListener('keydown', (event) => {
+    const next = {
+      ArrowLeft: (index + tabs.length - 1) % tabs.length,
+      ArrowRight: (index + 1) % tabs.length,
+      Home: 0,
+      End: tabs.length - 1,
+    }[event.key];
+    if (next === undefined) return;
+    event.preventDefault();
+    showExample(tabs[next]);
+  });
+}
+
+document.getElementById('time-demo').addEventListener('submit', (event) => {
+  event.preventDefault();
+  const time = new FormData(event.currentTarget).get('time');
+  document.getElementById('time-result').textContent = 'Selected ' + time + ' for this demo.';
+});
+
+document.getElementById('game-demo').addEventListener('submit', (event) => {
+  event.preventDefault();
+  const correct = document.getElementById('guess').value.trim().toLowerCase() === 'play';
+  document.getElementById('game-result').textContent = correct ? 'That’s right.' : 'Not quite. Try again.';
+});

@@ -9,14 +9,14 @@
   --imp-space-7: 48px;
   --imp-space-8: 64px;
   --imp-space-9: 96px;
-  --imp-radius-control: 10px;
-  --imp-radius-panel: 16px;
-  --imp-radius-feature: 24px;
+  --imp-radius-control: 8px;
+  --imp-radius-panel: 12px;
+  --imp-radius-feature: 16px;
   --imp-radius-pill: 999px;
   --imp-size-tap: 44px;
   --imp-size-content: 68rem;
   --imp-font-body: system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
-  --imp-font-display: 'Arial Rounded MT Bold', 'Trebuchet MS', system-ui, sans-serif;
+  --imp-font-display: system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
   --imp-font-mono: ui-monospace, 'Cascadia Mono', 'Segoe UI Mono', monospace;
   --imp-motion-press: 110ms;
   --imp-motion-settle: 180ms;
@@ -24,53 +24,53 @@
 
 .imp-ui, .imp-ui [data-imp-theme="dark"], .imp-ui[data-imp-theme="dark"] {
   color-scheme: dark;
-  --imp-color-canvas: #141118;
-  --imp-color-surface: #201a26;
-  --imp-color-raised: #2c2336;
-  --imp-color-ink: #fbf4ea;
-  --imp-color-muted: #c8bccc;
-  --imp-color-line: #45384f;
-  --imp-color-control: #897994;
-  --imp-color-accent: #ffe17a;
-  --imp-color-on-accent: #241a0d;
-  --imp-color-link: #d0baff;
-  --imp-color-focus: #d0baff;
-  --imp-color-success: #9ce1b5;
-  --imp-color-success-bg: #1d3629;
+  --imp-color-canvas: #131619;
+  --imp-color-surface: #1b1f24;
+  --imp-color-raised: #242a30;
+  --imp-color-ink: #f1f3f5;
+  --imp-color-muted: #aeb7bf;
+  --imp-color-line: #353d47;
+  --imp-color-control: #707b88;
+  --imp-color-accent: #b2baff;
+  --imp-color-on-accent: #191e49;
+  --imp-color-link: #bcc3ff;
+  --imp-color-focus: #bcc3ff;
+  --imp-color-success: #92d5ae;
+  --imp-color-success-bg: #1e342a;
   --imp-color-danger: #ffb0aa;
-  --imp-color-danger-bg: #462927;
-  --imp-color-viz-1: #cbb4ff;
-  --imp-color-viz-2: #ffe17a;
-  --imp-color-viz-3: #91dfb1;
-  --imp-color-viz-4: #ffac9e;
-  --imp-color-viz-5: #95d5ff;
+  --imp-color-danger-bg: #402b2b;
+  --imp-color-viz-1: #b2baff;
+  --imp-color-viz-2: #8ad2b6;
+  --imp-color-viz-3: #edbb82;
+  --imp-color-viz-4: #e6a5bc;
+  --imp-color-viz-5: #8bc8e8;
 }
 
 .imp-ui [data-imp-theme="light"], .imp-ui[data-imp-theme="light"] {
   color-scheme: light;
-  --imp-color-canvas: #f8f1e8;
-  --imp-color-surface: #fffaf3;
-  --imp-color-raised: #f0e5f2;
-  --imp-color-ink: #271d2d;
-  --imp-color-muted: #62536a;
-  --imp-color-line: #d5c7da;
-  --imp-color-control: #837089;
-  --imp-color-accent: #f6ca50;
-  --imp-color-on-accent: #241a0d;
-  --imp-color-link: #583694;
-  --imp-color-focus: #583694;
-  --imp-color-success: #185638;
-  --imp-color-success-bg: #d9f2e4;
-  --imp-color-danger: #8d2926;
-  --imp-color-danger-bg: #ffe4e0;
-  --imp-color-viz-1: #6a43a9;
-  --imp-color-viz-2: #966311;
-  --imp-color-viz-3: #236b4b;
-  --imp-color-viz-4: #ad493b;
-  --imp-color-viz-5: #256991;
+  --imp-color-canvas: #f5f6f8;
+  --imp-color-surface: #ffffff;
+  --imp-color-raised: #eaedf2;
+  --imp-color-ink: #1e2530;
+  --imp-color-muted: #505c6c;
+  --imp-color-line: #d3d9e2;
+  --imp-color-control: #717d8d;
+  --imp-color-accent: #454bb5;
+  --imp-color-on-accent: #ffffff;
+  --imp-color-link: #3e469e;
+  --imp-color-focus: #454bb5;
+  --imp-color-success: #225e43;
+  --imp-color-success-bg: #e3f3e9;
+  --imp-color-danger: #a12f2c;
+  --imp-color-danger-bg: #fae9e7;
+  --imp-color-viz-1: #5159b1;
+  --imp-color-viz-2: #247257;
+  --imp-color-viz-3: #a36125;
+  --imp-color-viz-4: #a74a73;
+  --imp-color-viz-5: #2b708d;
 }
 
-/* The scope is deliberate: importing the file alone never restyles a game. */
+/* The scope is deliberate: importing the file alone never restyles a published page. */
 .imp-ui {
   background: var(--imp-color-canvas);
   color: var(--imp-color-ink);
@@ -99,8 +99,8 @@
 
 .imp-ui :where(.imp-display, .imp-title) {
   font-family: var(--imp-font-display);
-  font-weight: 900;
-  line-height: 1.02;
+  font-weight: 720;
+  line-height: 1.09;
   letter-spacing: -.035em;
   margin-block: 0;
   text-wrap: balance;
@@ -108,16 +108,34 @@
 .imp-ui :where(.imp-display) { font-size: clamp(2.6rem, 7vw, 5rem); }
 .imp-ui :where(.imp-title) { font-size: clamp(1.45rem, 3.8vw, 2rem); }
 .imp-ui :where(.imp-copy) { color: var(--imp-color-muted); font-size: .9375rem; margin-block: 0; }
-.imp-ui :where(.imp-label, .imp-mono) { font-family: var(--imp-font-mono); }
+.imp-ui :where(.imp-mono) { font-family: var(--imp-font-mono); }
 .imp-ui :where(.imp-label) {
   color: var(--imp-color-muted);
-  letter-spacing: .08em;
+  letter-spacing: .03em;
   font-size: .75rem;
   font-weight: 650;
-  text-transform: uppercase;
   margin-block: 0;
 }
 .imp-ui :where(.imp-link) { color: var(--imp-color-link); text-underline-offset: .18em; }
+
+.imp-ui :where(.imp-prose) {
+  max-inline-size: 65ch;
+  overflow-wrap: anywhere;
+  line-height: 1.65;
+}
+.imp-ui :where(.imp-prose > *) { margin-block: 0; }
+.imp-ui :where(.imp-prose > * + *) { margin-block-start: var(--imp-space-4); }
+.imp-ui :where(.imp-prose h2, .imp-prose h3) { line-height: 1.25; }
+.imp-ui :where(.imp-prose a) { color: var(--imp-color-link); text-underline-offset: .18em; }
+.imp-ui :where(.imp-prose a):focus-visible { outline: 2px solid var(--imp-color-focus); outline-offset: 3px; }
+.imp-ui :where(.imp-prose ul, .imp-prose ol) { padding-inline-start: var(--imp-space-5); }
+.imp-ui :where(.imp-prose code) { font: .88em var(--imp-font-mono); }
+.imp-ui :where(.imp-prose pre) {
+  overflow: auto;
+  padding: var(--imp-space-3);
+  background: var(--imp-color-raised);
+  border-radius: var(--imp-radius-control);
+}
 
 .imp-ui :where(.imp-card, .imp-note, .imp-dialog, .imp-empty) {
   box-sizing: border-box;
@@ -147,8 +165,7 @@
   cursor: pointer;
   background: var(--imp-color-accent);
   color: var(--imp-color-on-accent);
-  box-shadow: 0 3px 0 color-mix(in srgb, var(--imp-color-accent), black 42%);
-  transition: transform var(--imp-motion-press) ease, box-shadow var(--imp-motion-press) ease, background var(--imp-motion-press) ease;
+  transition: filter var(--imp-motion-press) ease;
 }
 .imp-ui :where(.imp-button[data-variant="secondary"], .imp-choice > label) {
   background: var(--imp-color-raised);
@@ -161,7 +178,7 @@
   background: transparent;
   box-shadow: none;
 }
-.imp-ui :where(.imp-button:active:not(:disabled)) { transform: translateY(2px); box-shadow: none; }
+.imp-ui :where(.imp-button:active:not(:disabled)) { filter: brightness(.9); }
 .imp-ui :where(.imp-button:disabled) {
   cursor: not-allowed;
   color: var(--imp-color-muted);
@@ -170,7 +187,7 @@
   box-shadow: none;
 }
 @media (hover: hover) {
-  .imp-ui :where(.imp-button:hover:not(:disabled), .imp-choice > label:hover) { filter: brightness(1.1); }
+  .imp-ui :where(.imp-button:hover:not(:disabled), .imp-choice > label:hover) { filter: brightness(.96); }
   .imp-ui :where(.imp-link:hover) { text-decoration-thickness: .13em; }
 }
 .imp-ui :where(.imp-button, .imp-link, .imp-input, .imp-range):focus-visible,
@@ -249,7 +266,6 @@
 
 @media (prefers-reduced-motion: reduce) {
   .imp-ui :where(.imp-button, .imp-choice > label) { transition: none; }
-  .imp-ui :where(.imp-button:active:not(:disabled)) { transform: none; }
 }
 @media (forced-colors: active) {
   .imp-ui :where(.imp-button, .imp-choice > label) { border-color: ButtonText; box-shadow: none; }
