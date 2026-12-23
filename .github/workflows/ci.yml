@@ -45,7 +45,9 @@ jobs:
       - run: cargo clippy --locked --all-targets -- -D warnings
       - run: cargo test --locked
       - name: Check site provisioning
-        run: python3 -B tests/cloudflare-sites.py
+        run: |
+          python3 -B tests/cloudflare-sites.py
+          bash tests/deploy-sites.sh
       - name: Publish and open a site with fake Discord
         env:
           MODE: sites
