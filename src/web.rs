@@ -177,9 +177,11 @@ impl Web {
     /// Asks the main model with its provider's own search or page fetch (llm.rs).
     async fn answer(&self, turn: &Turn, ask: Ask<'_>) -> ToolOutput {
         if !turn.web_budget.reserve() {
-            return ToolOutput::error(format!(
-                "This reply has used its {MODEL_CALLS_PER_REPLY} model-powered web calls (searches and page reads combined). Don't retry. Answer with the sources you have and say what you couldn't verify."
-            ));
+            // Don't throw in Code Mode: a parallel batch can still return its completed sources.
+            return ToolOutput::json(&json!({
+                "answer": format!("This reply has used its {MODEL_CALLS_PER_REPLY} model-powered web calls (searches and page reads combined). Don't retry. Answer with the sources you have and say what you couldn't verify."),
+                "sources": [],
+            }));
         }
         let (system, user, web) = match &ask {
             Ask::Search { domains, query } => (SEARCH_INSTRUCTIONS, (*query).to_owned(), crate::llm::Web::Search { domains }),
