@@ -29,7 +29,7 @@ use crate::{
     config::Model,
     db::{PendingTurn, TurnStatus},
     discord::{Id, components, rest::File},
-    hangout, menu, text, tools,
+    hangout, menu, text, tools, web,
 };
 
 const INSTRUCTIONS: &str = include_str!("instructions.md");
@@ -270,6 +270,8 @@ struct Handle {
 struct Running {
     control: Option<TurnControl>,
     steers: Vec<PendingTurn>,
+    /// A fresh-session retry still owes the same Discord reply.
+    web_budget: Arc<web::Budget>,
 }
 
 struct Live {
@@ -420,7 +422,7 @@ fn session_tools(app: &Arc<App>, session: &str) -> Result<Tools, ToolsBuildError
         .nested_call_limit(IN_FLIGHT)
         .cell_yield(CELL_YIELD)
         .cell_guard(CELL_GUARD);
-    for tool in app.web.tools() {
+    for tool in web::Web::tools(app) {
         builder = builder.tool(tool);
     }
     for tool in tools::all(app) {
@@ -750,6 +752,7 @@ impl Agents {
                 continue;
             }
 
+            running.lock().expect("running lock").web_budget = Arc::default();
             if let Some(target) = unprompted(&turn.request_id) {
                 self.hang_out(&session, channel, target, &turn, &mut live, &running).await;
                 self.restart_if_due().await;
@@ -976,7 +979,9 @@ impl Agents {
         let Live { agent, events } = live.as_mut().expect("opened");
         while events.try_recv().is_some() {}
 
-        let state = self.app.begin(session, channel, request, form.map(|(_, asker)| asker), joining.is_some()).map_err(|error| error.to_string())?;
+        let web_budget = Arc::clone(&running.lock().expect("running lock").web_budget);
+        let state =
+            self.app.begin(session, channel, request, form.map(|(_, asker)| asker), joining.is_some(), web_budget).map_err(|error| error.to_string())?;
         let mut seen = Seen::default();
         let outcome = async {
             let prompt = input(&turn.prompt, &turn.images);

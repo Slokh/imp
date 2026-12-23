@@ -105,6 +105,7 @@ pub struct Turn {
     pub failures: Mutex<HashMap<u32, u32>>,
     /// What Mercator runs spent this turn, in USD.
     pub mercator_spent: Mutex<f64>,
+    pub web_budget: Arc<crate::web::Budget>,
     /// The file generate_image attached last: a newer image replaces it, so a redo doesn't post both.
     pub generated: Mutex<Option<String>>,
 }
@@ -300,7 +301,15 @@ impl App {
         self.workspaces.lock().expect("workspaces lock").remove(session);
     }
 
-    pub fn begin(&self, session: &str, channel: Id, request: Id, asker: Option<Id>, unprompted: bool) -> std::io::Result<Arc<Turn>> {
+    pub fn begin(
+        &self,
+        session: &str,
+        channel: Id,
+        request: Id,
+        asker: Option<Id>,
+        unprompted: bool,
+        web_budget: Arc<crate::web::Budget>,
+    ) -> std::io::Result<Arc<Turn>> {
         let (root, workspace) = self.workspace(session)?;
         let turn = Arc::new(Turn {
             asker,
@@ -317,6 +326,7 @@ impl App {
             as_of: self.replay_times.lock().expect("replay times lock").get(session).copied(),
             failures: Mutex::new(HashMap::new()),
             mercator_spent: Mutex::new(0.0),
+            web_budget,
         });
         self.turns.lock().expect("turns lock").insert(session.to_owned(), Arc::clone(&turn));
         Ok(turn)
