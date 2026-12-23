@@ -3,14 +3,17 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>imp Arcade</title>
+<link rel="stylesheet" href="/imp.css">
 <link rel="stylesheet" href="/arcade.css">
+<body class="imp-ui">
 <main>
-  <header>
-    <strong>imp Arcade</strong>
-    <button id="sign-in" type="button" hidden>Sign in with Discord</button>
-    <p id="status" role="status">Opening game…</p>
+  <header class="imp-row">
+    <strong class="imp-label">imp Arcade</strong>
+    <button id="sign-in" class="imp-button" type="button" hidden>Sign in with Discord</button>
+    <p id="status" class="imp-copy" role="status">Opening game…</p>
   </header>
   <iframe id="game" title="Published game" sandbox="allow-scripts allow-pointer-lock" hidden></iframe>
 </main>
 <script type="module" src="/arcade.mjs"></script>
+</body>
 </html>

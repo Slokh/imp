@@ -1,0 +1,34 @@
+import { readFile } from 'node:fs/promises';
+import { createServer } from 'node:http';
+
+const assets = {
+  '/design/': ['public/index.html', 'text/html; charset=utf-8'],
+  '/design/viewer.css': ['public/viewer.css', 'text/css; charset=utf-8'],
+  '/design/viewer.mjs': ['public/viewer.mjs', 'text/javascript; charset=utf-8'],
+  '/design/chart-dark.svg': ['public/chart-dark.svg', 'image/svg+xml'],
+  '/design/chart-light.svg': ['public/chart-light.svg', 'image/svg+xml'],
+  '/imp.css': ['../../packages/ui/imp.css', 'text/css; charset=utf-8'],
+  '/imp-tokens.json': ['../../packages/ui/tokens.json', 'application/json'],
+};
+const port = Number(process.env.PORT || 4173);
+createServer(async (request, response) => {
+  const path = request.url.split('?')[0];
+  if (path === '/' || path === '/design') {
+    response.writeHead(302, { location: '/design/' }).end();
+    return;
+  }
+  const asset = Object.hasOwn(assets, path) ? assets[path] : null;
+  if (!asset || !['GET', 'HEAD'].includes(request.method)) {
+    response.writeHead(404).end('Not found');
+    return;
+  }
+  try {
+    const body = await readFile(new URL(asset[0], import.meta.url));
+    response.writeHead(200, {
+      'content-type': asset[1], 'cache-control': 'no-store', 'x-robots-tag': 'noindex, nofollow',
+      'x-content-type-options': 'nosniff', 'access-control-allow-origin': '*',
+    }).end(request.method === 'HEAD' ? undefined : body);
+  } catch {
+    response.writeHead(500).end('Viewer asset unavailable');
+  }
+}).listen(port, '127.0.0.1', () => console.log('imp design viewer: http://localhost:' + port + '/design/'));

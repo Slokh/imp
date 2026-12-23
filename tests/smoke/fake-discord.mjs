@@ -441,6 +441,10 @@ async function arcade(dispatch) {
   check('the trusted launcher is embeddable, but the ordinary landing page is not', open.status === 200 && open.data.includes('imp Arcade') &&
     open.headers['content-security-policy'].includes('frame-ancestors https://discord.com') &&
     (await request('/', { host: 'imp.house' })).headers['content-security-policy'].includes("frame-ancestors 'none'"))
+  const arcadeCss = await request('/imp.css')
+  const apexCss = await request('/imp.css', { host: 'imp.house' })
+  check('Activity and web share one stylesheet', open.data.includes('href="/imp.css"') &&
+    arcadeCss.status === 200 && arcadeCss.data.includes('.imp-ui') && arcadeCss.data === apexCss.data)
   const made = message(nextId(), '10', alex, '<@900> publish-first')
   dispatch('MESSAGE_CREATE', made)
   await until(() => sent.some(p => p.message_reference?.message_id === made.id), 20_000)
@@ -539,6 +543,14 @@ async function sites(dispatch) {
 
   const landing = await req('imp.house', '/')
   check('root landing and robots header', landing.status === 200 && landing.body.includes('imp.house') && landing.headers['x-robots-tag'].includes('noindex') && !landing.headers['set-cookie'])
+  const viewer = await req('imp.house', '/design/')
+  check('the apex hosts the design system viewer', viewer.status === 200 && viewer.body.includes('imp design system') &&
+    viewer.headers['x-robots-tag'].includes('noindex') && (await req('imp.house', '/design/viewer.mjs')).status === 200)
+  const css = await req('example.imp.house', '/imp.css')
+  const tokens = await req('example.imp.house', '/imp-tokens.json')
+  check('published sites can use the shared CSS and portable tokens', css.status === 200 && css.headers['content-type'].startsWith('text/css') &&
+    css.body.includes('.imp-ui') && tokens.status === 200 && JSON.parse(tokens.body).themes.dark.ink && !tokens.headers['set-cookie'])
+  check('the viewer chart downloads as SVG', (await req('imp.house', '/design/chart-dark.svg')).headers['content-type'] === 'image/svg+xml')
   const first = await say('publish-first')
   const buttons = first.components?.find(part => part.type === 1)?.components
   check('publish adds only the Discord Open button, without a token', buttons?.length === 1 && buttons[0].label === 'Open' && !buttons[0].url)

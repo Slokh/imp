@@ -28,6 +28,8 @@ jobs:
       IMP_TEST_DATABASE_URL: postgres://imp:imp@localhost:5432/imp
     steps:
       - uses: actions/checkout@v4
+      - name: Check design system and viewer assets
+        run: npm test
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy, rustfmt
@@ -155,6 +157,13 @@ jobs:
             -D "$RUNNER_TEMP/sites-wildcard-headers" -o "$RUNNER_TEMP/sites-helper" https://probe-sites.imp.house/imp.js
           grep -qi '^x-robots-tag: noindex' "$RUNNER_TEMP/sites-wildcard-headers"
           grep -Fq 'window.imp' "$RUNNER_TEMP/sites-helper"
+      - name: Check the public design system viewer
+        run: |
+          curl --fail --silent --show-error --max-time 10 https://imp.house/design/ \
+            -D "$RUNNER_TEMP/design-headers" -o "$RUNNER_TEMP/design-viewer"
+          grep -qi '^x-robots-tag: noindex' "$RUNNER_TEMP/design-headers"
+          grep -Fq 'imp design system' "$RUNNER_TEMP/design-viewer"
+          curl --fail --silent --show-error --max-time 10 https://imp.house/imp-tokens.json | jq -e '.themes.dark.ink'
       - name: Check the Arcade page when enabled
         if: ${{ vars.IMP_ARCADE_GUILD != '' }}
         run: |

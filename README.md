@@ -110,6 +110,12 @@ To enable it, in the [Discord Developer Portal](https://discord.com/developers/a
 
 The SDK bundle is pinned and checked in so Cargo and the running bot don't need Node or a CDN. Regenerate it from `src/sites/arcade-ui` with `npm ci --ignore-scripts && npm run --silent bundle > discord-sdk.mjs`, and retain the bundled package's license.
 
+## Design system
+
+Open the [design viewer](https://imp.house/design/) for foundations, interactive components, game patterns, and an exportable SVG chart. Published sites opt in with `<link rel="stylesheet" href="/imp.css">` and an `imp-ui` wrapper. The same semantic tokens are served as `/imp-tokens.json` for standalone charts and artifacts. Existing sites are unchanged unless they opt in.
+
+The Rust bot stays at the repo root. Frontend workspaces live in `packages/` (reusable packages, starting with [`@imp/ui`](packages/ui)) and `apps/` (complete apps, starting with [the viewer](apps/stylebook)). Use Node and npm to run `npm run preview`, `npm run build`, or `npm test`. The binary serves the checked-in assets, so production does not need Node or another service.
+
 ## Deploy
 
 This is how the maintainer's own instance ships; a fork can skip it and run with Docker Compose as above. Without the variables below the deploy job fails and nothing else is affected.
