@@ -60,6 +60,32 @@ const server = http.createServer((request, response) => {
   request.on('data', (chunk) => (body += chunk))
   request.on('end', () => {
     const url = request.url ?? ''
+    if (mode === 'arcade' && request.method === 'POST' && url === '/oauth2/token') {
+      const form = new URLSearchParams(body)
+      const code = form.get('code')
+      const web = code?.startsWith('web-')
+      const redirect = form.get('redirect_uri')
+      const verifier = form.get('code_verifier')
+      if (form.get('client_id') !== '900' || form.get('client_secret') !== 'arcade-fixture' ||
+          form.get('grant_type') !== 'authorization_code' || !code ||
+          (web ? redirect !== 'https://arcade.imp.house/oauth/callback' || verifier !== 'a'.repeat(43) : redirect || verifier)) {
+        response.writeHead(400)
+        return response.end('{}')
+      }
+      return json(response, { access_token: 'fixture-' + code.split('-').at(-1) })
+    }
+    if (mode === 'arcade' && url === '/users/@me') {
+      const id = { 'Bearer fixture-alex': '102', 'Bearer fixture-sam': '101', 'Bearer fixture-visitor': '777' }[request.headers.authorization]
+      if (id) return json(response, { id })
+      response.writeHead(401)
+      return response.end('{}')
+    }
+    if (mode === 'arcade' && /^\/guilds\/1\/members\/(101|102|777)$/.test(url)) {
+      const user = url.endsWith('101') ? sam : url.endsWith('102') ? alex : null
+      if (user) return json(response, member(user))
+      response.writeHead(404)
+      return response.end('{}')
+    }
     if (request.method === 'GET' && url === '/files/notes.txt') {
       response.writeHead(200, { 'content-type': 'text/plain' })
       return response.end('Budget for the offsite is 1200 dollars. Venue: the old mill.\n')
@@ -187,6 +213,7 @@ async function script(dispatch) {
   if (mode === 'buttons') return buttons(dispatch)
   if (mode === 'hangout') return hangout(dispatch)
   if (mode === 'sites') return sites(dispatch)
+  if (mode === 'arcade') return arcade(dispatch)
   dispatch('MESSAGE_CREATE', message('1001', '10', alex, 'board game night moved to thursday 8pm at my place'))
   dispatch('MESSAGE_CREATE', message('1002', '11', sam, 'mods only: we are banning the spam bot account tomorrow'))
   dispatch('MESSAGE_CREATE', message('1003', '10', sam, 'nice, I will bring snacks'))
@@ -395,6 +422,60 @@ async function buttons(dispatch) {
 }
 
 // MODE=hangout: canned replies too. imp joins a conversation nobody asked it into, answers without an @, and leaves.
+async function arcade(dispatch) {
+  const web = 'https://arcade.imp.house', discord = 'https://900.discordsays.com'
+  const check = (what, held) => { out({ check: what, held }); if (!held) process.exit(1) }
+  const request = (path, { origin = web, grant, value, host = 'arcade.imp.house' } = {}) => new Promise((resolve, reject) => {
+    const req = http.request({
+      hostname: '127.0.0.1', port: Number(process.env.IMP_SITES_PORT || 7980), path, method: value ? 'POST' : 'GET',
+      headers: { host, origin, ...(grant ? { authorization: 'Bearer ' + grant } : {}), ...(value ? { 'content-type': 'application/json' } : {}) },
+    }, (res) => {
+      let data = ''
+      res.on('data', chunk => data += chunk)
+      res.on('end', () => resolve({ status: res.statusCode, headers: res.headers, data }))
+    })
+    req.on('error', reject)
+    req.end(value ? JSON.stringify(value) : undefined)
+  })
+  const open = await request('/')
+  check('only the Arcade is embeddable', open.status === 200 && open.data.includes('Is this salmon?') &&
+    open.headers['content-security-policy'].includes('frame-ancestors https://discord.com') &&
+    (await request('/', { host: 'imp.house' })).headers['content-security-policy'].includes("frame-ancestors 'none'"))
+  const interaction = (extra) => ({
+    id: nextId(), application_id: '900', token: 'token', version: 1, guild_id: '1', channel_id: '10',
+    channel: { id: '10', type: 0 }, member: { ...member(alex), permissions: '0' },
+    locale: 'en-US', guild_locale: 'en-US', app_permissions: '0', entitlements: [], authorizing_integration_owners: {}, context: 0, ...extra,
+  })
+  dispatch('INTERACTION_CREATE', interaction({ type: 2, data: { id: '555', name: 'arcade', type: 1, options: [] } }))
+  await until(() => answers.length === 1, 5_000)
+  check('Arcade card offers both surfaces', answers[0].data?.components[0].components[1].url === web)
+  const play = answers[0].data.components[0].components[0]
+  dispatch('INTERACTION_CREATE', interaction({ type: 3, message: message(nextId(), '10', bot, 'Play'), data: { component_type: 2, custom_id: play.custom_id, id: 1 } }))
+  await until(() => answers.length === 2, 5_000)
+  check('Play launches the Activity directly', answers[1].type === 12)
+  check('anonymous visitors cannot vote', (await request('/api/vote', { value: { shade: 50 } })).status === 401)
+  const browser = (name) => request('/api/session', { value: { entry: 'web', code: 'web-' + name, verifier: 'a'.repeat(43) } })
+  check('a non-member cannot sign in to the pilot', (await browser('visitor')).status === 403)
+  const signed = await browser('alex')
+  check('web gets a player grant but not a Discord token', signed.status === 200 && !('accessToken' in JSON.parse(signed.data)))
+  const grant = JSON.parse(signed.data).grant
+  check('another origin cannot vote', (await request('/api/vote', { grant, origin: 'https://unrelated.invalid', value: { shade: 50 } })).status === 403)
+  check('bad votes are rejected', (await request('/api/vote', { grant, value: { shade: 101 } })).status === 400)
+  const voted = await request('/api/vote', { grant, value: { shade: 57 } })
+  check('web casts one vote', voted.status === 200 && JSON.stringify(JSON.parse(voted.data).counts) === '[[57,1]]')
+  const embedded = await request('/api/session', { origin: discord, value: { entry: 'activity', code: 'embedded-alex' } })
+  check('Activity receives its launcher token', embedded.status === 200 && JSON.parse(embedded.data).accessToken === 'fixture-alex')
+  const repeat = await request('/api/vote', { origin: discord, grant: JSON.parse(embedded.data).grant, value: { shade: 80 } })
+  check('the same account cannot vote again in Discord', repeat.status === 200 && JSON.parse(repeat.data).mine === 57)
+  const second = JSON.parse((await browser('sam')).data).grant
+  const hidden = await request('/api/vote', { grant: second })
+  check('results stay hidden until a player votes', hidden.status === 200 && JSON.parse(hidden.data).mine === null && !('counts' in JSON.parse(hidden.data)))
+  const different = await request('/api/vote', { grant: second, value: { shade: 82 } })
+  check('another account gets its own vote in the shared tally', different.status === 200 && JSON.stringify(JSON.parse(different.data).counts) === '[[57,1],[82,1]]')
+  out({ done: true })
+  process.exit(0)
+}
+
 async function sites(dispatch) {
   const check = (what, held) => {
     out({ check: what, held })

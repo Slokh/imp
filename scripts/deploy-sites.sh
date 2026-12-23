@@ -6,6 +6,13 @@ set -euo pipefail
 : "${IMP_NAMESPACE:?}" "${IMP_INSTANCE:?}" "${DST:?}"
 [[ "$IMP_NAMESPACE" =~ ^[a-z0-9]([a-z0-9-]*[a-z0-9])?$ ]]
 [[ "$DST" =~ ^[a-zA-Z0-9./:_-]+$ ]]
+arcade_guild=${IMP_ARCADE_GUILD:-}
+if [[ -n "$arcade_guild" || -n "${IMP_DISCORD_CLIENT_SECRET:-}" ]]; then
+  [[ "$arcade_guild" =~ ^[1-9][0-9]{0,19}$ && -n "${IMP_DISCORD_CLIENT_SECRET:-}" ]] || {
+    echo "Set both IMP_ARCADE_GUILD and IMP_DISCORD_CLIENT_SECRET to enable Arcade." >&2
+    exit 1
+  }
+fi
 
 temp=$(mktemp -d)
 trap 'rm -rf "$temp"' EXIT
@@ -46,6 +53,11 @@ EOF_KEY
 
 encrypted=$(python3 scripts/cloudflare-sites.py | openssl pkeyutl -encrypt -pubin -inkey "$temp/host.pem" \
   -pkeyopt rsa_padding_mode:oaep -pkeyopt rsa_oaep_md:sha256 -pkeyopt rsa_mgf1_md:sha256 | base64 -w0)
+arcade_encrypted=
+if [[ -n "$arcade_guild" ]]; then
+  arcade_encrypted=$(printf '%s' "$IMP_DISCORD_CLIENT_SECRET" | openssl pkeyutl -encrypt -pubin -inkey "$temp/host.pem" \
+    -pkeyopt rsa_padding_mode:oaep -pkeyopt rsa_oaep_md:sha256 -pkeyopt rsa_mgf1_md:sha256 | base64 -w0)
+fi
 # The Deployment is checked in; the image comes from this run's ECR copy.
 deployment=$(sed "s|__IMP_DEPLOY_IMAGE__|$DST|" deploy/imp.yaml | base64 -w0)
 
@@ -67,6 +79,20 @@ if ! (
 ) >/dev/null 2>&1; then
   echo "Could not install the tunnel connector credential." >&2
   exit 1
+fi
+if [[ -n '$arcade_guild' ]]; then
+  if ! (
+    printf '%s' '$arcade_encrypted' | base64 -d |
+      openssl pkeyutl -decrypt -inkey "$work/key" -pkeyopt rsa_padding_mode:oaep -pkeyopt rsa_oaep_md:sha256 -pkeyopt rsa_mgf1_md:sha256 |
+      k create secret generic imp-arcade --from-literal=IMP_ARCADE_GUILD='$arcade_guild' \
+        --from-file=IMP_DISCORD_CLIENT_SECRET=/dev/stdin --dry-run=client -o yaml |
+      k apply --server-side --field-manager=imp-deploy -f -
+  ) >/dev/null 2>&1; then
+    echo "Could not install the Arcade credentials." >&2
+    exit 1
+  fi
+else
+  k delete secret imp-arcade --ignore-not-found >/dev/null
 fi
 apply
 if ! k rollout status deployment/imp --timeout=300s; then

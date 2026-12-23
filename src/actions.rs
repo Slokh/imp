@@ -30,7 +30,7 @@ const WHEN: [(&str, &str); 5] =
     [("hour", "In an hour"), ("hours", "In 3 hours"), ("morning", "Tomorrow at 9 AM"), ("days", "In 3 days"), ("week", "In a week")];
 
 /// What imp adds to every message's Apps menu.
-pub fn commands(sites: bool) -> Value {
+pub fn commands(sites: bool, arcade: bool) -> Value {
     let on_message = |name: &str| json!({ "name": name, "type": 3, "contexts": [0] });
     let mut commands = vec![on_message(ASK), on_message(REMIND)];
     if sites {
@@ -45,6 +45,9 @@ pub fn commands(sites: bool) -> Value {
             { "name": "delete-global", "type": 1, "description": "Delete a site in any server (imp maintainer only)",
                 "options": [word("server", "Server subdomain"), word("site", "Site name in its URL")] }
         ] }));
+    }
+    if arcade {
+        commands.push(json!({ "name": "arcade", "type": 1, "contexts": [0], "description": "Share a game from imp Arcade" }));
     }
     json!(commands)
 }
@@ -191,6 +194,21 @@ pub async fn on_interaction(agents: Arc<Agents>, interaction: Interaction) {
     let (Some(user), Some(guild), Some(channel)) = (interaction.author(), interaction.guild_id, &interaction.channel) else { return };
     let used = Used { app, id: interaction.id.get(), token: &interaction.token, guild: guild.get(), channel: channel.id.get(), user: user.id.get() };
     match &interaction.data {
+        Some(InteractionData::ApplicationCommand(command)) if command.name == "arcade" => {
+            use crate::sites::arcade;
+            if !arcade::available(app, used.guild) {
+                return used.say("The Arcade is only open in its pilot server.").await;
+            }
+            let open = json!({ "type": 2, "style": 5, "label": "Open on the web", "url": arcade::WEB });
+            used.respond(&json!({
+                "type": 4, "data": {
+                    "content": "**Is this salmon?** Pick a shade and find out where the server lands.",
+                    "components": [row(&[button(1, "Play in Discord", "arcade:play".to_owned()), open])],
+                    "allowed_mentions": { "parse": [] },
+                }
+            }))
+            .await;
+        }
         Some(InteractionData::ApplicationCommand(command)) if command.name == "sites" => {
             let admin = interaction.member.as_ref().and_then(|member| member.permissions).is_some_and(|p| p.contains(Permissions::ADMINISTRATOR))
                 || app.cache().guild(used.guild).is_some_and(|guild| guild.owner() == used.user);
@@ -379,7 +397,7 @@ async fn manage_sites(used: &Used<'_>, admin: bool, command: &CommandData) {
     let guild = used.guild.to_string();
     let said = match action.name.as_str() {
         "subdomain" => {
-            let Some(name) = get("name").filter(|name| !matches!(*name, "www" | "admin" | "api" | "mail" | "status")) else {
+            let Some(name) = get("name").filter(|name| !matches!(*name, "www" | "admin" | "api" | "mail" | "status" | "arcade")) else {
                 return used.say("Use an available name with lowercase letters, numbers or hyphens.").await;
             };
             match used.app.db().site_subdomain(&guild, name).await {
@@ -407,6 +425,12 @@ async fn manage_sites(used: &Used<'_>, admin: bool, command: &CommandData) {
 async fn pressed(agents: &Arc<Agents>, used: &Used<'_>, message: Id, text: &str, custom_id: &str) {
     let (name, rest) = custom_id.split_once(':').unwrap_or((custom_id, ""));
     match name {
+        "arcade" if rest == "play" => {
+            if !crate::sites::arcade::available(used.app, used.guild) {
+                return used.say("The Arcade is only open in its pilot server.").await;
+            }
+            used.respond(&json!({ "type": 12 })).await;
+        }
         "site" => {
             let Some(sites) = used.app.sites.get() else { return used.say("Sites are off.").await };
             let Ok(Some(site)) = used.app.db().site_open(&used.guild.to_string(), rest).await else {

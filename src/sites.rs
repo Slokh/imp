@@ -1,5 +1,6 @@
 //! Public static snapshots of a reply chain's workspace. Discord is the only issuer of player grants.
 
+pub mod arcade;
 pub mod db;
 mod http;
 pub use http::listen;
@@ -59,6 +60,10 @@ impl Sites {
         got == site
             && until.parse::<i64>().is_ok_and(|until| until > now)
             && BASE64.decode(signature).is_ok_and(|tag| self.mac("imp grant v1", claims).verify(&tag).is_ok())
+    }
+
+    fn player<'a>(&self, token: &'a str, site: &str, now: i64) -> Option<&'a str> {
+        self.authorized(token, site, now).then(|| token.split('.').nth(1)).flatten()
     }
 
     pub fn player_url(&self, site: &db::Site, user: Id) -> String {

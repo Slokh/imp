@@ -32,6 +32,9 @@ spec:
           envFrom:
             - secretRef:
                 name: imp-env
+            - secretRef:
+                name: imp-arcade
+                optional: true
           resources:
             limits:
               memory: 256Mi

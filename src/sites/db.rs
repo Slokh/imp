@@ -20,6 +20,10 @@ pub const SCHEMA: &[&str] = &[
         site TEXT NOT NULL REFERENCES sites(id) ON DELETE CASCADE, key TEXT NOT NULL, value JSONB NOT NULL,
         PRIMARY KEY (site, key)
     )",
+    "CREATE TABLE IF NOT EXISTS arcade_salmon_votes (
+        guild TEXT NOT NULL, player TEXT NOT NULL, shade INTEGER NOT NULL CHECK (shade BETWEEN 0 AND 100),
+        PRIMARY KEY (guild, player)
+    )",
 ];
 
 pub struct Site {

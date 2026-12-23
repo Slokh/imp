@@ -96,6 +96,18 @@ HTML runs in a sandbox with scripts, canvas, media, relative assets and CDN libr
 
 A version is at most 4 MiB and 128 files and directories. A server gets 12 active sites, 20 versions per site, 15 publishes per UTC day, and 64 MiB total across version payloads. Site state holds up to 64 keys of at most 4096 bytes of JSON each. Builds use the usual requested Discord turns; serving, state and diagnostics make no model calls.
 
+### Arcade pilot
+
+One first-party game, **Is this salmon?**, runs on `https://arcade.imp.house/` and inside a Discord Activity. Run `/arcade` in the pilot server for both buttons. The site opens without logging in; casting a vote requires Discord identity and membership in that server. Web sign-in uses Discord OAuth with PKCE, and the Activity uses Discord’s Embedded App SDK. Both use the same write-once vote and reveal the tally only after voting. No cookies or model calls. The pilot does not run generated games inside Discord or change the published-site sandbox.
+
+To enable it, in the [Discord Developer Portal](https://discord.com/developers/applications) for the bot's application:
+
+1. Enable Activities and set the Activity URL mapping for `/` to `arcade.imp.house` (no separate service or DNS record).
+2. Under OAuth2, register `https://arcade.imp.house/oauth/callback` as a redirect URI.
+3. Set the repository variable `IMP_ARCADE_GUILD` to the pilot server's ID, and store the OAuth2 client secret as the Actions secret `IMP_DISCORD_CLIENT_SECRET` (not the bot token). Set both before a deploy to enable it; remove both and redeploy to turn it off. Keep the app unlisted for the pilot.
+
+The SDK bundle is pinned and checked in so Cargo and the running bot don't need Node or a CDN. Regenerate it from `src/sites/arcade-ui` with `npm ci --ignore-scripts && npm run --silent bundle > discord-sdk.mjs`, and retain the bundled package's license.
+
 ## Deploy
 
 This is how the maintainer's own instance ships; a fork can skip it and run with Docker Compose as above. Without the variables below the deploy job fails and nothing else is affected.

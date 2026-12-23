@@ -49,6 +49,19 @@ jobs:
           MODE: sites
           DATABASE_URL: postgres://imp:imp@localhost:5432/imp
         run: tests/smoke/run.sh
+      - name: Verify the bundled Discord SDK
+        working-directory: src/sites/arcade-ui
+        run: |
+          npm ci --ignore-scripts --no-audit --no-fund
+          npm run --silent bundle | cmp discord-sdk.mjs -
+      - name: Launch the Arcade and vote from both surfaces
+        env:
+          MODE: arcade
+          DATABASE_URL: postgres://imp:imp@localhost:5432/imp_arcade
+          PGPASSWORD: imp
+        run: |
+          createdb -h localhost -U postgres -O imp imp_arcade
+          tests/smoke/run.sh
 
   image:
     runs-on: ubuntu-latest
@@ -125,6 +138,8 @@ jobs:
       - name: Reconcile the tunnel and roll out on the host
         env:
           IMP_CLOUDFLARE_API_TOKEN: ${{ secrets.IMP_CLOUDFLARE_API_TOKEN }}
+          IMP_ARCADE_GUILD: ${{ vars.IMP_ARCADE_GUILD }}
+          IMP_DISCORD_CLIENT_SECRET: ${{ secrets.IMP_DISCORD_CLIENT_SECRET }}
         run: |
           if [ -z "$IMP_CLOUDFLARE_API_TOKEN" ]; then
             echo "::error::Set the repository secret IMP_CLOUDFLARE_API_TOKEN to deploy sites"
@@ -140,3 +155,10 @@ jobs:
             -D "$RUNNER_TEMP/sites-wildcard-headers" -o "$RUNNER_TEMP/sites-helper" https://probe-sites.imp.house/imp.js
           grep -qi '^x-robots-tag: noindex' "$RUNNER_TEMP/sites-wildcard-headers"
           grep -Fq 'window.imp' "$RUNNER_TEMP/sites-helper"
+      - name: Check the Arcade page when enabled
+        if: ${{ vars.IMP_ARCADE_GUILD != '' }}
+        run: |
+          curl --fail --silent --show-error --max-time 10 --retry 12 --retry-all-errors --retry-delay 10 \
+            -D "$RUNNER_TEMP/arcade-headers" -o "$RUNNER_TEMP/arcade-landing" https://arcade.imp.house/
+          grep -qi '^x-robots-tag: noindex' "$RUNNER_TEMP/arcade-headers"
+          grep -Fq 'Is this salmon?' "$RUNNER_TEMP/arcade-landing"

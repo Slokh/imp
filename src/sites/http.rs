@@ -11,7 +11,7 @@ use nanocode_sync::Semaphore;
 use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 
-use super::{BASE64, DOMAIN, label, path_part};
+use super::{BASE64, DOMAIN, arcade, label, path_part};
 use crate::{agent::now, app::App};
 
 const LANDING: &str = "<!doctype html><meta charset=utf-8><meta name=viewport content='width=device-width, initial-scale=1'><title>imp.house</title><main><h1>imp.house</h1><p>Little games and sites made with imp. Open one from the Discord conversation that made it.</p></main>";
@@ -59,19 +59,19 @@ fn reply(status: Status, kind: &'static str, body: Vec<u8>) -> Reply {
     out
 }
 
-fn typed(status: Status, kind: &'static str, body: impl Into<Vec<u8>>) -> Reply {
+pub(super) fn typed(status: Status, kind: &'static str, body: impl Into<Vec<u8>>) -> Reply {
     reply(status, kind, body.into())
 }
 
-fn failure(status: Status, why: &'static str) -> Reply {
+pub(super) fn failure(status: Status, why: &'static str) -> Reply {
     typed(status, "text/plain; charset=utf-8", why)
 }
 
-fn missing() -> Reply {
+pub(super) fn missing() -> Reply {
     failure(Status::NOT_FOUND, "Not found")
 }
 
-fn json_reply(value: &Value) -> Reply {
+pub(super) fn json_reply(value: &Value) -> Reply {
     typed(Status::OK, "application/json", value.to_string())
 }
 
@@ -147,7 +147,11 @@ async fn handle(app: Arc<App>, request: Request) -> Reply {
 }
 
 async fn serve(app: &App, request: Request) -> Result<Reply, String> {
-    let Some(host) = request.headers.get("host").and_then(|h| h.to_str().ok()).and_then(host) else { return Ok(missing()) };
+    let Some(name) = request.headers.get("host").and_then(|h| h.to_str().ok()) else { return Ok(missing()) };
+    if name == arcade::HOST && arcade::enabled(app) {
+        return arcade::serve(app, request).await;
+    }
+    let Some(host) = host(name) else { return Ok(missing()) };
     let path = request.target.split('?').next().unwrap_or_default();
     let Some(route) = route(path) else { return Ok(missing()) };
     let read = request.method == Method::GET || request.method == Method::HEAD;
@@ -246,7 +250,7 @@ fn state_key(key: &str) -> bool {
     key.len() <= 64 && path_part(key)
 }
 
-async fn read_json<T: DeserializeOwned>(mut body: Incoming) -> Result<T, Status> {
+pub(super) async fn read_json<T: DeserializeOwned>(mut body: Incoming) -> Result<T, Status> {
     let data = timeout(Duration::from_secs(3), async {
         let mut bytes = Vec::new();
         while let Some(chunk) = body.chunk().await.map_err(|_| Status::BAD_REQUEST)? {
