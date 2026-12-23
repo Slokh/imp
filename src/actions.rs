@@ -4,7 +4,14 @@
 use std::sync::Arc;
 
 use serde_json::{Value, json};
-use twilight_model::application::interaction::{Interaction, InteractionData, modal::ModalInteractionData};
+use twilight_model::{
+    application::interaction::{
+        Interaction, InteractionData,
+        application_command::{CommandData, CommandOptionValue},
+        modal::ModalInteractionData,
+    },
+    guild::Permissions,
+};
 
 use crate::{
     agent::{Agents, Answer, Filled, now},
@@ -23,9 +30,23 @@ const WHEN: [(&str, &str); 5] =
     [("hour", "In an hour"), ("hours", "In 3 hours"), ("morning", "Tomorrow at 9 AM"), ("days", "In 3 days"), ("week", "In a week")];
 
 /// What imp adds to every message's Apps menu.
-pub fn commands() -> Value {
+pub fn commands(sites: bool) -> Value {
     let on_message = |name: &str| json!({ "name": name, "type": 3, "contexts": [0] });
-    json!([on_message(ASK), on_message(REMIND)])
+    let mut commands = vec![on_message(ASK), on_message(REMIND)];
+    if sites {
+        let word = |name: &str, description: &str| {
+            json!({
+                "name": name, "description": description, "type": 3, "required": true, "min_length": 1, "max_length": 40
+            })
+        };
+        commands.push(json!({ "name": "sites", "type": 1, "contexts": [0], "description": "Manage published sites", "options": [
+            { "name": "subdomain", "type": 1, "description": "Set this server's imp.house name", "options": [word("name", "Server subdomain")] },
+            { "name": "delete", "type": 1, "description": "Delete a site, its versions and its state", "options": [word("site", "Site name in its URL")] },
+            { "name": "delete-global", "type": 1, "description": "Delete a site in any server (imp maintainer only)",
+                "options": [word("server", "Server subdomain"), word("site", "Site name in its URL")] }
+        ] }));
+    }
+    json!(commands)
 }
 
 /// Something imp just made that its asker may want to change or call off.
@@ -57,6 +78,10 @@ pub fn offer(made: &[Offer]) -> Option<Offer> {
 
 fn button(style: u8, label: &str, custom_id: String) -> Value {
     json!({ "type": 2, "style": style, "label": label, "custom_id": custom_id })
+}
+
+pub fn open_site_row(id: &str) -> Value {
+    row(&[button(1, "Open", format!("site:{id}"))])
 }
 
 fn row(buttons: &[Value]) -> Value {
@@ -166,6 +191,11 @@ pub async fn on_interaction(agents: Arc<Agents>, interaction: Interaction) {
     let (Some(user), Some(guild), Some(channel)) = (interaction.author(), interaction.guild_id, &interaction.channel) else { return };
     let used = Used { app, id: interaction.id.get(), token: &interaction.token, guild: guild.get(), channel: channel.id.get(), user: user.id.get() };
     match &interaction.data {
+        Some(InteractionData::ApplicationCommand(command)) if command.name == "sites" => {
+            let admin = interaction.member.as_ref().and_then(|member| member.permissions).is_some_and(|p| p.contains(Permissions::ADMINISTRATOR))
+                || app.cache().guild(used.guild).is_some_and(|guild| guild.owner() == used.user);
+            manage_sites(&used, admin, command).await;
+        }
         Some(InteractionData::ApplicationCommand(command)) => {
             let Some(target) = command.target_id else { return };
             crate::log(json!({ "event": "action.used", "command": command.name, "message": target.get(), "user": used.user }));
@@ -329,9 +359,62 @@ fn about(rest: &str) -> Option<(Made, Id, Id)> {
     Some((made, what.get(1..)?.parse().ok()?, asker.parse().ok()?))
 }
 
+async fn manage_sites(used: &Used<'_>, admin: bool, command: &CommandData) {
+    if used.app.sites.get().is_none() {
+        return used.say("Sites are off.").await;
+    }
+    let Some(action) = command.options.first() else { return };
+    let CommandOptionValue::SubCommand(options) = &action.value else { return };
+    let get = |name: &str| {
+        options.iter().find(|option| option.name == name).and_then(|option| match &option.value {
+            CommandOptionValue::String(s) if crate::sites::label(s) => Some(s.as_str()),
+            _ => None,
+        })
+    };
+    let global = action.name == "delete-global";
+    let maintainer = used.app.global_maintainer(used.user);
+    if !(if global { maintainer } else { admin || maintainer }) {
+        return used.say(if global { "Only imp's maintainer can do that." } else { "Only a server administrator can do that." }).await;
+    }
+    let guild = used.guild.to_string();
+    let said = match action.name.as_str() {
+        "subdomain" => {
+            let Some(name) = get("name").filter(|name| !matches!(*name, "www" | "admin" | "api" | "mail" | "status")) else {
+                return used.say("Use an available name with lowercase letters, numbers or hyphens.").await;
+            };
+            match used.app.db().site_subdomain(&guild, name).await {
+                Ok(()) => format!("This server's sites are now at `{name}.imp.house`."),
+                Err(_) => "I couldn't set that subdomain. It may already be taken.".to_owned(),
+            }
+        }
+        "delete" | "delete-global" => {
+            let Some(site) = get("site") else { return used.say("Give the site name from its URL.").await };
+            let server = get("server");
+            if global && server.is_none() {
+                return used.say("Give the server subdomain from the URL.").await;
+            }
+            match used.app.db().site_delete(if global { server } else { None }, &guild, site).await {
+                Ok(true) => format!("Deleted `{site}` and all its versions and state."),
+                Ok(false) => "I couldn't find that site.".to_owned(),
+                Err(_) => "I couldn't delete that site.".to_owned(),
+            }
+        }
+        _ => return,
+    };
+    used.say(&said).await;
+}
+
 async fn pressed(agents: &Arc<Agents>, used: &Used<'_>, message: Id, text: &str, custom_id: &str) {
     let (name, rest) = custom_id.split_once(':').unwrap_or((custom_id, ""));
     match name {
+        "site" => {
+            let Some(sites) = used.app.sites.get() else { return used.say("Sites are off.").await };
+            let Ok(Some(site)) = used.app.db().site_open(&used.guild.to_string(), rest).await else {
+                return used.say("That site is no longer available.").await;
+            };
+            let open = row(&[json!({ "type": 2, "style": 5, "label": "Open", "url": sites.player_url(&site, used.user) })]);
+            used.respond(&json!({ "type": 4, "data": { "flags": PRIVATE, "components": [open] } })).await;
+        }
         "snooze" | "done" => {
             let (when, person) = rest.split_once(':').unwrap_or(("", rest));
             if person != used.user.to_string() {

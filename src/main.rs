@@ -20,6 +20,7 @@ mod postgres;
 mod reader;
 mod render;
 mod replay;
+mod sites;
 mod sql_guard;
 mod text;
 mod tools;
@@ -181,6 +182,11 @@ async fn run(backfill: bool, mut replay: Option<replay::Options>) -> Result<(), 
     app.load_maintainer(app.db().setting("maintainer").await?);
     app.load_ambient(app.db().setting("ambient").await?);
     app.load_pauses(app.db().setting("ambient_paused").await?);
+    if !quiet && let Some(port) = app.config.sites_port {
+        let sites = sites::Sites::open(app.db()).await?;
+        let _ = app.sites.set(sites);
+        sites::listen(Arc::clone(&app), port).await?;
+    }
     if app.config.noticer_model.is_none() {
         log(json!({ "event": "noticer.off" }));
     }
@@ -224,7 +230,7 @@ async fn run(backfill: bool, mut replay: Option<replay::Options>) -> Result<(), 
                 if !quiet {
                     let app = Arc::clone(&app);
                     nanocode_executor::spawn(async move {
-                        if let Err(error) = app.rest.register_commands(application, &actions::commands()).await {
+                        if let Err(error) = app.rest.register_commands(application, &actions::commands(app.sites.get().is_some())).await {
                             log(json!({ "event": "commands.unregistered", "error": error.to_string() }));
                         }
                     });

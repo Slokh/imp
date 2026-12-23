@@ -47,6 +47,7 @@ Discord gateway event
 | Archive | `discord_search`, `discord_read`, `discord_ask`, `discord_sql` (one read-only SELECT as a restricted Postgres role that sees only filtered views), `discord_attachment`, `discord_avatar` |
 | Acting in the server | `discord_react`, `discord_poll`, `discord_event`, `discord_message` (edit or delete its own messages, forward anyone's), `discord_emoji`, `discord_profile` |
 | Files and images | `attach_file` (SVG is rendered to PNG; files can be spoilers), `crop_image`, `fetch_url`, `generate_image` (Gemini image models, through Gemini's API or OpenRouter) |
+| Sites | `publish` (publish or update the current conversation's site) and `site_errors` (browser diagnostics) |
 | Web | `web_search`, `read_page`, `mercator` |
 | Time | `schedule`: one-off and recurring turns or plain posts, turns before a poll closes or an event starts, `watch` (checks a public URL on an interval without the model and starts a turn only when a condition holds or the watch expires) and `on_message` (fires on a matching message). `time_zone` keeps each person's zone |
 | Memory and upkeep | `server_store` (small values kept by key, such as scores and lists), `server_memory` (memories people ask imp to keep, the nicknames people give themselves, and boundaries people set about themselves), `ambient` (where imp acts on its own initiative, by channel or for the whole server, which only the maintainer sets, and a pause anyone can ask for), `imp_debug` (imp reads its own turn record and transcript to explain what it did), `report_issue` (passes a bug or wish to the maintainer), `switch_model` |
@@ -85,6 +86,16 @@ docker compose up -d --build
 
 This starts Postgres and imp. CI also publishes an image from `main` (`ghcr.io/slokh/imp`): `docker compose pull && docker compose up -d` (after `docker login ghcr.io` if the package is private) uses it instead of compiling on the machine, which needs a few GB of memory. Postgres's superuser stays inside its container: `postgres-init.sh` makes imp an ordinary role that owns its database. `docker compose --profile backup up -d` adds `pgdump`, which writes a daily dump to the `backups` volume and keeps one per weekday. Copy the dumps off the machine for a backup that survives losing it.
 
+## Sites
+
+Ask imp in a Discord channel to make a public game, toy or page. It publishes a dedicated workspace folder with an `index.html`. The Discord reply has one **Open** button; Discord buttons with URLs are shared, so imp first responds privately with a player-specific link. Public URLs work without that link, but shared state requires it. No accounts or cookies. Don't publish anything you don't want on the public internet.
+
+Each reply chain gets one site. Replies in that chain can publish new versions without changing its URL. The latest lives at `https://<server>.imp.house/<site>/`; old versions live at `/<site>/v/<number>/`. Admins can choose their server's name with `/sites subdomain`; otherwise it is random. Renaming changes existing public URLs. `/sites delete` removes a site, its versions and state. `/sites delete-global` is available only to the explicitly configured imp maintainer.
+
+HTML runs in a sandbox with scripts, canvas, media, relative assets and CDN libraries, but no cookies, browser storage or service workers. `/imp.js` is loaded automatically on HTML pages. It provides a site-specific `imp.me` for Discord players and `await imp.get(key)`, `imp.set(key, value)` and `imp.list()` for that site's shared state. Player links expire after 12 hours; reopen from Discord to renew. These are collaborative values, not a place for secrets or authoritative scores. The helper keeps a bounded latest JS error per version, which imp can read when asked to fix a site. It doesn't start another model turn.
+
+A version is at most 4 MiB and 128 files and directories. A server gets 12 active sites, 20 versions per site, 15 publishes per UTC day, and 64 MiB total across version payloads. Site state holds up to 64 keys of at most 4096 bytes of JSON each. Builds use the usual requested Discord turns; serving, state and diagnostics make no model calls.
+
 ## Deploy
 
 This is how the maintainer's own instance ships; a fork can skip it and run with Docker Compose as above. Without the variables below the deploy job fails and nothing else is affected.
@@ -95,6 +106,17 @@ On a push to `main`, CI copies the image to ECR and rolls it out on the k3s host
 - `IMP_INSTANCE`: the EC2 instance ID of the k3s host
 - `IMP_NAMESPACE`: imp's Kubernetes namespace
 - `IMP_ECR_REPOSITORY`: the ECR repository the cluster pulls from
+- `IMP_CLOUDFLARE_ACCOUNT_ID` and `IMP_CLOUDFLARE_ZONE_ID`: Cloudflare IDs for the account and the `imp.house` zone
+
+Set the Actions secret `IMP_CLOUDFLARE_API_TOKEN` once before deploying. Use a Cloudflare custom token with **Cloudflare Tunnel: Edit** for just the hosting account and **DNS: Edit** for just the `imp.house` zone. Tunnel permission is account-scoped; it does not go into the pod. In a signed-in shell, enter the token at a hidden prompt and pipe it straight to GitHub:
+
+```bash
+read -rs -p 'Cloudflare token: ' cf_token; printf '\n'
+printf %s "$cf_token" | gh secret set IMP_CLOUDFLARE_API_TOKEN --repo Slokh/imp
+unset cf_token
+```
+
+CI reconciles the Cloudflare tunnel, ingress rules and proxied apex/wildcard CNAMEs. It passes the separate connector credential to k3s encrypted in transit through the SSM command and installs it as a Kubernetes Secret. The same rollout renders the ECR image into the checked-in k3s Deployment and applies it with the cloudflared sidecar. The pod only listens on loopback for the sidecar; it needs no Kubernetes Service, load balancer or open inbound ports.
 
 `scripts/prod.sh` and `scripts/debug.sh` need `IMP_NAMESPACE` in the environment (`IMP_INSTANCE` is optional; without it they look the host up by tag). `debug.sh replay` also needs `IMP_AWS_ACCOUNT` (the account holding the ECR registry), `IMP_ECR_REPOSITORY` and `IMP_PULL_SECRET` (the cluster's image pull secret for ECR).
 
@@ -107,6 +129,7 @@ IMP_TEST_DATABASE_URL=postgres://... cargo test   # the database test skips with
 tests/smoke/run.sh   # real model turns against a fake Discord gateway and API (needs ANTHROPIC_API_KEY, DATABASE_URL and Node)
 MODE=buttons tests/smoke/run.sh   # the Apps menu, buttons, polls and events, with canned model replies (needs only DATABASE_URL and Node)
 MODE=hangout tests/smoke/run.sh   # joining a conversation unasked, the same way (needs psql too)
+MODE=sites tests/smoke/run.sh     # publish, open, serve, update, share state and moderate with canned replies
 ```
 
 `imp replay --max-usd USD` reruns a sample of real turns in dry-run mode and has a judge model compare each new reply with the one people saw. Each rerun costs about as much as a real turn.

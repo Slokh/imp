@@ -8,8 +8,11 @@ description = "An AI agent that joins a Discord server as a member, on nanocode"
 publish = false
 
 [dependencies]
+base64 = "0.22"
+graviola = "0.4"
 nanocode = { git = "https://github.com/nanocodexyz/nanocode.git", rev = "19a57d3677e08781b19e47856f7f81ccc392cd3d", default-features = false, features = ["antigravity", "code-mode", "local-cells", "codex"] }
 nanocode-executor = { git = "https://github.com/nanocodexyz/nanocode.git", rev = "19a57d3677e08781b19e47856f7f81ccc392cd3d" }
+nanocode-platform = { git = "https://github.com/nanocodexyz/nanocode.git", rev = "19a57d3677e08781b19e47856f7f81ccc392cd3d" }
 nanocode-http = { git = "https://github.com/nanocodexyz/nanocode.git", rev = "19a57d3677e08781b19e47856f7f81ccc392cd3d" }
 nanocode-shell = { git = "https://github.com/nanocodexyz/nanocode.git", rev = "19a57d3677e08781b19e47856f7f81ccc392cd3d" }
 nanocode-store-sql = { git = "https://github.com/nanocodexyz/nanocode.git", rev = "19a57d3677e08781b19e47856f7f81ccc392cd3d" }

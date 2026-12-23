@@ -1,0 +1,276 @@
+use nanocode::durability::{SqlAccess, SqlRow, SqlStatement};
+use serde_json::Value;
+
+use crate::db::Db;
+
+pub const SCHEMA: &[&str] = &[
+    "CREATE TABLE IF NOT EXISTS site_guilds (
+        guild TEXT PRIMARY KEY, subdomain TEXT NOT NULL UNIQUE, day DATE, published INTEGER NOT NULL DEFAULT 0
+    )",
+    "CREATE TABLE IF NOT EXISTS sites (
+        id TEXT PRIMARY KEY, guild TEXT NOT NULL REFERENCES site_guilds(guild), channel TEXT NOT NULL, chain TEXT NOT NULL, slug TEXT NOT NULL,
+        UNIQUE (guild, slug), UNIQUE (guild, channel, chain)
+    )",
+    "CREATE TABLE IF NOT EXISTS site_versions (
+        site TEXT NOT NULL REFERENCES sites(id) ON DELETE CASCADE, version INTEGER NOT NULL, request TEXT NOT NULL UNIQUE,
+        bytes INTEGER NOT NULL, files JSONB NOT NULL, last_error TEXT, error_at TIMESTAMPTZ,
+        PRIMARY KEY (site, version)
+    )",
+    "CREATE TABLE IF NOT EXISTS site_state (
+        site TEXT NOT NULL REFERENCES sites(id) ON DELETE CASCADE, key TEXT NOT NULL, value JSONB NOT NULL,
+        PRIMARY KEY (site, key)
+    )",
+];
+
+pub struct Site {
+    pub id: String,
+    pub subdomain: String,
+    pub slug: String,
+}
+
+pub struct Draft<'a> {
+    pub guild: &'a str,
+    pub channel: &'a str,
+    pub chain: &'a str,
+    pub slug: &'a str,
+    pub request: &'a str,
+    pub files: &'a str,
+    pub bytes: usize,
+}
+
+fn entry(row: &SqlRow, column: usize) -> &str {
+    row.get(column).and_then(Option::as_deref).unwrap_or_default()
+}
+
+fn site(row: &SqlRow) -> Site {
+    Site { id: entry(row, 0).into(), subdomain: entry(row, 1).into(), slug: entry(row, 2).into() }
+}
+
+impl Db {
+    pub async fn sites_signing_key(&self, candidate: &str) -> Result<String, String> {
+        let rows = self
+            .query(
+                SqlAccess::Write,
+                "sites.signing_key",
+                "INSERT INTO settings (key, value) VALUES ('site_signing_key', $1)
+                 ON CONFLICT (key) DO UPDATE SET key = EXCLUDED.key RETURNING value",
+                &[candidate],
+            )
+            .await?;
+        rows.first().map(|row| entry(row, 0).to_owned()).ok_or_else(|| "No site signing key".into())
+    }
+
+    pub async fn publish_site(&self, d: Draft<'_>, id: &str, default: &str) -> Result<Option<(Site, i32)>, String> {
+        // Serialize a server's quota checks with its other publishes, before taking the next
+        // statement's READ COMMITTED snapshot. Deletion cannot restore its daily quota.
+        let bytes = d.bytes.to_string();
+        let saved = self
+            .transaction(
+                "sites.publish",
+                &[
+                    SqlStatement { sql: "SELECT pg_advisory_xact_lock(hashtextextended($1, 1753))", params: vec![d.guild] },
+                    SqlStatement {
+                        sql: "INSERT INTO site_guilds (guild, subdomain) VALUES ($1, $2) ON CONFLICT (guild) DO NOTHING",
+                        params: vec![d.guild, default],
+                    },
+                    SqlStatement {
+                        sql: "WITH existing AS (
+                                  SELECT id FROM sites WHERE guild=$1 AND channel=$2 AND chain=$3
+                              ), budget AS (
+                                  UPDATE site_guilds g SET day = (now() AT TIME ZONE 'UTC')::date,
+                                      published = CASE WHEN day = (now() AT TIME ZONE 'UTC')::date THEN published + 1 ELSE 1 END
+                                  WHERE g.guild=$1 AND (day IS DISTINCT FROM (now() AT TIME ZONE 'UTC')::date OR published < 15)
+                                    AND NOT EXISTS (SELECT FROM site_versions WHERE request=$6)
+                                    AND ((SELECT count(*) FROM sites WHERE guild=$1) < 12 OR EXISTS (SELECT FROM existing))
+                                    AND NOT EXISTS (SELECT FROM sites WHERE guild=$1 AND slug=$4 AND NOT EXISTS (SELECT FROM existing))
+                                    AND (SELECT count(*) FROM site_versions v JOIN existing e ON e.id=v.site) < 20
+                                    AND $8::integer + (SELECT COALESCE(sum(v.bytes), 0) FROM sites s
+                                        JOIN site_versions v ON v.site=s.id WHERE s.guild=$1) <= 67108864
+                                  RETURNING g.guild
+                              ), created AS (
+                                  INSERT INTO sites (id, guild, channel, chain, slug)
+                                  SELECT $5, guild, $2, $3, $4 FROM budget WHERE NOT EXISTS (SELECT FROM existing) RETURNING id
+                              ), picked AS (
+                                  SELECT id FROM created UNION ALL SELECT id FROM existing
+                              )
+                              INSERT INTO site_versions (site, version, request, files, bytes)
+                              SELECT p.id, COALESCE((SELECT max(v.version) FROM site_versions v WHERE v.site=p.id),0)+1, $6, $7::jsonb, $8::integer
+                              FROM picked p, budget",
+                        params: vec![d.guild, d.channel, d.chain, d.slug, id, d.request, d.files, &bytes],
+                    },
+                    SqlStatement {
+                        sql: "SELECT s.id, g.subdomain, s.slug, v.version::text FROM site_versions v
+                              JOIN sites s ON s.id=v.site JOIN site_guilds g ON g.guild=s.guild
+                              WHERE v.request=$1 AND s.guild=$2 AND s.channel=$3 AND s.chain=$4",
+                        params: vec![d.request, d.guild, d.channel, d.chain],
+                    },
+                ],
+            )
+            .await?;
+        Ok(saved.last().and_then(|rows| rows.first()).and_then(|row| Some((site(row), entry(row, 3).parse().ok()?))))
+    }
+
+    pub async fn site_open(&self, guild: &str, id: &str) -> Result<Option<Site>, String> {
+        self.query(
+            SqlAccess::Read,
+            "sites.open",
+            "SELECT s.id, g.subdomain, s.slug FROM sites s JOIN site_guilds g ON g.guild=s.guild WHERE s.id=$1 AND s.guild=$2",
+            &[id, guild],
+        )
+        .await
+        .map(|rows| rows.first().map(site))
+    }
+
+    pub async fn site_subdomain(&self, guild: &str, subdomain: &str) -> Result<(), String> {
+        self.query(
+            SqlAccess::Write,
+            "sites.subdomain",
+            "INSERT INTO site_guilds (guild, subdomain) VALUES ($1, $2)
+             ON CONFLICT (guild) DO UPDATE SET subdomain=EXCLUDED.subdomain",
+            &[guild, subdomain],
+        )
+        .await
+        .map(drop)
+    }
+
+    pub async fn site_delete(&self, label: Option<&str>, guild: &str, slug: &str) -> Result<bool, String> {
+        self.query(
+            SqlAccess::Write,
+            "sites.delete",
+            "DELETE FROM sites s USING site_guilds g WHERE s.guild=g.guild AND s.slug=$3
+             AND CASE WHEN $1='' THEN s.guild=$2 ELSE g.subdomain=$1 END RETURNING s.id",
+            &[label.unwrap_or_default(), guild, slug],
+        )
+        .await
+        .map(|rows| !rows.is_empty())
+    }
+
+    pub async fn site_id(&self, subdomain: &str, slug: &str) -> Result<Option<String>, String> {
+        self.query(
+            SqlAccess::Read,
+            "sites.resolve",
+            "SELECT s.id FROM sites s JOIN site_guilds g ON g.guild=s.guild WHERE g.subdomain=$1 AND s.slug=$2",
+            &[subdomain, slug],
+        )
+        .await
+        .map(|rows| rows.first().map(|row| entry(row, 0).to_owned()))
+    }
+
+    pub async fn published_in(&self, request: &str, channel: &str) -> Result<Option<String>, String> {
+        self.query(
+            SqlAccess::Read,
+            "sites.published_in",
+            "SELECT s.id FROM sites s JOIN site_versions v ON v.site=s.id WHERE v.request=$1 AND s.channel=$2",
+            &[request, channel],
+        )
+        .await
+        .map(|rows| rows.first().map(|row| entry(row, 0).to_owned()))
+    }
+
+    pub async fn site_file(&self, id: &str, version: Option<i32>, path: &str) -> Result<Option<(i32, String)>, String> {
+        let version = version.map(|number| number.to_string()).unwrap_or_default();
+        self.query(
+            SqlAccess::Read,
+            "sites.file",
+            "SELECT version::text, files->>$3::text FROM site_versions WHERE site=$1 AND (NULLIF($2, '') IS NULL OR version=NULLIF($2, '')::integer)
+             ORDER BY site_versions.version DESC LIMIT 1",
+            &[id, &version, path],
+        )
+        .await
+        .map(|rows| {
+            let mut row = rows.into_iter().next()?.into_iter();
+            Some((row.next()??.parse().ok()?, row.next()??))
+        })
+    }
+
+    pub async fn site_state(&self, id: &str, key: Option<&str>) -> Result<Value, String> {
+        let rows = self
+            .query(
+                SqlAccess::Read,
+                "sites.state",
+                "SELECT key, value::text FROM site_state WHERE site=$1 AND ($2='' OR key=$2) ORDER BY key",
+                &[id, key.unwrap_or_default()],
+            )
+            .await?;
+        let entries: serde_json::Map<String, Value> = rows
+            .iter()
+            .map(|row| Ok((entry(row, 0).to_owned(), serde_json::from_str(entry(row, 1)).map_err(|e| e.to_string())?)))
+            .collect::<Result<_, String>>()?;
+        Ok(match key {
+            Some(key) => entries.get(key).cloned().unwrap_or(Value::Null),
+            None => Value::Object(entries),
+        })
+    }
+
+    pub async fn set_site_state(&self, id: &str, key: &str, value: &str) -> Result<bool, String> {
+        let rows = self
+            .transaction(
+                "sites.set_state",
+                &[
+                    SqlStatement { sql: "SELECT pg_advisory_xact_lock(hashtextextended($1, 1754))", params: vec![id] },
+                    SqlStatement {
+                        sql: "INSERT INTO site_state (site, key, value)
+                              SELECT id, $2, $3::jsonb FROM sites WHERE id=$1
+                              AND ((SELECT count(*) FROM site_state WHERE site=$1) < 64 OR EXISTS (SELECT FROM site_state WHERE site=$1 AND key=$2))
+                              ON CONFLICT (site, key) DO UPDATE SET value=EXCLUDED.value RETURNING key",
+                        params: vec![id, key, value],
+                    },
+                ],
+            )
+            .await?;
+        Ok(rows.last().is_some_and(|rows| !rows.is_empty()))
+    }
+
+    pub async fn report_site_error(&self, site: &str, version: i32, error: &str) -> Result<(), String> {
+        let version = version.to_string();
+        self.query(
+            SqlAccess::Write,
+            "sites.report_error",
+            "UPDATE site_versions SET last_error=$3, error_at=now() WHERE site=$1
+             AND version=$2::integer
+             AND (error_at IS NULL OR error_at < now() - INTERVAL '1 minute')",
+            &[site, &version, error],
+        )
+        .await
+        .map(drop)
+    }
+
+    pub async fn site_errors(&self, guild: &str, channel: &str, chain: &str) -> Result<Vec<Value>, String> {
+        self.query(
+            SqlAccess::Read,
+            "sites.errors",
+            "SELECT version::text, v.last_error FROM sites s JOIN site_versions v ON s.id=v.site
+             WHERE s.guild=$1 AND s.channel=$2 AND s.chain=$3 AND v.last_error IS NOT NULL ORDER BY v.version DESC LIMIT 5",
+            &[guild, channel, chain],
+        )
+        .await
+        .map(|rows| rows.iter().map(|row| serde_json::json!({ "version": entry(row, 0), "error": entry(row, 1) })).collect())
+    }
+}
+
+#[cfg(test)]
+pub async fn verify_quota(db: &Db) {
+    let guild = super::random::<12>().unwrap();
+    let other = super::random::<12>().unwrap();
+    let hostname = "synthetic-".to_owned() + &super::random::<9>().unwrap();
+    fn draft<'a>(guild: &'a str, request: &'a str, bytes: usize) -> Draft<'a> {
+        Draft { guild, channel: "test", chain: "chain", slug: "toy", request, files: "{}", bytes }
+    }
+
+    let order = format!("{guild}.first");
+    let (first, version) = db.publish_site(draft(&guild, &order, 4 * 1024 * 1024), &guild, &hostname).await.unwrap().unwrap();
+    assert_eq!(version, 1);
+    assert_eq!(db.publish_site(draft(&guild, &order, 1), &other, &hostname).await.unwrap().unwrap().1, 1);
+    assert!(!db.site_delete(None, &other, "toy").await.unwrap());
+    assert!(db.site_delete(None, &guild, "toy").await.unwrap());
+
+    for index in 1..15 {
+        let request = format!("{guild}.{index}");
+        let (site, version) = db.publish_site(draft(&guild, &request, 4 * 1024 * 1024), &other, &hostname).await.unwrap().unwrap();
+        assert_ne!(site.id, first.id);
+        assert_eq!(version, index);
+    }
+    assert!(db.site_delete(None, &guild, "toy").await.unwrap());
+    let request = format!("{guild}.over-quota");
+    assert!(db.publish_site(draft(&guild, &request, 1), &other, &hostname).await.unwrap().is_none());
+}

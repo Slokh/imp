@@ -806,11 +806,21 @@ impl Agents {
                     Done { text: failed_reply(&error).to_owned(), ..Done::default() }
                 }
             };
-            let buttons = match (&failed, &offer) {
-                (Some(_), _) => Buttons::Failed,
-                (None, Some(offer)) => Buttons::Row(actions::offer_row(offer)),
-                (None, None) => Buttons::None,
+            let site = if self.app.sites.get().is_some()
+                && menu::form(&turn.request_id).is_none()
+                && let Some(request) = menu::answers(&turn.request_id)
+            {
+                self.app.db().published_in(&request.to_string(), &channel.to_string()).await.ok().flatten()
+            } else {
+                None
             };
+            let buttons = match (&failed, &offer, site) {
+                (_, _, Some(id)) => Buttons::Row(actions::open_site_row(&id)),
+                (Some(_), _, None) => Buttons::Failed,
+                (None, Some(offer), None) => Buttons::Row(actions::offer_row(offer)),
+                (None, None, None) => Buttons::None,
+            };
+            let text = if matches!(&buttons, Buttons::Row(_)) && text.trim().is_empty() && files.is_empty() { "Done.".to_owned() } else { text };
             let posted = self.deliver(channel, &turn.request_id, &text, files, buttons).await;
             if failed.is_none() && posted.as_ref().is_ok_and(|posted| !posted.is_empty()) {
                 menu::remove(&self.app, channel, menu::replaces(&turn.request_id)).await;

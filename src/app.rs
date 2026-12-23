@@ -23,6 +23,7 @@ pub struct App {
     pub rest: Rest,
     pub store: Arc<dyn Store>,
     pub web: Arc<crate::web::Web>,
+    pub sites: OnceLock<crate::sites::Sites>,
     pub images: Option<crate::image::Images>,
     /// Paid outside APIs, when the maintainer connected Mercator (mercator.rs).
     pub mercator: OnceLock<crate::mercator::Mercator>,
@@ -123,6 +124,7 @@ impl App {
             gateway,
             images,
             mercator: OnceLock::new(),
+            sites: OnceLock::new(),
             web,
             cache: Mutex::new(Cache::default()),
             config,
@@ -187,6 +189,11 @@ impl App {
     /// Who maintains imp: IMP_MAINTAINER, else the `maintainer` setting, else the server owner.
     pub fn maintainer_of(&self, guild: &crate::discord::cache::Guild) -> Id {
         self.config.maintainer.or(*self.maintainer.lock().expect("maintainer lock")).unwrap_or(guild.owner())
+    }
+
+    /// A server owner's implicit local authority does not grant access to other servers.
+    pub fn global_maintainer(&self, user: Id) -> bool {
+        self.config.maintainer.or(*self.maintainer.lock().expect("maintainer lock")) == Some(user)
     }
 
     pub fn set_replay_time(&self, session: &str, at: i64) {

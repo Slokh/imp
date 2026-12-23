@@ -1,0 +1,326 @@
+use std::{sync::Arc, time::Duration};
+
+use base64::Engine as _;
+use nanocode_executor::{TcpListener, sleep, timeout};
+use nanocode_http::{
+    Method, StatusCode as Status,
+    server::{self, Incoming, Outgoing, Reply, Request},
+    types::HeaderValue,
+};
+use nanocode_sync::Semaphore;
+use serde::{Deserialize, de::DeserializeOwned};
+use serde_json::{Value, json};
+
+use super::{BASE64, DOMAIN, label, path_part};
+use crate::{agent::now, app::App};
+
+const LANDING: &str = "<!doctype html><meta charset=utf-8><meta name=viewport content='width=device-width, initial-scale=1'><title>imp.house</title><main><h1>imp.house</h1><p>Little games and sites made with imp. Open one from the Discord conversation that made it.</p></main>";
+const SCRIPT: &str = include_str!("imp.js");
+const BODY_MAX: usize = 16 * 1024;
+
+pub async fn listen(app: Arc<App>, port: u16) -> Result<(), String> {
+    let listener = TcpListener::bind(("127.0.0.1", port)).await.map_err(|e| format!("Site listener: {e}"))?;
+    let slots = Arc::new(Semaphore::new(16));
+    nanocode_executor::spawn(async move {
+        loop {
+            let Ok((stream, _)) = listener.accept().await else {
+                sleep(Duration::from_secs(1)).await;
+                continue;
+            };
+            let Ok(permit) = slots.clone().try_acquire_owned() else { continue };
+            let app = Arc::clone(&app);
+            nanocode_executor::spawn(async move {
+                let _permit = permit;
+                let options = server::Options { header_read_timeout: Some(Duration::from_secs(5)) };
+                let serve = server::serve(Box::new(stream), options, |request| handle(Arc::clone(&app), request));
+                let _ = timeout(Duration::from_secs(20), serve).await;
+            });
+        }
+    });
+    Ok(())
+}
+
+fn reply(status: Status, kind: &'static str, body: Vec<u8>) -> Reply {
+    let mut out = Reply::new(status, if body.is_empty() { Outgoing::Empty } else { Outgoing::Full(body.into()) });
+    for (key, value) in [
+        ("content-type", kind),
+        ("x-content-type-options", "nosniff"),
+        ("x-robots-tag", "noindex, nofollow"),
+        ("referrer-policy", "no-referrer"),
+        ("cache-control", "no-store"),
+        // No cookies/storage, even for two sites that share a server subdomain.
+        ("content-security-policy", "sandbox allow-scripts allow-pointer-lock; frame-ancestors 'none'; object-src 'none'; base-uri 'none'"),
+        // Pages run in an opaque origin. Assets/modules are public; API state requires an explicit bearer grant.
+        ("access-control-allow-origin", "*"),
+        ("connection", "close"),
+    ] {
+        out.headers.insert(key, HeaderValue::from_static(value));
+    }
+    out
+}
+
+fn typed(status: Status, kind: &'static str, body: impl Into<Vec<u8>>) -> Reply {
+    reply(status, kind, body.into())
+}
+
+fn failure(status: Status, why: &'static str) -> Reply {
+    typed(status, "text/plain; charset=utf-8", why)
+}
+
+fn missing() -> Reply {
+    failure(Status::NOT_FOUND, "Not found")
+}
+
+fn json_reply(value: &Value) -> Reply {
+    typed(Status::OK, "application/json", value.to_string())
+}
+
+enum Host<'a> {
+    Root,
+    Server(&'a str),
+}
+
+fn host(s: &str) -> Option<Host<'_>> {
+    if s == DOMAIN {
+        return Some(Host::Root);
+    }
+    let sub = s.strip_suffix(DOMAIN)?.strip_suffix('.')?;
+    label(sub).then_some(Host::Server(sub))
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum Route<'a> {
+    Index,
+    Script,
+    Robots,
+    Site { slug: &'a str, version: Option<i32>, file: &'a str },
+    Redirect,
+    State { slug: &'a str },
+    Error { slug: &'a str, version: i32 },
+}
+
+fn route(path: &str) -> Option<Route<'_>> {
+    match path {
+        "/" => return Some(Route::Index),
+        "/imp.js" => return Some(Route::Script),
+        "/robots.txt" => return Some(Route::Robots),
+        _ => {}
+    }
+    let path = path.strip_prefix('/')?;
+    let (slug, rest) = path.split_once('/').unwrap_or((path, ""));
+    if !label(slug) {
+        return None;
+    }
+    if !path.contains('/') {
+        return Some(Route::Redirect);
+    }
+    if rest == "_imp/state" {
+        return Some(Route::State { slug });
+    }
+    if let Some(version) = rest.strip_prefix("_imp/error/") {
+        return Some(Route::Error { slug, version: version_number(version)? });
+    }
+    let (version, file) = if let Some(rest) = rest.strip_prefix("v/") {
+        let (number, file) = rest.split_once('/').unwrap_or((rest, ""));
+        let version = version_number(number)?;
+        if !rest.contains('/') {
+            return Some(Route::Redirect);
+        }
+        (Some(version), file)
+    } else {
+        (None, rest)
+    };
+    let file = if file.is_empty() { "index.html" } else { file };
+    (file.len() < 1024 && file.split('/').all(path_part) && file.split('/').next() != Some("_imp")).then_some(Route::Site { slug, version, file })
+}
+
+fn version_number(s: &str) -> Option<i32> {
+    let version = s.parse::<i32>().ok()?;
+    (version > 0 && s == version.to_string()).then_some(version)
+}
+
+async fn handle(app: Arc<App>, request: Request) -> Reply {
+    match serve(&app, request).await {
+        Ok(reply) => reply,
+        Err(_) => failure(Status::SERVICE_UNAVAILABLE, "Sites are temporarily unavailable"),
+    }
+}
+
+async fn serve(app: &App, request: Request) -> Result<Reply, String> {
+    let Some(host) = request.headers.get("host").and_then(|h| h.to_str().ok()).and_then(host) else { return Ok(missing()) };
+    let path = request.target.split('?').next().unwrap_or_default();
+    let Some(route) = route(path) else { return Ok(missing()) };
+    let read = request.method == Method::GET || request.method == Method::HEAD;
+    let db = app.db();
+    if let (true, Route::Robots) = (read, &route) {
+        // Allow crawlers to fetch the noindex header, rather than making them index URL-only entries.
+        return Ok(typed(Status::OK, "text/plain", "User-agent: *\nDisallow:\n"));
+    }
+    if let Host::Root = host {
+        return Ok(if read && route == Route::Index { typed(Status::OK, "text/html; charset=utf-8", LANDING) } else { missing() });
+    }
+    let Host::Server(subdomain) = host else { unreachable!() };
+    Ok(match route {
+        Route::Script if read => typed(Status::OK, "text/javascript; charset=utf-8", SCRIPT),
+        Route::Redirect if read => {
+            let mut reply = failure(Status::PERMANENT_REDIRECT, "Continue to the site");
+            reply.headers.insert("location", HeaderValue::from_str(&format!("{path}/")).expect("validated path"));
+            reply
+        }
+        Route::Site { slug, version, file } if read => {
+            let Some(id) = db.site_id(subdomain, slug).await? else { return Ok(missing()) };
+            let Some((version, encoded)) = db.site_file(&id, version, file).await? else { return Ok(missing()) };
+            let bytes = BASE64.decode(encoded).map_err(|e| e.to_string())?;
+            let mime = content_type(file);
+            if mime.starts_with("text/html") { typed(Status::OK, mime, with_helper(bytes, version)) } else { reply(Status::OK, mime, bytes) }
+        }
+        Route::State { slug } if request.method == Method::OPTIONS => {
+            if db.site_id(subdomain, slug).await?.is_none() {
+                return Ok(missing());
+            }
+            let mut response = reply(Status::NO_CONTENT, "text/plain", Vec::new());
+            response.headers.insert("access-control-allow-methods", HeaderValue::from_static("POST"));
+            response.headers.insert("access-control-allow-headers", HeaderValue::from_static("authorization, content-type"));
+            response.headers.insert("access-control-max-age", HeaderValue::from_static("600"));
+            response
+        }
+        Route::State { slug } if request.method == Method::POST => {
+            let Some(id) = db.site_id(subdomain, slug).await? else { return Ok(missing()) };
+            let valid = app.sites.get().is_some_and(|sites| {
+                request
+                    .headers
+                    .get("authorization")
+                    .and_then(|h| h.to_str().ok())
+                    .and_then(|h| h.strip_prefix("Bearer "))
+                    .is_some_and(|token| sites.authorized(token, &id, now() / 1000))
+            });
+            if !valid {
+                return Ok(failure(Status::UNAUTHORIZED, "Open from Discord to use site state"));
+            }
+            let op: State = match read_json(request.body).await {
+                Ok(op) => op,
+                Err(status) => return Ok(failure(status, "Invalid state operation")),
+            };
+            match op {
+                State::Get { key } if state_key(&key) => json_reply(&db.site_state(&id, Some(&key)).await?),
+                State::List => json_reply(&db.site_state(&id, None).await?),
+                State::Set { key, value } if state_key(&key) && value.to_string().len() <= 4096 => {
+                    if !db.set_site_state(&id, &key, &value.to_string()).await? {
+                        return Ok(failure(Status::CONFLICT, "This site has reached its 64-key state limit"));
+                    }
+                    json_reply(&json!(true))
+                }
+                _ => failure(Status::BAD_REQUEST, "Use a short key and up to 4096 bytes of JSON"),
+            }
+        }
+        Route::Error { slug, version } if request.method == Method::POST => {
+            let Some(id) = db.site_id(subdomain, slug).await? else { return Ok(missing()) };
+            let report: BrowserError = match read_json(request.body).await {
+                Ok(report) => report,
+                Err(status) => return Ok(failure(status, "Invalid error report")),
+            };
+            let message: String = report.message.chars().filter(|c| !c.is_control()).take(240).collect();
+            if !message.is_empty() {
+                db.report_site_error(&id, version, &message).await?;
+            }
+            reply(Status::NO_CONTENT, "text/plain", Vec::new())
+        }
+        _ => missing(),
+    })
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "op", rename_all = "lowercase")]
+enum State {
+    Get { key: String },
+    Set { key: String, value: Value },
+    List,
+}
+
+#[derive(Deserialize)]
+struct BrowserError {
+    message: String,
+}
+
+fn state_key(key: &str) -> bool {
+    key.len() <= 64 && path_part(key)
+}
+
+async fn read_json<T: DeserializeOwned>(mut body: Incoming) -> Result<T, Status> {
+    let data = timeout(Duration::from_secs(3), async {
+        let mut bytes = Vec::new();
+        while let Some(chunk) = body.chunk().await.map_err(|_| Status::BAD_REQUEST)? {
+            if bytes.len() + chunk.len() > BODY_MAX {
+                return Err(Status::PAYLOAD_TOO_LARGE);
+            }
+            bytes.extend_from_slice(&chunk);
+        }
+        Ok(bytes)
+    })
+    .await
+    .map_err(|_| Status::REQUEST_TIMEOUT)??;
+    serde_json::from_slice(&data).map_err(|_| Status::BAD_REQUEST)
+}
+
+fn with_helper(bytes: Vec<u8>, version: i32) -> Vec<u8> {
+    let script = format!(r#"<script src="/imp.js" data-version="{version}"></script>"#);
+    let mut out = Vec::with_capacity(bytes.len() + script.len());
+    let bytes = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&bytes);
+    let start = bytes.iter().position(|b| !b.is_ascii_whitespace()).unwrap_or(0);
+    let after_doctype = bytes
+        .get(start..start + 9)
+        .filter(|head| head.eq_ignore_ascii_case(b"<!doctype"))
+        .and_then(|_| bytes.iter().position(|b| *b == b'>'))
+        .map_or(0, |end| end + 1);
+    out.extend_from_slice(&bytes[..after_doctype]);
+    if after_doctype == 0 {
+        out.extend_from_slice(b"<!doctype html>");
+    }
+    out.extend_from_slice(script.as_bytes());
+    out.extend_from_slice(&bytes[after_doctype..]);
+    out
+}
+
+fn content_type(path: &str) -> &'static str {
+    match path.rsplit_once('.').map(|(_, ext)| ext.to_ascii_lowercase()).as_deref() {
+        Some("html" | "htm") => "text/html; charset=utf-8",
+        Some("css") => "text/css; charset=utf-8",
+        Some("js" | "mjs") => "text/javascript; charset=utf-8",
+        Some("json" | "map") => "application/json",
+        Some("wasm") => "application/wasm",
+        Some("png") => "image/png",
+        Some("jpg" | "jpeg") => "image/jpeg",
+        Some("gif") => "image/gif",
+        Some("webp") => "image/webp",
+        Some("avif") => "image/avif",
+        Some("ico") => "image/x-icon",
+        Some("svg") => "image/svg+xml",
+        Some("mp3") => "audio/mpeg",
+        Some("wav") => "audio/wav",
+        Some("ogg") => "audio/ogg",
+        Some("mp4") => "video/mp4",
+        Some("webm") => "video/webm",
+        Some("woff2") => "font/woff2",
+        Some("txt") => "text/plain; charset=utf-8",
+        _ => "application/octet-stream",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn version_and_static_paths_are_distinct() {
+        assert_eq!(route("/toy"), Some(Route::Redirect));
+        assert_eq!(route("/toy/v/2"), Some(Route::Redirect));
+        assert_eq!(route("/toy/v/2/main.mjs"), Some(Route::Site { slug: "toy", version: Some(2), file: "main.mjs" }));
+        assert_eq!(route("/toy/_imp/state"), Some(Route::State { slug: "toy" }));
+        for path in ["/toy/v/../../x", "/toy/../x", "/toy/%2e/x", "/toy/v/0/", "//toy", "/toy/_imp/state/"] {
+            assert_eq!(route(path), None, "{path}");
+        }
+        assert!(matches!(host("a.imp.house"), Some(Host::Server("a"))));
+        assert!(host("a.b.imp.house").is_none());
+        assert!(host("a.imp.house.attacker.test").is_none());
+    }
+}

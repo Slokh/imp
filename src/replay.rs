@@ -58,7 +58,7 @@ Reply with one JSON object and nothing else: {\"winner\":\"A|B|tie\",\"why\":\"o
 pub fn changes(name: &str, input: &Value) -> bool {
     let action = input["action"].as_str().unwrap_or_default();
     match name {
-        "discord_react" | "discord_profile" | "discord_message" | "discord_emoji" | "report_issue" | "generate_image" => true,
+        "discord_react" | "discord_profile" | "discord_message" | "discord_emoji" | "report_issue" | "generate_image" | "publish" => true,
         "discord_poll" => action != "results",
         "discord_event" => matches!(action, "create" | "edit" | "cancel"),
         "schedule" => matches!(action, "create" | "cancel"),
