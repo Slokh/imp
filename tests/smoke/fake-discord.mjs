@@ -551,6 +551,10 @@ async function sites(dispatch) {
   const tokens = await req('example.imp.house', '/imp-tokens.json')
   check('published sites can use the shared CSS and portable tokens', css.status === 200 && css.headers['content-type'].startsWith('text/css') &&
     css.body.includes('.imp-ui') && tokens.status === 200 && JSON.parse(tokens.body).themes.dark.ink && !tokens.headers['set-cookie'])
+  check('the design comparison assets load', viewer.body.includes('Compare design directions') &&
+    (await req('imp.house', '/design/concepts.mjs')).headers['content-type'].includes('javascript') &&
+    (await req('imp.house', '/design/chart.mjs')).headers['content-type'].includes('javascript') &&
+    (await req('imp.house', '/design/inter-latin.woff2')).headers['content-type'] === 'font/woff2')
   check('the shared imp mark is served as SVG', (await req('imp.house', '/design/imp-mark.svg')).headers['content-type'] === 'image/svg+xml')
   check('the viewer chart downloads as SVG', (await req('imp.house', '/design/chart-dark.svg')).headers['content-type'] === 'image/svg+xml')
   const first = await say('publish-first')

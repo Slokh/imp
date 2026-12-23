@@ -116,6 +116,8 @@ Open the [design viewer](https://imp.house/design/) for foundations, interactive
 
 The Rust bot stays at the repo root. Frontend workspaces live in `packages/` (reusable packages, starting with [`@imp/ui`](packages/ui)) and `apps/` (complete apps, starting with [the viewer](apps/stylebook)). Use Node and npm to run `npm run preview`, `npm run build`, or `npm test`. The binary serves the checked-in assets, so production does not need Node or another service.
 
+The viewer’s design comparison is scoped to the stylebook: choosing an option does not affect published sites. The comparison uses the locally hosted Latin fonts [Inter 5.2.8](https://www.npmjs.com/package/@fontsource-variable/inter/v/5.2.8) [Barlow Condensed 5.2.8](https://www.npmjs.com/package/@fontsource/barlow-condensed/v/5.2.8), and [Space Grotesk 5.3.1](https://www.npmjs.com/package/@fontsource-variable/space-grotesk/v/5.3.1), with their SIL licenses in [the stylebook package](apps/stylebook).
+
 ## Deploy
 
 This is how the maintainer's own instance ships; a fork can skip it and run with Docker Compose as above. Without the variables below the deploy job fails and nothing else is affected.

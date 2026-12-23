@@ -15,6 +15,11 @@
     <div class="imp-page masthead-inner">
       <a class="wordmark" href="/design/" aria-label="imp design system home">
         <img src="/design/imp-mark.svg" width="32" height="32" alt="">
+        <svg class="concept-mark" width="32" height="32" viewBox="0 0 48 48" aria-hidden="true">
+          <rect width="48" height="48" rx="12" fill="var(--imp-color-accent)"/>
+          <path fill="var(--imp-color-on-accent)" d="M11 13c3 0 6 2 8 5a19 19 0 0 1 10 0c2-3 5-5 8-5l-1 9a10 10 0 0 1 2 6c0 6-6 9-14 9s-14-3-14-9a10 10 0 0 1 2-6z"/>
+          <path fill="none" stroke="var(--imp-color-accent)" stroke-linecap="round" stroke-width="2.4" d="m17 26 4 1m6 0 4-1"/>
+        </svg>
         <span>imp<span class="mark-slash"> / </span><span class="wordmark-sub">design system</span></span>
       </a>
       <nav aria-label="Guide sections">
@@ -28,6 +33,26 @@
   </header>
 
   <main class="imp-page" id="main">
+    <section class="comparison" id="comparison" aria-labelledby="comparison-title" hidden>
+      <div class="comparison-head imp-row" data-align="between">
+        <div class="comparison-summary">
+          <h2 id="comparison-title">Compare design directions</h2>
+          <p id="direction-summary" class="imp-copy"></p>
+        </div>
+        <div class="imp-field comparison-field">
+          <label for="direction">Direction</label>
+          <select class="imp-input" id="direction" aria-describedby="direction-summary">
+            <option value="current">Current</option>
+          </select>
+        </div>
+      </div>
+      <details class="comparison-notes" id="direction-notes" hidden>
+        <summary>Design notes</summary>
+        <div class="imp-prose">
+          <ul id="direction-review"></ul>
+        </div>
+      </details>
+    </section>
     <section class="hero" aria-labelledby="hero-title">
       <div class="hero-copy">
         <p class="imp-label hero-label">The imp design system</p>
@@ -42,6 +67,10 @@
         <svg viewBox="0 0 100 100" preserveAspectRatio="none" fill="none" class="stage-traces" aria-hidden="true">
           <path d="M0 51H8C16 51 16 18 27 18H100M0 72H10C22 72 20 31 33 31H100M0 93H16C29 93 27 44 41 44H100"/>
           <path d="M58 0V8C58 14 66 15 66 22V100M78 0V6C78 14 86 15 86 22V100"/>
+        </svg>
+        <svg class="porch-peek" viewBox="0 0 64 40" aria-hidden="true">
+          <path fill="var(--imp-color-control)" d="M8 40C8 26 17 17 32 17s24 9 24 23zM14 27C8.5 19.5 8 10 12.5 2c1.5 8 6 13.5 14 16.5zM37.5 18.5C44.5 16 47.5 12.5 48.5 7 49 4 52 2.5 58 3.5c-3.5 2-4.5 4.5-4.5 8.5 0 5.5-1.2 10.5-3.5 15z"/>
+          <path fill="#ffd666" d="M20.5 26.5l8.5 3c-.3 3.3-2 5.5-4.5 5.5-2.7 0-4.4-3.5-4-8.5zM43.5 26.5l-8.5 3c.3 3.3 2 5.5 4.5 5.5 2.7 0 4.4-3.5 4-8.5z"/>
         </svg>
         <div class="demo">
           <div class="demo-top">
@@ -79,7 +108,7 @@
           <section class="demo-panel imp-stack" role="tabpanel" id="example-game" aria-labelledby="tab-game" hidden>
             <div class="imp-stack" data-gap="tight">
               <h2 class="imp-title">Word scramble</h2>
-              <p class="imp-copy">Unscramble <strong class="imp-mono scramble">Y A P L</strong>.</p>
+              <p class="imp-copy">Unscramble <strong class="imp-mono scramble"><span>Y</span> <span>A</span> <span>P</span> <span>L</span></strong>.</p>
             </div>
             <form class="imp-stack" id="game-demo">
               <div class="imp-field">
@@ -178,6 +207,13 @@
             <input type="range" min="0" max="100" value="35" class="imp-range" id="volume">
           </div>
         </article>
+        <article class="imp-card imp-stack component component-wide">
+          <div><p class="imp-label">List rows</p><h3 class="imp-title">People in the room</h3></div>
+          <ul class="sample-rows" role="list">
+            <li><span class="sample-avatar" aria-hidden="true">J</span><span class="sample-person"><strong>Jules</strong><span>Organizing the hangout</span></span><span class="imp-badge" data-tone="success">Ready</span></li>
+            <li><span class="sample-avatar" aria-hidden="true">R</span><span class="sample-person"><strong>Rae</strong><span>Picking a time</span></span><span class="imp-badge">Voting</span></li>
+          </ul>
+        </article>
       </div>
     </section>
 
@@ -190,17 +226,17 @@
         <article class="imp-card imp-stack">
           <span class="pattern-symbol" data-pattern="1"><svg viewBox="0 0 20 20" width="20" height="20" aria-hidden="true"><path d="M4 6h12M4 10h12M4 14h12M7 4v4m6 0v4m-5 0v4"/></svg></span>
           <h3 class="imp-title">Tools</h3>
-          <p class="imp-copy">Put the task first, give fields clear labels, and say what happened after someone saves. Keep unrelated settings out of the way.</p>
+          <p class="imp-copy" id="pattern-tool">Put the task first, give fields clear labels, and say what happened after someone saves. Keep unrelated settings out of the way.</p>
         </article>
         <article class="imp-card imp-stack">
           <span class="pattern-symbol" data-pattern="2"><svg viewBox="0 0 20 20" width="20" height="20" aria-hidden="true"><path d="M5 3h7l3 3v11H5zM8 9h4m-4 3h4"/></svg></span>
           <h3 class="imp-title">Guides</h3>
-          <p class="imp-copy">Use <code>.imp-prose</code> for a readable line length, real headings, and links that describe where they go.</p>
+          <p class="imp-copy" id="pattern-guide">Use <code>.imp-prose</code> for a readable line length, real headings, and links that describe where they go.</p>
         </article>
         <article class="imp-card imp-stack">
           <span class="pattern-symbol" data-pattern="3"><svg viewBox="0 0 20 20" width="20" height="20" aria-hidden="true"><path d="M5 6h10l2 7a2 2 0 0 1-3 2l-2-2H8l-2 2a2 2 0 0 1-3-2l2-7zm2 4h3m-1.5-1.5v3M13 10h.1"/></svg></span>
           <h3 class="imp-title">Games</h3>
-          <p class="imp-copy">Give the play area its own look. Keep the controls clear and let people try it before asking them to sign in for shared play.</p>
+          <p class="imp-copy" id="pattern-game">Give the play area its own look. Keep the controls clear and let people try it before asking them to sign in for shared play.</p>
         </article>
       </div>
     </section>
@@ -212,8 +248,9 @@
       </div>
       <figure class="artifact">
         <img id="chart" width="640" height="275" src="/design/chart-dark.svg" alt="Sample horizontal bar chart, weekly visits: Event planner 24, Setup guide 19, Word scramble 14, Reading list 10.">
-        <figcaption class="imp-row" data-align="between"><span>Standalone SVG · sample data</span><a class="imp-link" id="svg-link" href="/design/chart-dark.svg">Open SVG ↗</a></figcaption>
+        <figcaption class="imp-row" data-align="between"><span>Standalone SVG · sample data</span><a class="imp-link" id="svg-link" href="/design/chart-dark.svg">Open SVG ↗</a><button class="imp-button" data-variant="quiet" type="button" id="copy-chart" hidden>Copy SVG</button></figcaption>
       </figure>
+      <textarea class="imp-input chart-source" id="chart-source" aria-label="SVG source" rows="5" readonly hidden></textarea>
     </section>
 
     <section id="use" class="chapter usage imp-card imp-stack" aria-labelledby="use-title">
