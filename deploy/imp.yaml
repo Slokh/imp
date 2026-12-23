@@ -1,0 +1,76 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: imp
+spec:
+  progressDeadlineSeconds: 600
+  replicas: 1
+  revisionHistoryLimit: 10
+  selector:
+    matchLabels:
+      app: imp
+  strategy:
+    type: Recreate
+  template:
+    metadata:
+      labels:
+        app: imp
+    spec:
+      containers:
+        - name: imp
+          image: __IMP_DEPLOY_IMAGE__
+          imagePullPolicy: IfNotPresent
+          env:
+            - name: IMP_MODEL
+              value: claude-opus-5-5
+            - name: IMP_THINKING
+              value: medium
+            - name: IMP_SEARCH_MODEL
+              value: claude-sonnet-5-5
+            - name: IMP_SITES_PORT
+              value: "8080"
+          envFrom:
+            - secretRef:
+                name: imp-env
+          resources:
+            limits:
+              memory: 256Mi
+            requests:
+              cpu: 50m
+              memory: 64Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: [ALL]
+          terminationMessagePath: /dev/termination-log
+          terminationMessagePolicy: File
+        - name: cloudflared
+          image: cloudflare/cloudflared:2026.12.2@sha256:1984c699f48667554b8249e4f4953bf3d217ec20a9f6974a3770fb79712087e4
+          args: [tunnel, --no-autoupdate, run, --token-file, /var/run/imp-tunnel/token]
+          volumeMounts:
+            - name: imp-tunnel
+              mountPath: /var/run/imp-tunnel
+              readOnly: true
+          resources:
+            requests:
+              cpu: 10m
+              memory: 32Mi
+            limits:
+              memory: 128Mi
+          securityContext:
+            runAsNonRoot: true
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+      dnsPolicy: ClusterFirst
+      imagePullSecrets:
+        - name: discord-ai-agent-ecr
+      restartPolicy: Always
+      schedulerName: default-scheduler
+      securityContext: {}
+      terminationGracePeriodSeconds: 60
+      volumes:
+        - name: imp-tunnel
+          secret:
+            secretName: imp-tunnel

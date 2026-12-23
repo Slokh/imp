@@ -42,6 +42,13 @@ jobs:
         run: sh postgres-init.sh
       - run: cargo clippy --locked --all-targets -- -D warnings
       - run: cargo test --locked
+      - name: Check site provisioning
+        run: python3 -B tests/cloudflare-sites.py
+      - name: Publish and open a site with fake Discord
+        env:
+          MODE: sites
+          DATABASE_URL: postgres://imp:imp@localhost:5432/imp
+        run: tests/smoke/run.sh
 
   image:
     runs-on: ubuntu-latest
@@ -86,16 +93,19 @@ jobs:
       IMP_INSTANCE: ${{ vars.IMP_INSTANCE }}
       IMP_NAMESPACE: ${{ vars.IMP_NAMESPACE }}
       IMP_ECR_REPOSITORY: ${{ vars.IMP_ECR_REPOSITORY }}
+      IMP_CLOUDFLARE_ACCOUNT_ID: ${{ vars.IMP_CLOUDFLARE_ACCOUNT_ID }}
+      IMP_CLOUDFLARE_ZONE_ID: ${{ vars.IMP_CLOUDFLARE_ZONE_ID }}
       SRC: ghcr.io/slokh/imp:${{ github.sha }}
     steps:
       - name: Check the deploy variables are set
         run: |
-          for name in IMP_DEPLOY_ROLE IMP_INSTANCE IMP_NAMESPACE IMP_ECR_REPOSITORY; do
+          for name in IMP_DEPLOY_ROLE IMP_INSTANCE IMP_NAMESPACE IMP_ECR_REPOSITORY IMP_CLOUDFLARE_ACCOUNT_ID IMP_CLOUDFLARE_ZONE_ID; do
             if [ -z "${!name}" ]; then
               echo "::error::Set the repository variable $name to deploy"
               exit 1
             fi
           done
+      - uses: actions/checkout@v4
       - uses: aws-actions/configure-aws-credentials@v4
         with:
           role-to-assume: ${{ vars.IMP_DEPLOY_ROLE }}
@@ -112,26 +122,21 @@ jobs:
           dst="${{ steps.ecr.outputs.registry }}/$IMP_ECR_REPOSITORY:imp-${{ github.sha }}"
           docker buildx imagetools create --tag "$dst" "$SRC"
           echo "DST=$dst" >> "$GITHUB_ENV"
-      - name: Roll out on the host
+      - name: Reconcile the tunnel and roll out on the host
+        env:
+          IMP_CLOUDFLARE_API_TOKEN: ${{ secrets.IMP_CLOUDFLARE_API_TOKEN }}
         run: |
-          script=$(cat <<EOF
-          export KUBECONFIG=/etc/rancher/k3s/k3s.yaml
-          K="/usr/local/bin/k3s kubectl -n $IMP_NAMESPACE"
-          \$K set image deploy/imp imp=$DST
-          if ! \$K rollout status deploy/imp --timeout=300s; then
-            \$K rollout undo deploy/imp
+          if [ -z "$IMP_CLOUDFLARE_API_TOKEN" ]; then
+            echo "::error::Set the repository secret IMP_CLOUDFLARE_API_TOKEN to deploy sites"
             exit 1
           fi
-          EOF
-          )
-          params=$(jq -cn --arg c "$script" '{commands:[$c]}')
-          id=$(aws ssm send-command --instance-ids "$IMP_INSTANCE" --document-name AWS-RunShellScript \
-            --timeout-seconds 600 --parameters "$params" --query Command.CommandId --output text)
-          for _ in $(seq 1 120); do
-            status=$(aws ssm get-command-invocation --command-id "$id" --instance-id "$IMP_INSTANCE" \
-              --query Status --output text 2>/dev/null || echo Pending)
-            case "$status" in Pending|InProgress|Delayed) sleep 5 ;; *) break ;; esac
-          done
-          aws ssm get-command-invocation --command-id "$id" --instance-id "$IMP_INSTANCE" \
-            --query '[StandardOutputContent,StandardErrorContent]' --output text
-          test "$status" = Success
+          scripts/deploy-sites.sh
+      - name: Check the public landing page and site hosts
+        run: |
+          curl --fail --silent --show-error --max-time 10 --retry 12 --retry-all-errors --retry-delay 10             -D "$RUNNER_TEMP/sites-headers" -o "$RUNNER_TEMP/sites-landing" https://imp.house/
+          grep -qi '^x-robots-tag: noindex' "$RUNNER_TEMP/sites-headers"
+          grep -Fq 'Little games and sites made with imp.' "$RUNNER_TEMP/sites-landing"
+          curl --fail --silent --show-error --max-time 10 --retry 12 --retry-all-errors --retry-delay 10 \
+            -D "$RUNNER_TEMP/sites-wildcard-headers" -o "$RUNNER_TEMP/sites-helper" https://probe-sites.imp.house/imp.js
+          grep -qi '^x-robots-tag: noindex' "$RUNNER_TEMP/sites-wildcard-headers"
+          grep -Fq 'window.imp' "$RUNNER_TEMP/sites-helper"

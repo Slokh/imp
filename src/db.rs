@@ -464,7 +464,7 @@ pub struct ReadRows {
 
 impl Db {
     pub async fn open(sql: Arc<dyn Sql>, options: PgOptions) -> Result<Self> {
-        let statements: Vec<SqlStatement<'_>> = SCHEMA.iter().map(|sql| SqlStatement { params: Vec::new(), sql }).collect();
+        let statements: Vec<SqlStatement<'_>> = SCHEMA.iter().chain(crate::sites::db::SCHEMA).map(|sql| SqlStatement { params: Vec::new(), sql }).collect();
         sql.run(SqlAccess::Schema, "imp.migrate", &statements).await.map_err(|error| error.to_string())?;
         Ok(Self { options, sql })
     }
@@ -519,10 +519,14 @@ impl Db {
         .map(drop)
     }
 
-    async fn query(&self, access: SqlAccess, operation: &'static str, sql: &'static str, params: &[&str]) -> Result<Vec<SqlRow>> {
+    pub(crate) async fn query(&self, access: SqlAccess, operation: &'static str, sql: &'static str, params: &[&str]) -> Result<Vec<SqlRow>> {
         let statement = [SqlStatement { params: params.to_vec(), sql }];
         let mut results = self.sql.run(access, operation, &statement).await.map_err(|error| error.to_string())?;
         Ok(results.pop().unwrap_or_default())
+    }
+
+    pub(crate) async fn transaction(&self, operation: &'static str, statements: &[SqlStatement<'_>]) -> Result<Vec<Vec<SqlRow>>> {
+        self.sql.transaction(operation, statements).await.map_err(|error| error.to_string())
     }
 
     /// Saves or updates a message; true when it was new to the archive.
@@ -1732,6 +1736,7 @@ mod tests {
                 eprintln!("IMP_TEST_DATABASE_URL is not set; skipping the database test");
                 return;
             };
+            crate::sites::db::verify_quota(&db).await;
             assert!(db.save_message(&message("1", "general", "board game night is on thursday", 1)).await.unwrap());
             db.save_message(&message("2", "general", "lunch is at noon", 2)).await.unwrap();
             db.save_message(&message("3", "mods", "game night ban list", 3)).await.unwrap();

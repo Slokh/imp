@@ -2,21 +2,26 @@
 # Runs real model turns through the imp binary against a fake Discord gateway and REST API.
 # Needs ANTHROPIC_API_KEY, DATABASE_URL (an empty Postgres database) and Node. Exits non-zero if a reply does not arrive.
 # MODE=buttons checks the Apps menu, buttons, polls and events, and MODE=hangout joining a conversation unasked, with canned model
-# replies instead, which need no key and cost nothing. MODE=hangout also needs psql.
+# replies instead, which need no key and cost nothing. MODE=hangout also needs psql. MODE=sites tests publishing and serving.
 set -euo pipefail
 mode=${MODE:-}
 cd "$(dirname "$0")"
-npm install --silent --no-audit --no-fund
-cargo build --manifest-path ../../Cargo.toml
+npm ci --silent --no-audit --no-fund
+cargo build --locked --manifest-path ../../Cargo.toml
 data=$(mktemp -d)
 port=${PORT:-7979}
+if [ "$mode" = sites ]; then
+  export IMP_SITES_PORT=${IMP_SITES_PORT:-7980}
+fi
 PORT=$port node fake-discord.mjs > "$data/discord.log" &
 fake=$!
 sleep 1
-if [ "$mode" = buttons ] || [ "$mode" = hangout ]; then
+if [ "$mode" = buttons ] || [ "$mode" = hangout ] || [ "$mode" = sites ]; then
   export ANTHROPIC_API_KEY=none IMP_ANTHROPIC_URL="http://127.0.0.1:$port/v1/messages"
 fi
-[ "$mode" = buttons ] && export IMP_NOTICER_MODEL=off
+if [ "$mode" = buttons ] || [ "$mode" = sites ]; then
+  export IMP_NOTICER_MODEL=off
+fi
 if [ "$mode" = hangout ]; then
   psql "$DATABASE_URL" -qc "CREATE SCHEMA IF NOT EXISTS imp; CREATE TABLE IF NOT EXISTS imp.settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
     INSERT INTO imp.settings VALUES ('ambient', '10:on 11:on 12:on')"

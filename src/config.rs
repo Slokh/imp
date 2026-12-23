@@ -71,6 +71,7 @@ pub struct Config {
     pub noticer_model: Option<Model>,
     /// The zone for people who have none set or guessed, such as America/New_York.
     pub time_zone: String,
+    pub sites_port: Option<u16>,
 }
 
 impl Config {
@@ -143,6 +144,10 @@ impl Config {
             mercator_day_usd: dollars("IMP_MERCATOR_DAY_USD", 5.00)?,
             model: Model::parse(&env("IMP_MODEL").unwrap_or_else(|| "claude-haiku-5-5".to_owned())).map_err(|error| format!("IMP_MODEL: {error}"))?,
             time_zone: env("IMP_TIME_ZONE").filter(|zone| !zone.is_empty()).unwrap_or_else(|| "America/New_York".to_owned()),
+            sites_port: match number("IMP_SITES_PORT", 0)? {
+                0 => None,
+                port => Some(u16::try_from(port).map_err(|_| "IMP_SITES_PORT must be at most 65535")?),
+            },
             thinking: env("IMP_THINKING").unwrap_or_else(|| "low".to_owned()).parse().map_err(|error| format!("IMP_THINKING: {error}"))?,
         };
         let (gemini, openai) = (config.gemini_key.is_some(), config.openai_key.is_some());

@@ -1,0 +1,200 @@
+//! Public static snapshots of a reply chain's workspace. Discord is the only issuer of player grants.
+
+pub mod db;
+mod http;
+pub use http::listen;
+
+use std::{collections::BTreeMap, time::Duration};
+
+use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD as BASE64};
+use graviola::hashing::{Sha256, hmac::Hmac};
+use nanocode_shell::Kind;
+use serde_json::{Value, json};
+
+use crate::{
+    app::{App, Turn},
+    db::Db,
+    discord::Id,
+};
+
+const DOMAIN: &str = "imp.house";
+const MAX_BYTES: usize = 4 * 1024 * 1024;
+const MAX_ENTRIES: usize = 128;
+const GRANT_LIFETIME: Duration = Duration::from_secs(60 * 60 * 12);
+
+pub struct Sites {
+    key: Vec<u8>,
+}
+
+impl Sites {
+    pub async fn open(db: &Db) -> Result<Self, String> {
+        let key = db.sites_signing_key(&random::<32>()?).await?;
+        let key = BASE64.decode(key).map_err(|_| "Invalid site signing key")?;
+        Ok(Self { key })
+    }
+
+    fn mac(&self, context: &str, payload: &str) -> Hmac<Sha256> {
+        let mut mac = Hmac::new(&self.key);
+        mac.update(context);
+        mac.update(b"\0");
+        mac.update(payload);
+        mac
+    }
+
+    fn grant(&self, site: &str, user: Id, now: i64) -> (String, String) {
+        let player = BASE64.encode(self.mac("imp player v1", &format!("{site}:{user}")).finish().as_ref());
+        let until = now + GRANT_LIFETIME.as_secs() as i64;
+        let claims = format!("{site}.{player}.{until}");
+        let mac = self.mac("imp grant v1", &claims).finish();
+        (player, format!("{claims}.{}", BASE64.encode(mac.as_ref())))
+    }
+
+    fn authorized(&self, token: &str, site: &str, now: i64) -> bool {
+        if token.len() > 160 {
+            return false;
+        }
+        let Some((claims, signature)) = token.rsplit_once('.') else { return false };
+        let Some((got, rest)) = claims.split_once('.') else { return false };
+        let Some((_, until)) = rest.split_once('.') else { return false };
+        got == site
+            && until.parse::<i64>().is_ok_and(|until| until > now)
+            && BASE64.decode(signature).is_ok_and(|tag| self.mac("imp grant v1", claims).verify(&tag).is_ok())
+    }
+
+    pub fn player_url(&self, site: &db::Site, user: Id) -> String {
+        let (_, grant) = self.grant(&site.id, user, crate::agent::now() / 1000);
+        format!("{}#imp={grant}", url(site))
+    }
+}
+
+pub fn url(site: &db::Site) -> String {
+    format!("https://{}.{DOMAIN}/{}/", site.subdomain, site.slug)
+}
+
+fn random<const N: usize>() -> Result<String, String> {
+    let mut bytes = [0u8; N];
+    nanocode_platform::fill_random(&mut bytes).map_err(|e| e.to_string())?;
+    Ok(BASE64.encode(bytes))
+}
+
+pub fn label(s: &str) -> bool {
+    (1..=40).contains(&s.len())
+        && !s.starts_with('-')
+        && !s.ends_with('-')
+        && !s.starts_with("xn--")
+        && s.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+}
+
+fn path_part(s: &str) -> bool {
+    (1..=96).contains(&s.len()) && !s.starts_with('.') && s.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_'))
+}
+
+fn site_place(app: &App, turn: &Turn) -> Option<(String, String, String)> {
+    let channel = turn.channel.to_string();
+    let guild = app.cache().guild_of(turn.channel)?.id.to_string();
+    let chain = turn.root.file_name()?.to_str()?.to_owned();
+    Some((guild, channel, chain))
+}
+
+pub async fn publish(app: &App, turn: &Turn, input: &Value) -> Result<Value, String> {
+    if app.sites.get().is_none() || app.config.dry {
+        return Err("Site publishing is off".into());
+    }
+    let (guild, channel, chain) = site_place(app, turn).ok_or("Publish from a server conversation")?;
+    let request = turn.request.to_string();
+    let author = app.db().message(&request).await?.filter(|m| m.channel_id == channel && !m.bot);
+    if turn.asker.is_some() || turn.unprompted || author.is_none() {
+        return Err("Only publish a public site when asked directly in a server conversation".into());
+    }
+    let slug = input["name"].as_str().filter(|s| label(s)).ok_or("Use a lowercase URL name with letters, digits or hyphens (up to 40)")?;
+    let folder = input["folder"].as_str().ok_or("Give a folder relative to your workspace")?;
+    let (files, bytes) = snapshot(&turn.workspace, turn.root.to_str().ok_or("Invalid workspace path")?, folder).await?;
+    let files = serde_json::to_string(&files).map_err(|e| e.to_string())?;
+    let id = random::<16>()?;
+    // Use a random DNS label, independent of the server's name or ID.
+    let default = format!("s-{}", random::<12>()?.replace('_', "0").replace('-', "1").to_ascii_lowercase());
+    let draft = db::Draft { guild: &guild, channel: &channel, chain: &chain, slug, request: &request, files: &files, bytes };
+    let (site, version) = app
+        .db()
+        .publish_site(draft, &id, &default)
+        .await?
+        .ok_or("That name is used in another chain, or the server hit a site, version, storage or daily publish limit")?;
+    Ok(json!({ "url": url(&site), "version": version }))
+}
+
+pub async fn errors(app: &App, turn: &Turn) -> Result<Value, String> {
+    let (guild, channel, chain) = site_place(app, turn).ok_or("Open the conversation that published this site")?;
+    Ok(json!({ "browser_errors": app.db().site_errors(&guild, &channel, &chain).await? }))
+}
+
+async fn snapshot(workspace: &nanocode_workspace::Workspace, root: &str, folder: &str) -> Result<(BTreeMap<String, String>, usize), String> {
+    let folder = folder.strip_prefix("./").unwrap_or(folder).trim_end_matches('/');
+    let parts: Vec<_> = folder.split('/').collect();
+    if parts.len() > 8 || parts.iter().any(|part| !path_part(part)) {
+        return Err("Publish a named folder under your workspace, not the workspace itself".into());
+    }
+    // Walk to the chosen directory without traversing a symlink.
+    let mut absolute = root.to_owned();
+    for part in parts {
+        let entries = workspace.list(absolute.as_bytes()).await?.ok_or("No such folder")?;
+        if !entries.iter().any(|(name, kind)| name == part.as_bytes() && *kind == Kind::Dir) {
+            return Err("No such folder (symlinks are not supported)".into());
+        }
+        absolute.push('/');
+        absolute.push_str(part);
+    }
+
+    let mut stack = vec![(String::new(), 0)];
+    let mut bytes = 0;
+    let mut count = 0;
+    let mut out = BTreeMap::new();
+    while let Some((relative, depth)) = stack.pop() {
+        let full = format!("{absolute}/{relative}");
+        let entries = workspace.list(full.as_bytes()).await?.ok_or("Folder changed during publish")?;
+        for (name, kind) in entries {
+            count += 1;
+            if count > MAX_ENTRIES || depth >= 8 {
+                return Err("A site can contain at most 128 files and folders, up to 8 levels deep".into());
+            }
+            let part = std::str::from_utf8(&name).map_err(|_| "Use ASCII file names")?;
+            if !path_part(part) || (relative.is_empty() && matches!(part, "v" | "_imp")) {
+                return Err(format!("Unsupported site path: {relative}{part}"));
+            }
+            let path = format!("{relative}{part}");
+            match kind {
+                Kind::Dir => stack.push((format!("{path}/"), depth + 1)),
+                Kind::File => {
+                    let data = workspace.read(format!("{absolute}/{path}").as_bytes()).await?.ok_or("File changed during publish")?;
+                    bytes += data.len();
+                    if bytes > MAX_BYTES {
+                        return Err("A published version can be at most 4 MiB".into());
+                    }
+                    out.insert(path, BASE64.encode(data));
+                }
+                Kind::Symlink => return Err("Site folders can't contain symlinks".into()),
+            }
+        }
+    }
+    if !out.contains_key("index.html") {
+        return Err("Add an index.html at the top of the folder".into());
+    }
+    Ok((out, bytes))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn grants_expire_and_belong_to_one_site_and_player() {
+        let sites = Sites { key: vec![42; 32] };
+        let (one, token) = sites.grant("site1", 1, 5);
+        assert!(sites.authorized(&token, "site1", 8));
+        assert!(!sites.authorized(&token, "site2", 8));
+        assert!(!sites.authorized(&token, "site1", 5 + GRANT_LIFETIME.as_secs() as i64));
+        assert!(!sites.authorized(&token.replace("site1", "site2"), "site2", 8));
+        assert_eq!(sites.grant("site1", 1, 7).0, one);
+        assert_ne!(sites.grant("site2", 1, 5).0, one);
+        assert_ne!(sites.grant("site1", 2, 5).0, one);
+    }
+}

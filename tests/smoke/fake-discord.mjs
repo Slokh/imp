@@ -186,6 +186,7 @@ async function script(dispatch) {
   if (mode === 'resume') return
   if (mode === 'buttons') return buttons(dispatch)
   if (mode === 'hangout') return hangout(dispatch)
+  if (mode === 'sites') return sites(dispatch)
   dispatch('MESSAGE_CREATE', message('1001', '10', alex, 'board game night moved to thursday 8pm at my place'))
   dispatch('MESSAGE_CREATE', message('1002', '11', sam, 'mods only: we are banning the spam bot account tomorrow'))
   dispatch('MESSAGE_CREATE', message('1003', '10', sam, 'nice, I will bring snacks'))
@@ -254,10 +255,20 @@ function claude(response, request) {
   if (mode !== 'all') asks.push(request)
   if (!request.stream) return json(response, { content: [{ type: 'text', text: JSON.stringify(notice(request)) }], usage: { input_tokens: 10, output_tokens: 5 } })
   const asked = JSON.stringify(request.messages.filter((entry) => entry.role === 'user').at(-1))
-  const { reply, tool } = mode === 'hangout' ? { reply: hangoutReply(asked) } : acts(asked)
+  const siteJob = mode === 'sites' && !asked.includes('tool_result') && /publish-(first|revision|other)/.exec(asked.slice(asked.lastIndexOf('<message ')))
+  const siteErrors = mode === 'sites' && !asked.includes('tool_result') && asked.slice(asked.lastIndexOf('<message ')).includes('site-errors')
+  const { reply, tool } = mode === 'hangout' ? { reply: hangoutReply(asked) }
+    : siteErrors ? { tool: ['site_errors', {}] }
+    : siteJob ? { tool: ['publish', { folder: 'toy', name: siteJob[1] === 'other' ? 'other' : 'toy' }] }
+    : acts(asked)
   if (mode === 'buttons' && !asked.includes('Try again') && /\bfail\b/.test(asked.slice(asked.lastIndexOf('<message ')))) return (response.writeHead(400), response.end('{"type":"error","error":{"type":"invalid_request_error","message":"no"}}'))
   const block = tool ? { type: 'tool_use', id: 'toolu_' + asks.length, name: 'exec', input: {} } : { type: 'text', text: '' }
-  const delta = tool ? { type: 'input_json_delta', partial_json: JSON.stringify({ code: 'text(await tools.' + tool[0] + '(' + JSON.stringify(tool[1]) + '))' }) } : { type: 'text_delta', text: reply }
+  const call = tool && 'text(await tools.' + tool[0] + '(' + JSON.stringify(tool[1]) + '))'
+  const fixtureHtml = '<!doctype html><p>' + (siteJob?.[1] ?? '') + '</p><script type="module" src="./game.js"></script>'
+  const fixtureJs = 'document.body.dataset.player = imp.me ?? "anonymous"; imp.list().then(() => document.body.dataset.state = "ok"); setTimeout(() => { throw new Error("sample error") }, 50)'
+  const build = siteJob && 'mkdir -p toy && printf %s ' + "'" + fixtureHtml + "'" + ' >toy/index.html && printf %s ' + "'" + fixtureJs + "'" + ' >toy/game.js'
+  const code = build ? 'text(await tools.Bash(' + JSON.stringify({ command: build }) + '));' + call : call
+  const delta = tool ? { type: 'input_json_delta', partial_json: JSON.stringify({ code }) } : { type: 'text_delta', text: reply }
   if (tool) out({ calls: tool[0], from: request.tools?.map((known) => known.name).join() })
   if (asked.includes('tool_result')) out({ result: asked.slice(0, 400) })
   const usage = { input_tokens: 10, output_tokens: 5, cache_creation_input_tokens: 0, cache_read_input_tokens: 0 }
@@ -384,6 +395,99 @@ async function buttons(dispatch) {
 }
 
 // MODE=hangout: canned replies too. imp joins a conversation nobody asked it into, answers without an @, and leaves.
+async function sites(dispatch) {
+  const check = (what, held) => {
+    out({ check: what, held })
+    if (!held) process.exit(1)
+  }
+  const click = async (payload, user) => {
+    const before = answers.length
+    const custom_id = payload.components.find(part => part.type === 1).components[0].custom_id
+    dispatch('INTERACTION_CREATE', {
+      id: nextId(), application_id: '900', type: 3, token: 'token', version: 1, guild_id: '1', channel_id: '10',
+      channel: { id: '10', type: 0 }, member: { ...member(user), permissions: '0' }, message: byId.get(payload.id),
+      data: { component_type: 2, custom_id, id: 1 }, locale: 'en-US', guild_locale: 'en-US', app_permissions: '0',
+      entitlements: [], authorizing_integration_owners: {}, context: 0,
+    })
+    await until(() => answers.length > before, 5_000)
+    const answer = answers.at(-1)
+    check('personal link sent only to the clicker', answer.data?.flags === 64 && answer.data.components[0].components[0].style === 5)
+    return new URL(answer.data.components[0].components[0].url)
+  }
+  const say = async (content, parent) => {
+    const msg = message(nextId(), '10', alex, '<@900> ' + content, parent ? {
+      type: 19, message_reference: { channel_id: '10', guild_id: '1', message_id: parent.id }
+    } : {})
+    dispatch('MESSAGE_CREATE', msg)
+    await until(() => sent.some(p => p.message_reference?.message_id === msg.id), 25_000)
+    return sent.find(p => p.message_reference?.message_id === msg.id)
+  }
+  const req = (host, path, body, bearer) => new Promise((resolve, reject) => {
+    const request = http.request({
+      hostname: '127.0.0.1', port: Number(process.env.IMP_SITES_PORT), path,
+      method: body ? 'POST' : 'GET',
+      headers: { host, ...(body ? { 'content-type': 'text/plain' } : {}), ...(bearer ? { authorization: 'Bearer ' + bearer } : {}) }
+    }, response => {
+      let contents = ''
+      response.on('data', chunk => contents += chunk)
+      response.on('end', () => resolve({ status: response.statusCode, headers: response.headers, body: contents }))
+    })
+    request.on('error', reject)
+    request.end(body ? JSON.stringify(body) : undefined)
+  })
+  const slash = async (user, action, ...options) => {
+    const before = answers.length
+    dispatch('INTERACTION_CREATE', {
+      id: nextId(), application_id: '900', type: 2, token: 'token', version: 1, guild_id: '1', channel_id: '10',
+      channel: { id: '10', type: 0 }, member: { ...member(user), permissions: user.id === sam.id ? '8' : '0' },
+      data: { id: '1', name: 'sites', type: 1, options: [{ name: action, type: 1, options: options.map(([name, value]) => ({ name, type: 3, value })) }] },
+      locale: 'en-US', guild_locale: 'en-US', app_permissions: '0', entitlements: [], authorizing_integration_owners: {}, context: 0,
+    })
+    await until(() => answers.length > before, 5_000)
+    return answers.at(-1).data?.content
+  }
+
+  const landing = await req('imp.house', '/')
+  check('root landing and robots header', landing.status === 200 && landing.body.includes('imp.house') && landing.headers['x-robots-tag'].includes('noindex') && !landing.headers['set-cookie'])
+  const first = await say('publish-first')
+  const buttons = first.components?.find(part => part.type === 1)?.components
+  check('publish adds only the Discord Open button, without a token', buttons?.length === 1 && buttons[0].label === 'Open' && !buttons[0].url)
+  const a = await click(first, alex)
+  const b = await click(first, sam)
+  const grant = new URLSearchParams(a.hash.slice(1)).get('imp')
+  const otherGrant = new URLSearchParams(b.hash.slice(1)).get('imp')
+  check('both players get the same site and distinct grants', a.hostname === b.hostname && a.pathname === '/toy/' && grant !== otherGrant)
+  const served = await req(a.hostname, a.pathname)
+  check('public HTML is sandboxed and loads the helper', served.status === 200 && served.body.includes('first') && served.body.includes('data-version="1"') && served.headers['content-security-policy'].includes('sandbox allow-scripts'))
+  check('a relative asset is served', (await req(a.hostname, '/toy/game.js')).body.includes('imp.me'))
+  check('public pages do not grant state access', (await req(a.hostname, '/toy/_imp/state', { op: 'list' })).status === 401)
+  check('a player can set shared state', (await req(a.hostname, '/toy/_imp/state', { op: 'set', key: 'n', value: 17 }, grant)).status === 200)
+  check('another player can read and list it', (await req(a.hostname, '/toy/_imp/state', { op: 'list' }, otherGrant)).body === '{"n":17}')
+  check('the helper can post an error', (await req(a.hostname, '/toy/_imp/error/1', { message: 'sample error' })).status === 204)
+  await say('site-errors', first)
+  check('the current chain gets the error in its tool result', asks.some(ask => JSON.stringify(ask.messages).includes('sample error')))
+
+  const revision = await say('publish-revision', first)
+  const updated = await click(revision, alex)
+  check('a reply updates the same site, with old HTML still available',
+    updated.pathname === a.pathname &&
+    (await req(a.hostname, '/toy/')).body.includes('revision') &&
+    (await req(a.hostname, '/toy/v/1/')).body.includes('first') &&
+    (await req(a.hostname, '/toy/v/2/')).body.includes('revision'))
+  const other = await click(await say('publish-other'), alex)
+  check('a grant cannot reach a different site on the same subdomain', (await req(other.hostname, '/other/_imp/state', { op: 'list' }, grant)).status === 401)
+
+  check('non-admin cannot delete or set a subdomain', (await slash(alex, 'delete', ['site', 'toy'])).includes('Only') &&
+    (await slash(alex, 'subdomain', ['name', 'test-arcade'])).includes('Only'))
+  check('administrator can set a subdomain', (await slash(sam, 'subdomain', ['name', 'test-arcade'])).includes('test-arcade.imp.house') &&
+    (await req('test-arcade.imp.house', '/toy/')).status === 200 && (await req(a.hostname, '/toy/')).status === 404)
+  check('administrator cannot act across servers', (await slash(sam, 'delete-global', ['server', 'test-arcade'], ['site', 'toy'])).includes('maintainer'))
+  check('administrator can delete all versions of their site', (await slash(sam, 'delete', ['site', 'toy'])).includes('Deleted') &&
+    (await req('test-arcade.imp.house', '/toy/v/1/')).status === 404 && (await req('test-arcade.imp.house', '/other/')).status === 200)
+  out({ done: true })
+  process.exit(0)
+}
+
 const asks = []
 const LINE = 'The old mill floods in spring.'
 const hangoutReply = (asked) => !asked.includes('<joining') ? 'Since 1987, I think.' : asked.includes('here=') ? 'Yes way.' : asked.includes('quiet topic') ? 'pass' : LINE
