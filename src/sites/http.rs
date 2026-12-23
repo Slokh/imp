@@ -292,16 +292,28 @@ pub(super) async fn arcade_game(app: &App, request: Request, guild: crate::disco
 fn ui_asset(path: &str) -> Option<Reply> {
     Some(match path {
         "/imp.css" => typed(Status::OK, "text/css; charset=utf-8", UI_CSS),
+        "/imp-inter-latin.woff2" => typed(Status::OK, "font/woff2", include_bytes!("../../packages/ui/imp-inter-latin.woff2").as_slice()),
         "/imp-tokens.json" => typed(Status::OK, "application/json", UI_TOKENS),
         _ => return None,
     })
 }
 
 fn design_asset(path: &str) -> Option<Reply> {
+    let font = match path {
+        "/design/barlow-condensed-latin-700.woff2" => Some(include_bytes!("../../apps/stylebook/public/barlow-condensed-latin-700.woff2").as_slice()),
+        "/design/space-grotesk-latin.woff2" => Some(include_bytes!("../../apps/stylebook/public/space-grotesk-latin.woff2").as_slice()),
+        _ => None,
+    };
+    if let Some(font) = font {
+        return Some(typed(Status::OK, "font/woff2", font));
+    }
     let (mime, body) = match path {
         "/design/" => ("text/html; charset=utf-8", include_str!("../../apps/stylebook/public/index.html")),
         "/design/viewer.css" => ("text/css; charset=utf-8", include_str!("../../apps/stylebook/public/viewer.css")),
+        "/design/concepts.mjs" => ("text/javascript; charset=utf-8", include_str!("../../apps/stylebook/public/concepts.mjs")),
+        "/design/chart.mjs" => ("text/javascript; charset=utf-8", include_str!("../../apps/stylebook/public/chart.mjs")),
         "/design/viewer.mjs" => ("text/javascript; charset=utf-8", include_str!("../../apps/stylebook/public/viewer.mjs")),
+        "/design/imp-mark.svg" => ("image/svg+xml", include_str!("../../apps/stylebook/public/imp-mark.svg")),
         "/design/chart-dark.svg" => ("image/svg+xml", include_str!("../../apps/stylebook/public/chart-dark.svg")),
         "/design/chart-light.svg" => ("image/svg+xml", include_str!("../../apps/stylebook/public/chart-light.svg")),
         _ => return None,

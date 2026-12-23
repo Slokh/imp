@@ -9,68 +9,80 @@
   --imp-space-7: 48px;
   --imp-space-8: 64px;
   --imp-space-9: 96px;
-  --imp-radius-control: 10px;
-  --imp-radius-panel: 16px;
-  --imp-radius-feature: 24px;
+  --imp-radius-control: 9px;
+  --imp-radius-panel: 14px;
+  --imp-radius-feature: 21px;
   --imp-radius-pill: 999px;
   --imp-size-tap: 44px;
   --imp-size-content: 68rem;
-  --imp-font-body: system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
-  --imp-font-display: 'Arial Rounded MT Bold', 'Trebuchet MS', system-ui, sans-serif;
-  --imp-font-mono: ui-monospace, 'Cascadia Mono', 'Segoe UI Mono', monospace;
+  --imp-font-body: 'Imp Inter', system-ui, sans-serif;
+  --imp-font-display: 'Imp Inter', system-ui, sans-serif;
+  --imp-font-mono: ui-monospace, monospace;
+  --imp-shadow-lift: 0 2px 6px rgb(21 13 28 / .19), 0 18px 38px -14px rgb(21 13 28 / .44);
   --imp-motion-press: 110ms;
   --imp-motion-settle: 180ms;
 }
 
 .imp-ui, .imp-ui [data-imp-theme="dark"], .imp-ui[data-imp-theme="dark"] {
   color-scheme: dark;
-  --imp-color-canvas: #141118;
-  --imp-color-surface: #201a26;
-  --imp-color-raised: #2c2336;
-  --imp-color-ink: #fbf4ea;
-  --imp-color-muted: #c8bccc;
-  --imp-color-line: #45384f;
-  --imp-color-control: #897994;
-  --imp-color-accent: #ffe17a;
-  --imp-color-on-accent: #241a0d;
-  --imp-color-link: #d0baff;
-  --imp-color-focus: #d0baff;
-  --imp-color-success: #9ce1b5;
-  --imp-color-success-bg: #1d3629;
-  --imp-color-danger: #ffb0aa;
-  --imp-color-danger-bg: #462927;
-  --imp-color-viz-1: #cbb4ff;
-  --imp-color-viz-2: #ffe17a;
-  --imp-color-viz-3: #91dfb1;
-  --imp-color-viz-4: #ffac9e;
-  --imp-color-viz-5: #95d5ff;
+  --imp-color-canvas: #161518;
+  --imp-color-surface: #211e25;
+  --imp-color-raised: #2e2933;
+  --imp-color-ink: #f7f3f8;
+  --imp-color-muted: #bfb6c4;
+  --imp-color-line: #443b4b;
+  --imp-color-control: #817487;
+  --imp-color-accent: #c6a9f2;
+  --imp-color-on-accent: #25163c;
+  --imp-color-link: #d2b8f7;
+  --imp-color-focus: #d2b8f7;
+  --imp-color-selected: #392b4c;
+  --imp-color-success: #9cdfb7;
+  --imp-color-success-bg: #24382e;
+  --imp-color-danger: #ffb4af;
+  --imp-color-danger-bg: #442c31;
+  --imp-color-viz-1: #c6a9f2;
+  --imp-color-viz-2: #83d2b5;
+  --imp-color-viz-3: #ecbd81;
+  --imp-color-viz-4: #eaa9c6;
+  --imp-color-viz-5: #91c6ea;
 }
 
 .imp-ui [data-imp-theme="light"], .imp-ui[data-imp-theme="light"] {
   color-scheme: light;
-  --imp-color-canvas: #f8f1e8;
-  --imp-color-surface: #fffaf3;
-  --imp-color-raised: #f0e5f2;
-  --imp-color-ink: #271d2d;
-  --imp-color-muted: #62536a;
-  --imp-color-line: #d5c7da;
-  --imp-color-control: #837089;
-  --imp-color-accent: #f6ca50;
-  --imp-color-on-accent: #241a0d;
-  --imp-color-link: #583694;
-  --imp-color-focus: #583694;
-  --imp-color-success: #185638;
-  --imp-color-success-bg: #d9f2e4;
-  --imp-color-danger: #8d2926;
-  --imp-color-danger-bg: #ffe4e0;
-  --imp-color-viz-1: #6a43a9;
-  --imp-color-viz-2: #966311;
-  --imp-color-viz-3: #236b4b;
-  --imp-color-viz-4: #ad493b;
-  --imp-color-viz-5: #256991;
+  --imp-color-canvas: #f7f4f8;
+  --imp-color-surface: #ffffff;
+  --imp-color-raised: #eee8f1;
+  --imp-color-ink: #241e29;
+  --imp-color-muted: #604f69;
+  --imp-color-line: #d8cddd;
+  --imp-color-control: #807188;
+  --imp-color-accent: #694395;
+  --imp-color-on-accent: #ffffff;
+  --imp-color-link: #60398a;
+  --imp-color-focus: #694395;
+  --imp-color-selected: #f1e7fa;
+  --imp-color-success: #215d42;
+  --imp-color-success-bg: #e3f3e9;
+  --imp-color-danger: #962e3c;
+  --imp-color-danger-bg: #fae8eb;
+  --imp-color-viz-1: #76549e;
+  --imp-color-viz-2: #247257;
+  --imp-color-viz-3: #965b28;
+  --imp-color-viz-4: #a24c75;
+  --imp-color-viz-5: #2d6e99;
 }
 
-/* The scope is deliberate: importing the file alone never restyles a game. */
+/* The bundled Latin face is optional; system fonts cover other scripts and older clients. */
+@font-face {
+  font-family: 'Imp Inter';
+  src: url('./imp-inter-latin.woff2') format('woff2');
+  font-style: normal;
+  font-weight: 100 900;
+  font-display: swap;
+}
+
+/* The scope is deliberate: importing the file alone never restyles a published page. */
 .imp-ui {
   background: var(--imp-color-canvas);
   color: var(--imp-color-ink);
@@ -99,8 +111,8 @@
 
 .imp-ui :where(.imp-display, .imp-title) {
   font-family: var(--imp-font-display);
-  font-weight: 900;
-  line-height: 1.02;
+  font-weight: 720;
+  line-height: 1.09;
   letter-spacing: -.035em;
   margin-block: 0;
   text-wrap: balance;
@@ -108,16 +120,34 @@
 .imp-ui :where(.imp-display) { font-size: clamp(2.6rem, 7vw, 5rem); }
 .imp-ui :where(.imp-title) { font-size: clamp(1.45rem, 3.8vw, 2rem); }
 .imp-ui :where(.imp-copy) { color: var(--imp-color-muted); font-size: .9375rem; margin-block: 0; }
-.imp-ui :where(.imp-label, .imp-mono) { font-family: var(--imp-font-mono); }
+.imp-ui :where(.imp-mono) { font-family: var(--imp-font-mono); }
 .imp-ui :where(.imp-label) {
   color: var(--imp-color-muted);
-  letter-spacing: .08em;
+  letter-spacing: .03em;
   font-size: .75rem;
   font-weight: 650;
-  text-transform: uppercase;
   margin-block: 0;
 }
 .imp-ui :where(.imp-link) { color: var(--imp-color-link); text-underline-offset: .18em; }
+
+.imp-ui :where(.imp-prose) {
+  max-inline-size: 65ch;
+  overflow-wrap: anywhere;
+  line-height: 1.65;
+}
+.imp-ui :where(.imp-prose > *) { margin-block: 0; }
+.imp-ui :where(.imp-prose > * + *) { margin-block-start: var(--imp-space-4); }
+.imp-ui :where(.imp-prose h2, .imp-prose h3) { line-height: 1.25; }
+.imp-ui :where(.imp-prose a) { color: var(--imp-color-link); text-underline-offset: .18em; }
+.imp-ui :where(.imp-prose a):focus-visible { outline: 2px solid var(--imp-color-focus); outline-offset: 3px; }
+.imp-ui :where(.imp-prose ul, .imp-prose ol) { padding-inline-start: var(--imp-space-5); }
+.imp-ui :where(.imp-prose code) { font: .88em var(--imp-font-mono); }
+.imp-ui :where(.imp-prose pre) {
+  overflow: auto;
+  padding: var(--imp-space-3);
+  background: var(--imp-color-raised);
+  border-radius: var(--imp-radius-control);
+}
 
 .imp-ui :where(.imp-card, .imp-note, .imp-dialog, .imp-empty) {
   box-sizing: border-box;
@@ -127,7 +157,10 @@
   border-radius: var(--imp-radius-panel);
   padding: var(--imp-space-5);
 }
-.imp-ui :where(.imp-card[data-tone="raised"]) { background: var(--imp-color-raised); }
+.imp-ui :where(.imp-card[data-tone="raised"]) {
+  background: var(--imp-color-raised);
+  box-shadow: var(--imp-shadow-lift);
+}
 
 .imp-ui :where(.imp-button, .imp-choice > label) {
   box-sizing: border-box;
@@ -147,8 +180,7 @@
   cursor: pointer;
   background: var(--imp-color-accent);
   color: var(--imp-color-on-accent);
-  box-shadow: 0 3px 0 color-mix(in srgb, var(--imp-color-accent), black 42%);
-  transition: transform var(--imp-motion-press) ease, box-shadow var(--imp-motion-press) ease, background var(--imp-motion-press) ease;
+  transition: filter var(--imp-motion-press) ease;
 }
 .imp-ui :where(.imp-button[data-variant="secondary"], .imp-choice > label) {
   background: var(--imp-color-raised);
@@ -161,7 +193,7 @@
   background: transparent;
   box-shadow: none;
 }
-.imp-ui :where(.imp-button:active:not(:disabled)) { transform: translateY(2px); box-shadow: none; }
+.imp-ui :where(.imp-button:active:not(:disabled)) { filter: brightness(.9); }
 .imp-ui :where(.imp-button:disabled) {
   cursor: not-allowed;
   color: var(--imp-color-muted);
@@ -170,7 +202,7 @@
   box-shadow: none;
 }
 @media (hover: hover) {
-  .imp-ui :where(.imp-button:hover:not(:disabled), .imp-choice > label:hover) { filter: brightness(1.1); }
+  .imp-ui :where(.imp-button:hover:not(:disabled), .imp-choice > label:hover) { filter: brightness(.96); }
   .imp-ui :where(.imp-link:hover) { text-decoration-thickness: .13em; }
 }
 .imp-ui :where(.imp-button, .imp-link, .imp-input, .imp-range):focus-visible,
@@ -202,9 +234,9 @@
 .imp-ui :where(.imp-choice) { position: relative; display: inline-flex; }
 .imp-ui :where(.imp-choice > input) { position: absolute; inline-size: 1px; block-size: 1px; opacity: 0; }
 .imp-ui .imp-choice > input:checked + label {
-  color: var(--imp-color-on-accent);
-  background: var(--imp-color-accent);
-  border-color: transparent;
+  color: var(--imp-color-link);
+  background: var(--imp-color-selected);
+  border-color: var(--imp-color-focus);
 }
 .imp-ui .imp-choice > input:disabled + label { cursor: not-allowed; opacity: .65; }
 
@@ -249,7 +281,6 @@
 
 @media (prefers-reduced-motion: reduce) {
   .imp-ui :where(.imp-button, .imp-choice > label) { transition: none; }
-  .imp-ui :where(.imp-button:active:not(:disabled)) { transform: none; }
 }
 @media (forced-colors: active) {
   .imp-ui :where(.imp-button, .imp-choice > label) { border-color: ButtonText; box-shadow: none; }

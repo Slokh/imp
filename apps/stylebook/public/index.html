@@ -3,8 +3,8 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="theme-color" content="#141118">
-  <title>imp design system — The playbook</title>
+
+  <title>imp design system</title>
   <link rel="stylesheet" href="/imp.css">
   <link rel="stylesheet" href="/design/viewer.css">
   <script type="module" src="/design/viewer.mjs"></script>
@@ -14,7 +14,12 @@
   <header class="masthead">
     <div class="imp-page masthead-inner">
       <a class="wordmark" href="/design/" aria-label="imp design system home">
-        <svg width="34" height="34" viewBox="0 0 34 34" aria-hidden="true"><rect width="34" height="34" fill="currentColor" rx="9"/><path fill="#241a0d" d="M8 7c0 3 2 5 4 6h10c2-1 4-3 4-6l3 7v4a12 12 0 0 1-24 0v-4l3-7zm5 11h-3v3h3zm11 0h-3v3h3zm-3 6h-8l4 3z"/></svg>
+        <img src="/design/imp-mark.svg" width="32" height="32" alt="">
+        <svg class="concept-mark" width="32" height="32" viewBox="0 0 48 48" aria-hidden="true">
+          <rect width="48" height="48" rx="12" fill="var(--imp-color-accent)"/>
+          <path fill="var(--imp-color-on-accent)" d="M11 13c3 0 6 2 8 5a19 19 0 0 1 10 0c2-3 5-5 8-5l-1 9a10 10 0 0 1 2 6c0 6-6 9-14 9s-14-3-14-9a10 10 0 0 1 2-6z"/>
+          <path fill="none" stroke="var(--imp-color-accent)" stroke-linecap="round" stroke-width="2.4" d="m17 26 4 1m6 0 4-1"/>
+        </svg>
         <span>imp<span class="mark-slash"> / </span><span class="wordmark-sub">design system</span></span>
       </a>
       <nav aria-label="Guide sections">
@@ -23,177 +28,234 @@
         <a class="imp-link" href="#patterns">Patterns</a>
         <a class="imp-link" href="#charts">Charts</a>
       </nav>
-      <button class="imp-button" type="button" data-variant="secondary" id="theme" aria-pressed="false"><span aria-hidden="true">◐</span> <span id="theme-label">Lights on</span></button>
+      <button class="imp-button" type="button" data-variant="secondary" id="theme" aria-pressed="false"><span aria-hidden="true">◐</span> <span id="theme-label">Light theme</span></button>
     </div>
   </header>
 
   <main class="imp-page" id="main">
-    <section class="hero" aria-labelledby="hero-title">
-      <div class="hero-copy">
-        <p class="imp-label hero-label"><span></span> THE IMP PLAYBOOK <span class="hero-hairline"></span> v0.1</p>
-        <h1 class="imp-display" id="hero-title">Small things.<br><em>Big imp energy.</em></h1>
-        <p class="hero-description">The UI kit for games, sites, and good trouble in the group chat. Same tools, different worlds.</p>
-        <div class="imp-row hero-actions">
-          <a class="imp-button" href="#components">Explore components <span aria-hidden="true">↘</span></a>
-          <a class="imp-button" data-variant="quiet" href="/imp-tokens.json">View tokens <span aria-hidden="true">↗</span></a>
+    <section class="comparison" id="comparison" aria-labelledby="comparison-title" hidden>
+      <div class="comparison-head imp-row" data-align="between">
+        <div class="comparison-summary">
+          <h2 id="comparison-title">Compare design directions</h2>
+          <p id="direction-summary" class="imp-copy"></p>
+        </div>
+        <div class="imp-field comparison-field">
+          <label for="direction">Direction</label>
+          <select class="imp-input" id="direction" aria-describedby="direction-summary">
+            <option value="merged">Threadlight · default</option>
+          </select>
         </div>
       </div>
-      <figure class="hero-art" aria-hidden="true">
-        <svg class="cover" viewBox="0 0 460 340" role="presentation" focusable="false">
-          <defs>
-            <pattern id="plot" width="21" height="21" patternUnits="userSpaceOnUse"><path d="M21 0H0v21" fill="none" stroke="#68478a" stroke-width="1" opacity=".7"/></pattern>
-          </defs>
-          <rect width="460" height="340" fill="#252031"/>
-          <rect x="16" y="16" width="428" height="308" fill="url(#plot)" stroke="#68478a"/>
-          <path d="M18 269h424M91 18v304M365 18v304" fill="none" stroke="#9c7bc3" stroke-dasharray="4 7" opacity=".69"/>
-          <path d="M16 43V16h27m374 0h27v27m0 254v27h-27m-374 0H16v-27" fill="none" stroke="#d8c5ff" stroke-width="3"/>
-          <path d="m300 53 9 24 24 9-24 8-9 25-8-25-25-8 25-9zM113 218l6 14 15 6-15 5-6 15-5-15-15-5 15-6z" fill="#ffe17a"/>
-          <g transform="rotate(-11 228 169)">
-            <path d="M144 89q31 1 48 43h77q17-42 48-43l-4 70q5 12 5 25 0 57-87 75-87-18-87-75 0-13 5-25z" fill="#110d19" stroke="#110d19" stroke-width="13" stroke-linejoin="round" transform="translate(8 9)"/>
-            <path d="M144 89q31 1 48 43h77q17-42 48-43l-4 70q5 12 5 25 0 57-87 75-87-18-87-75 0-13 5-25z" fill="#cbb4ff" stroke="#171120" stroke-width="7" stroke-linejoin="round"/>
-            <path d="m171 167 43 6m31 0 43-6" fill="none" stroke="#171120" stroke-width="8" stroke-linecap="round"/>
-            <path d="M178 181h27v16h-27zm78 0h27v16h-27z" fill="#171120"/>
-            <path d="M196 211q36 11 70-3-12 30-37 33-19 0-33-30z" fill="#171120"/>
-            <path d="m239 216 11-2-4 11z" fill="#fbf4ea"/>
-          </g>
-          <path d="M39 57h33m-33 8h21m313 211h41m-29 8h29" stroke="#cbb4ff" stroke-width="2" opacity=".78"/>
-          <rect x="39" y="279" width="94" height="25" rx="5" fill="#ffe17a"/>
-          <text x="47" y="295" fill="#241a0d" font-size="10" font-family="monospace" font-weight="700">FIG. 01 / IMP</text>
+      <details class="comparison-notes" id="direction-notes" hidden>
+        <summary>Design notes</summary>
+        <div class="imp-prose">
+          <ul id="direction-review"></ul>
+        </div>
+      </details>
+    </section>
+    <section class="hero" aria-labelledby="hero-title">
+      <div class="hero-copy">
+        <p class="imp-label hero-label">The imp design system</p>
+        <h1 class="imp-display" id="hero-title">Made to share.<br><em>Still yours.</em></h1>
+        <p class="hero-description">A familiar starting point for the things friends make together. Give tools, guides, and games their own shape.</p>
+        <div class="imp-row hero-actions">
+          <a class="imp-button" href="#components">Browse components <span aria-hidden="true">↓</span></a>
+          <a class="imp-link" href="#use">Get started</a>
+        </div>
+      </div>
+      <div class="demo-stage">
+        <svg viewBox="0 0 100 100" preserveAspectRatio="none" fill="none" class="stage-traces" aria-hidden="true">
+          <path d="M0 51H8C16 51 16 18 27 18H100M0 72H10C22 72 20 31 33 31H100M0 93H16C29 93 27 44 41 44H100"/>
+          <path d="M58 0V8C58 14 66 15 66 22V100M78 0V6C78 14 86 15 86 22V100"/>
         </svg>
-        <figcaption><span>01 / FRIENDLY MENACE</span><span>SKETCHBOOK EDITION</span></figcaption>
-      </figure>
+        <svg class="porch-peek" viewBox="0 0 64 40" aria-hidden="true">
+          <path fill="var(--imp-color-control)" d="M8 40C8 26 17 17 32 17s24 9 24 23zM14 27C8.5 19.5 8 10 12.5 2c1.5 8 6 13.5 14 16.5zM37.5 18.5C44.5 16 47.5 12.5 48.5 7 49 4 52 2.5 58 3.5c-3.5 2-4.5 4.5-4.5 8.5 0 5.5-1.2 10.5-3.5 15z"/>
+          <path fill="#ffd666" d="M20.5 26.5l8.5 3c-.3 3.3-2 5.5-4.5 5.5-2.7 0-4.4-3.5-4-8.5zM43.5 26.5l-8.5 3c.3 3.3 2 5.5 4.5 5.5 2.7 0 4.4-3.5 4-8.5z"/>
+        </svg>
+        <div class="demo">
+          <div class="demo-top">
+            <span class="demo-caption"><span class="demo-signal" aria-hidden="true"></span> Try an example</span>
+            <span class="demo-caption demo-caption-meta">Interactive</span>
+          </div>
+          <div class="demo-tabs" role="tablist" aria-label="Examples">
+            <button type="button" role="tab" id="tab-tool" aria-selected="true" aria-controls="example-tool">Tool</button>
+            <button type="button" role="tab" id="tab-guide" aria-selected="false" aria-controls="example-guide" tabindex="-1">Guide</button>
+            <button type="button" role="tab" id="tab-game" aria-selected="false" aria-controls="example-game" tabindex="-1">Game</button>
+          </div>
+          <section class="demo-panel imp-stack" role="tabpanel" id="example-tool" aria-labelledby="tab-tool">
+            <div class="imp-stack" data-gap="tight">
+              <h2 class="imp-title">Find a time</h2>
+              <p class="imp-copy">Pick a time for the next hangout.</p>
+            </div>
+            <form class="imp-stack" id="time-demo">
+              <fieldset class="imp-field">
+                <legend>Friday evening</legend>
+                <div class="imp-row">
+                  <span class="imp-choice"><input type="radio" name="time" id="at-six" value="6:00 PM" checked><label for="at-six">6:00 PM</label></span>
+                  <span class="imp-choice"><input type="radio" name="time" id="at-seven" value="7:00 PM"><label for="at-seven">7:00 PM</label></span>
+                  <span class="imp-choice"><input type="radio" name="time" id="at-eight" value="8:00 PM"><label for="at-eight">8:00 PM</label></span>
+                </div>
+              </fieldset>
+              <div class="imp-row"><button class="imp-button">Save choice</button><span id="time-result" class="imp-hint" role="status">Demo only. Nothing is posted.</span></div>
+            </form>
+          </section>
+          <section class="demo-panel imp-prose" role="tabpanel" id="example-guide" aria-labelledby="tab-guide" tabindex="0" hidden>
+            <h2 class="imp-title">Sharing a link</h2>
+            <p>Anyone with the link can open a public site. They don’t need to be signed in just to read or look around.</p>
+            <h3>When to ask for sign-in</h3>
+            <p>Ask when someone wants to save a vote, join a shared session, or do something that needs their identity.</p>
+          </section>
+          <section class="demo-panel imp-stack" role="tabpanel" id="example-game" aria-labelledby="tab-game" hidden>
+            <div class="imp-stack" data-gap="tight">
+              <h2 class="imp-title">Word scramble</h2>
+              <p class="imp-copy">Unscramble <strong class="imp-mono scramble"><span>Y</span> <span>A</span> <span>P</span> <span>L</span></strong>.</p>
+            </div>
+            <form class="imp-stack" id="game-demo">
+              <div class="imp-field">
+                <label for="guess">Your answer</label>
+                <input id="guess" class="imp-input" autocomplete="off" required maxlength="16">
+              </div>
+              <div class="imp-row"><button class="imp-button">Check answer</button><span id="game-result" class="imp-hint" role="status"></span></div>
+            </form>
+          </section>
+        </div>
+      </div>
     </section>
 
     <section id="foundations" class="chapter" aria-labelledby="foundations-title">
       <div class="chapter-heading">
-        <div><p class="imp-label index">01 / Foundations</p><h2 class="imp-title" id="foundations-title">Pick a mood, not a hex.</h2></div>
-        <p class="imp-copy">Use color by job. The surface, text, and focus colors follow the theme; the good stuff gets one loud accent.</p>
+        <div><p class="imp-label index">01 / Foundations</p><h2 class="imp-title" id="foundations-title">Color, type, and spacing</h2></div>
+        <p class="imp-copy">Use colors by role. Keep surfaces quiet, and reserve the accent for a primary action or selection.</p>
       </div>
       <div class="palette" aria-label="Theme color tokens">
         <button class="swatch" data-token="canvas" type="button"><span class="swatch-color"></span><strong>Canvas</strong><code></code></button>
         <button class="swatch" data-token="surface" type="button"><span class="swatch-color"></span><strong>Surface</strong><code></code></button>
         <button class="swatch" data-token="ink" type="button"><span class="swatch-color"></span><strong>Ink</strong><code></code></button>
-        <button class="swatch" data-token="accent" type="button"><span class="swatch-color"></span><strong>Press me</strong><code></code></button>
-        <button class="swatch" data-token="link" type="button"><span class="swatch-color"></span><strong>Signal</strong><code></code></button>
-        <button class="swatch" data-token="success" type="button"><span class="swatch-color"></span><strong>Good news</strong><code></code></button>
+        <button class="swatch" data-token="accent" type="button"><span class="swatch-color"></span><strong>Accent</strong><code></code></button>
+        <button class="swatch" data-token="link" type="button"><span class="swatch-color"></span><strong>Link</strong><code></code></button>
+        <button class="swatch" data-token="success" type="button"><span class="swatch-color"></span><strong>Success</strong><code></code></button>
       </div>
       <div class="foundations-meta">
         <div class="imp-card imp-stack">
-          <p class="imp-label">Type / three voices</p>
-          <h3 class="imp-title">Titles get to be loud.</h3>
-          <p class="imp-copy">System text for everything people have to read. Mono for scores, shades, and small labels.</p>
-          <span class="imp-mono type-sample">#FFE17A / 042 PTS</span>
+          <p class="imp-label">Typography</p>
+          <h3 class="imp-title">Clear at any size</h3>
+          <p class="imp-copy">Use the system font for headings and text. Keep monospace for code, numbers, and keys.</p>
+          <span class="imp-mono type-sample">key: weekday / 07:00</span>
         </div>
         <div class="imp-card imp-stack">
-          <p class="imp-label">Space / four-pixel steps</p>
+          <p class="imp-label">Spacing · four-pixel steps</p>
           <div class="spacing" aria-label="Sample spacing steps">
             <span data-step="2">8</span><span data-step="3">12</span><span data-step="4">16</span><span data-step="5">24</span><span data-step="6">32</span>
           </div>
-          <p class="imp-copy">Leave room for thumbs. Controls start at 44 pixels, and nothing depends on hover.</p>
+          <p class="imp-copy">Keep controls at least 44 pixels tall, and never rely on hover to show what to do.</p>
         </div>
       </div>
     </section>
 
     <section id="components" class="chapter" aria-labelledby="components-title">
       <div class="chapter-heading">
-        <div><p class="imp-label index">02 / Components</p><h2 class="imp-title" id="components-title">The good buttons.</h2></div>
-        <p class="imp-copy">Native controls, clear jobs. Save the primary button for the one thing you want people to do next.</p>
+        <div><p class="imp-label index">02 / Components</p><h2 class="imp-title" id="components-title">Everyday controls</h2></div>
+        <p class="imp-copy">Use native controls and one clear next step. The same interactions should work with a thumb, mouse, or keyboard.</p>
       </div>
       <div class="component-grid">
         <article class="imp-card imp-stack component">
-          <div><p class="imp-label">A / Actions</p><h3 class="imp-title">Lead with a verb.</h3></div>
+          <div><p class="imp-label">Actions</p><h3 class="imp-title">Buttons and links</h3></div>
           <div class="imp-row">
-            <button type="button" class="imp-button" data-ping="Round started.">Start round <span aria-hidden="true">→</span></button>
-            <button type="button" class="imp-button" data-variant="secondary" id="rules-open">How to play</button>
-            <button type="button" class="imp-button" data-variant="quiet" data-ping="Link ready to share.">Share</button>
+            <button type="button" class="imp-button" data-ping="Changes saved.">Save changes <span aria-hidden="true">→</span></button>
+            <button type="button" class="imp-button" data-variant="secondary" id="rules-open">View details</button>
+            <button type="button" class="imp-button" data-variant="quiet" data-ping="Link ready to copy.">Copy link</button>
             <button type="button" class="imp-button" disabled>Waiting</button>
           </div>
-          <details class="snippet"><summary>View markup</summary><pre><code>&lt;button class="imp-button"&gt;Start round&lt;/button&gt;</code></pre></details>
+          <details class="snippet"><summary>View markup</summary><pre><code>&lt;button class="imp-button"&gt;Save changes&lt;/button&gt;</code></pre></details>
         </article>
         <article class="imp-card imp-stack component">
-          <div><p class="imp-label">B / Feedback</p><h3 class="imp-title">Say what happened.</h3></div>
+          <div><p class="imp-label">Feedback</p><h3 class="imp-title">Status and errors</h3></div>
           <div class="imp-row">
             <span class="imp-badge" data-tone="accent">Ready</span>
             <span class="imp-badge" data-tone="success">✓ Saved</span>
             <span class="imp-badge" data-tone="danger">! Needs attention</span>
           </div>
-          <p class="imp-note" data-tone="danger"><strong>Score didn’t save.</strong> Reopen from Discord and try again.</p>
+          <p class="imp-note" data-tone="danger"><strong>Changes didn’t save.</strong> You can try again without re-entering them.</p>
           <details class="snippet"><summary>View markup</summary><pre><code>&lt;span class="imp-badge" data-tone="success"&gt;
   ✓ Saved
 &lt;/span&gt;</code></pre></details>
         </article>
         <article class="imp-card imp-stack component">
-          <div><p class="imp-label">C / Fields</p><h3 class="imp-title">Make the next step obvious.</h3></div>
+          <div><p class="imp-label">Fields</p><h3 class="imp-title">Labels and hints</h3></div>
           <div class="imp-field">
-            <label for="nickname">Player name</label>
-            <input class="imp-input" id="nickname" placeholder="e.g. snack wizard" aria-describedby="nickname-hint">
-            <p class="imp-hint" id="nickname-hint">Use a nickname, not your Discord handle.</p>
+            <label for="nickname">Display name</label>
+            <input class="imp-input" id="nickname" placeholder="e.g. Alex" aria-describedby="nickname-hint">
+            <p class="imp-hint" id="nickname-hint">This is the name others will see.</p>
           </div>
           <details class="snippet"><summary>View markup</summary><pre><code>&lt;div class="imp-field"&gt;
-  &lt;label for="player"&gt;Player name&lt;/label&gt;
+  &lt;label for="player"&gt;Display name&lt;/label&gt;
   &lt;input class="imp-input" id="player"&gt;
 &lt;/div&gt;</code></pre></details>
         </article>
         <article class="imp-card imp-stack component">
-          <div><p class="imp-label">D / Choices</p><h3 class="imp-title">Let the controls feel good.</h3></div>
+          <div><p class="imp-label">Choices</p><h3 class="imp-title">Settings</h3></div>
           <fieldset class="imp-field">
-            <legend>Round length</legend>
+            <legend>Notification frequency</legend>
             <div class="imp-row">
-              <span class="imp-choice"><input type="radio" name="speed" id="short" checked><label for="short">Quick</label></span>
-              <span class="imp-choice"><input type="radio" name="speed" id="normal"><label for="normal">Normal</label></span>
-              <span class="imp-choice"><input type="radio" name="speed" id="long"><label for="long">Long haul</label></span>
+              <span class="imp-choice"><input type="radio" name="speed" id="short" checked><label for="short">Live</label></span>
+              <span class="imp-choice"><input type="radio" name="speed" id="normal"><label for="normal">Daily</label></span>
+              <span class="imp-choice"><input type="radio" name="speed" id="long"><label for="long">Never</label></span>
             </div>
           </fieldset>
           <div class="imp-field">
-            <label for="volume">Sound effects <output for="volume" id="amount">35%</output></label>
+            <label for="volume">Volume <output for="volume" id="amount">35%</output></label>
             <input type="range" min="0" max="100" value="35" class="imp-range" id="volume">
           </div>
+        </article>
+        <article class="imp-card imp-stack component component-wide">
+          <div><p class="imp-label">List rows</p><h3 class="imp-title">People in the room</h3></div>
+          <ul class="sample-rows" role="list">
+            <li><span class="sample-avatar" aria-hidden="true">J</span><span class="sample-person"><strong>Jules</strong><span>Organizing the hangout</span></span><span class="imp-badge" data-tone="success">Ready</span></li>
+            <li><span class="sample-avatar" aria-hidden="true">R</span><span class="sample-person"><strong>Rae</strong><span>Picking a time</span></span><span class="imp-badge">Voting</span></li>
+          </ul>
         </article>
       </div>
     </section>
 
     <section id="patterns" class="chapter" aria-labelledby="patterns-title">
       <div class="chapter-heading">
-        <div><p class="imp-label index">03 / Patterns</p><h2 class="imp-title" id="patterns-title">Play first. Ask later.</h2></div>
-        <p class="imp-copy">Let people see what they came for. Ask for sign-in only when they save, vote, or join shared play.</p>
+        <div><p class="imp-label index">03 / Patterns</p><h2 class="imp-title" id="patterns-title">Start with the job</h2></div>
+        <p class="imp-copy">A utility, a guide, and a game share a vocabulary. They don’t need to share a layout.</p>
       </div>
       <div class="pattern-grid">
-        <article class="imp-card imp-stack launch">
-          <div class="imp-row" data-align="between"><span class="imp-badge" data-tone="accent">● Ready to play</span><span class="imp-label">Example / 01</span></div>
-          <div>
-            <h3 class="imp-title">Pocket Quest</h3>
-            <p class="imp-copy">A 30-second side quest. No tutorial, no account just to try it.</p>
-          </div>
-          <div class="imp-row">
-            <button type="button" class="imp-button" data-ping="This is a stylebook example, not a game.">Play now</button>
-            <button type="button" class="imp-button" data-variant="secondary" data-ping="Sign-in belongs here only when shared state is needed.">Sign in to save</button>
-          </div>
+        <article class="imp-card imp-stack">
+          <span class="pattern-symbol" data-pattern="1"><svg viewBox="0 0 20 20" width="20" height="20" aria-hidden="true"><path d="M4 6h12M4 10h12M4 14h12M7 4v4m6 0v4m-5 0v4"/></svg></span>
+          <h3 class="imp-title">Tools</h3>
+          <p class="imp-copy" id="pattern-tool">Put recognizable people and one clear action first. Show what saved and let people retry in place when it fails.</p>
         </article>
         <article class="imp-card imp-stack">
-          <div class="imp-row" data-align="between"><h3 class="imp-title">High scores</h3><span class="imp-badge">Sample</span></div>
-          <ol class="imp-scoreboard" role="list">
-            <li><span data-rank>01</span><strong>Snack Wizard</strong><span data-score>64 pts</span></li>
-            <li><span data-rank>02</span><strong>Moon Rat</strong><span data-score>48 pts</span></li>
-            <li><span data-rank>03</span><strong>Soggy Socks</strong><span data-score>31 pts</span></li>
-          </ol>
+          <span class="pattern-symbol" data-pattern="2"><svg viewBox="0 0 20 20" width="20" height="20" aria-hidden="true"><path d="M5 3h7l3 3v11H5zM8 9h4m-4 3h4"/></svg></span>
+          <h3 class="imp-title">Guides</h3>
+          <p class="imp-copy" id="pattern-guide">Give reading its own quieter column, with a descriptive heading, links that say where they go, and readable figures.</p>
+        </article>
+        <article class="imp-card imp-stack">
+          <span class="pattern-symbol" data-pattern="3"><svg viewBox="0 0 20 20" width="20" height="20" aria-hidden="true"><path d="M5 6h10l2 7a2 2 0 0 1-3 2l-2-2H8l-2 2a2 2 0 0 1-3-2l2-7zm2 4h3m-1.5-1.5v3M13 10h.1"/></svg></span>
+          <h3 class="imp-title">Games</h3>
+          <p class="imp-copy" id="pattern-game">Keep shared actions easy to find, and give the game itself room to set its own colors, type, and motion.</p>
         </article>
       </div>
     </section>
 
     <section id="charts" class="chapter" aria-labelledby="charts-title">
       <div class="chapter-heading">
-        <div><p class="imp-label index">04 / Charts &amp; artifacts</p><h2 class="imp-title" id="charts-title">Same colors, off the page.</h2></div>
-        <p class="imp-copy">Use the token values directly in SVGs and other exports. Label the data so color isn’t the only cue.</p>
+        <div><p class="imp-label index">04 / Charts &amp; artifacts</p><h2 class="imp-title" id="charts-title">Charts that travel</h2></div>
+        <p class="imp-copy">Use the same colors in standalone charts and exports. Label the data directly so it makes sense without color.</p>
       </div>
       <figure class="artifact">
-        <img id="chart" width="640" height="275" src="/design/chart-dark.svg" alt="Sample horizontal bar chart, rounds played: Word Relay 24, Snack Run 19, Moon Maze 14, Pocket Quest 10.">
-        <figcaption class="imp-row" data-align="between"><span>Fig. 02 / Standalone SVG · fictional data</span><a class="imp-link" id="svg-link" href="/design/chart-dark.svg">Open SVG ↗</a></figcaption>
+        <img id="chart" width="640" height="275" src="/design/chart-dark.svg" alt="Sample horizontal bar chart, weekly visits: Event planner 24, Setup guide 19, Word scramble 14, Reading list 10.">
+        <figcaption class="imp-row" data-align="between"><span>Standalone SVG · sample data</span><a class="imp-link" id="svg-link" href="/design/chart-dark.svg">Open SVG ↗</a><button class="imp-button" data-variant="quiet" type="button" id="copy-chart" hidden>Copy SVG</button></figcaption>
       </figure>
+      <textarea class="imp-input chart-source" id="chart-source" aria-label="SVG source" rows="5" readonly hidden></textarea>
     </section>
 
     <section id="use" class="chapter usage imp-card imp-stack" aria-labelledby="use-title">
       <p class="imp-label index">05 / Use it</p>
-      <h2 class="imp-title" id="use-title">Two lines to start.</h2>
+      <h2 class="imp-title" id="use-title">Add the stylesheet</h2>
       <p class="imp-copy">Use the stylesheet in an imp-published site. In a package, import <code>@imp/ui/imp.css</code>. The kit only applies where you opt in.</p>
       <pre><code id="start-code">&lt;link rel="stylesheet" href="/imp.css"&gt;
 &lt;main class="imp-ui"&gt;…&lt;/main&gt;</code></pre>
@@ -204,11 +266,11 @@
       </div>
     </section>
   </main>
-  <footer class="imp-page footer"><a class="imp-link" href="/">← imp.house</a><span>Made for small screens and big feelings.</span></footer>
+  <footer class="imp-page footer"><a class="imp-link" href="/">← imp.house</a><span>Designed for the web and Discord.</span></footer>
   <dialog id="rules" class="imp-dialog" aria-labelledby="rules-title">
     <div class="imp-stack">
-      <p class="imp-label">Example dialog</p><h2 class="imp-title" id="rules-title">How to play</h2>
-      <p class="imp-copy">Put the goal in one sentence. Make the rules short, and the first move obvious.</p>
+      <p class="imp-label">Example dialog</p><h2 class="imp-title" id="rules-title">View details</h2>
+      <p class="imp-copy">Keep dialogs short. Explain what changed or what someone needs to decide before they leave.</p>
       <div><button class="imp-button" type="button" id="rules-close" autofocus>Got it</button></div>
     </div>
   </dialog>

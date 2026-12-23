@@ -1,6 +1,6 @@
 # imp UI
 
-A tiny UI kit for games and things friends make together. Semantic tokens, a little personality, and no framework. Keep the main action obvious, lead with the thing people opened, and make shared actions the point where they sign in.
+Threadlight is a tiny UI kit for tools, guides, games, and other things friends make together. Semantic tokens, a little personality, and no framework. Keep the main action obvious, lead with the thing people opened, and make shared actions the point where they sign in.
 
 ## Use the kit
 
@@ -10,22 +10,22 @@ On an imp-published site:
 <link rel="stylesheet" href="/imp.css">
 <main class="imp-ui">
   <section class="imp-page imp-stack">
-    <p class="imp-label">Quick round</p>
-    <h1 class="imp-title">Pocket Quest</h1>
-    <button class="imp-button" type="button">Play now</button>
+    <p class="imp-label">Group utility</p>
+    <h1 class="imp-title">Find a time</h1>
+    <button class="imp-button" type="button">Save choice</button>
   </section>
 </main>
 ```
 
-In another workspace, depend on `@imp/ui` and import `@imp/ui/imp.css`. The kit has no JavaScript. Keep classes and native semantics together: a button does an action, an anchor navigates, a radio group chooses one option, and a dialog gets a heading and a close control.
+In another workspace, depend on `@imp/ui` and import `@imp/ui/imp.css` (or serve its adjacent `imp-inter-latin.woff2` alongside the stylesheet). Text uses local Inter with a system fallback and never needs a CDN. The kit has no JavaScript. Keep classes and native semantics together: a button does an action, an anchor navigates, a radio group chooses one option, and a dialog gets a heading and a close control.
 
 For a Discord Activity, serve the same CSS from the Activity's mapped origin, not from a CDN. Keep game controls, shared-state decisions, and Discord authentication out of the style package.
 
 - **Foundations:** `.imp-ui` opts in. Dark is the default; set `data-imp-theme="light"` on the same element for light. Use named color, type, space, and radius tokens rather than per-page hex values. If you use a nested theme, put `.imp-scope` on the themed region to paint its canvas and text.
-- **Layout and type:** `.imp-page` sets readable width, `.imp-stack` spaces vertically, `.imp-row` wraps actions, and `.imp-grid` makes flexible groups. Use `.imp-title` for game and group headings, `.imp-display` sparingly, and `.imp-mono` for code and score values.
+- **Layout and type:** `.imp-page` sets readable width, `.imp-stack` spaces vertically, `.imp-row` wraps actions, and `.imp-grid` makes flexible groups. Use `.imp-title` for headings, `.imp-display` sparingly, and `.imp-mono` for code and numbers. Use `.imp-prose` for readable articles and guides.
 - **Actions and inputs:** `.imp-button` is primary; use `data-variant="secondary"` or `quiet` alongside it. `.imp-field` holds a label, `.imp-input`, and an optional `.imp-hint` connected by `aria-describedby`. For discrete choices, use a radio and label inside each `.imp-choice`; use a labeled `.imp-range` with a visible value for a range. Don't remove focus indicators.
-- **Feedback and game patterns:** Use `.imp-badge` for short status, `.imp-note` for instructions and errors, `.imp-card` for a group, and `.imp-empty` to explain what's missing and how to start. `.imp-scoreboard` is an ordered list with explicit rank, player, and score. Don't communicate a state by color alone.
-- **Motion:** Keep most changes immediate. The press interaction honors reduced motion. Don't require sound, hover, or a gesture with no keyboard alternative.
+- **Feedback and status:** Use `.imp-badge` for short status, `.imp-note` for instructions and errors, `.imp-card` for a group, and `.imp-empty` to explain what's missing and how to start. Reserve `data-tone="raised"` on a card for a single focal surface, not every section. `.imp-scoreboard` is an ordered list with explicit rank, player, and score. Don't communicate a state by color alone.
+- **Motion:** Keep most changes immediate. Controls honor reduced motion. Don't require sound, hover, or a gesture with no keyboard alternative.
 
 ## SVGs, charts, and exported artifacts
 

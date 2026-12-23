@@ -4,7 +4,7 @@ const file = (name) => new URL(name, import.meta.url);
 const tokens = JSON.parse(await readFile(file('tokens.json'), 'utf8'));
 const components = await readFile(file('components.css'), 'utf8');
 const vars = (prefix, values) => Object.entries(values).map(([k, v]) => `  --imp-${prefix}-${k}: ${v};`).join('\n');
-const shared = ['space', 'radius', 'size', 'font', 'motion'].map((group) => vars(group, tokens[group])).join('\n');
+const shared = ['space', 'radius', 'size', 'font', 'shadow', 'motion'].map((group) => vars(group, tokens[group])).join('\n');
 const theme = (selector, color) => `${selector} {\n  color-scheme: ${color};\n${vars('color', tokens.themes[color])}\n}\n`;
 const css = [
   '/* Generated from tokens.json and components.css. Run npm run build -w @imp/ui. */',

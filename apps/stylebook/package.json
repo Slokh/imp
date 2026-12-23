@@ -6,7 +6,7 @@
   "dependencies": { "@imp/ui": "0.1.0" },
   "scripts": {
     "build": "node build.mjs",
-    "test": "node build.mjs --check && node --check public/viewer.mjs",
+    "test": "node build.mjs --check && node --check public/viewer.mjs && node --test concepts.test.mjs",
     "preview": "node preview.mjs"
   }
 }
