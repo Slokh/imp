@@ -80,20 +80,28 @@ if ! (
   echo "Could not install the tunnel connector credential." >&2
   exit 1
 fi
+# Secret-backed environment variables are read only when a pod starts. Use the
+# reconciled Secret's version so rerunning the same image also loads changes.
+arcade_revision=disabled
 if [[ -n '$arcade_guild' ]]; then
-  if ! (
+  if ! arcade_revision=\$(
     printf '%s' '$arcade_encrypted' | base64 -d |
       openssl pkeyutl -decrypt -inkey "\$work/key" -pkeyopt rsa_padding_mode:oaep -pkeyopt rsa_oaep_md:sha256 -pkeyopt rsa_mgf1_md:sha256 |
       k create secret generic imp-arcade --from-literal=IMP_ARCADE_GUILD='$arcade_guild' \
         --from-file=IMP_DISCORD_CLIENT_SECRET=/dev/stdin --dry-run=client -o yaml |
-      k apply --server-side --field-manager=imp-deploy -f -
-  ) >/dev/null 2>&1; then
+      k apply --server-side --field-manager=imp-deploy -f - -o jsonpath='{.metadata.resourceVersion}'
+  ) 2>/dev/null; then
     echo "Could not install the Arcade credentials." >&2
+    exit 1
+  fi
+  if [[ ! "\$arcade_revision" =~ ^[a-zA-Z0-9._-]+$ ]]; then
+    echo "Could not read the Arcade configuration version." >&2
     exit 1
   fi
 else
   k delete secret imp-arcade --ignore-not-found >/dev/null
 fi
+sed -i "s|__IMP_ARCADE_REVISION__|\$arcade_revision|" "\$work/deployment.yaml"
 apply
 if ! k rollout status deployment/imp --timeout=300s; then
   k rollout undo deployment/imp
