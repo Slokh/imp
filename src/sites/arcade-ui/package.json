@@ -1,0 +1,10 @@
+{
+  "name": "imp-arcade-sdk",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "bundle": "esbuild sdk.mjs --bundle --minify --format=esm --legal-comments=inline"
+  },
+  "dependencies": { "@discord/embedded-app-sdk": "2.5.0" },
+  "devDependencies": { "esbuild": "0.27.3" }
+}

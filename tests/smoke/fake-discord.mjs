@@ -60,6 +60,32 @@ const server = http.createServer((request, response) => {
   request.on('data', (chunk) => (body += chunk))
   request.on('end', () => {
     const url = request.url ?? ''
+    if (mode === 'arcade' && request.method === 'POST' && url === '/oauth2/token') {
+      const form = new URLSearchParams(body)
+      const code = form.get('code')
+      const web = code?.startsWith('web-')
+      const redirect = form.get('redirect_uri')
+      const verifier = form.get('code_verifier')
+      if (form.get('client_id') !== '900' || form.get('client_secret') !== 'arcade-fixture' ||
+          form.get('grant_type') !== 'authorization_code' || !code ||
+          (web ? redirect !== 'https://arcade.imp.house/oauth/callback' || verifier !== 'a'.repeat(43) : redirect || verifier)) {
+        response.writeHead(400)
+        return response.end('{}')
+      }
+      return json(response, { access_token: 'fixture-' + code.split('-').at(-1) })
+    }
+    if (mode === 'arcade' && url === '/users/@me') {
+      const id = { 'Bearer fixture-alex': '102', 'Bearer fixture-sam': '101', 'Bearer fixture-visitor': '777' }[request.headers.authorization]
+      if (id) return json(response, { id })
+      response.writeHead(401)
+      return response.end('{}')
+    }
+    if (mode === 'arcade' && /^\/guilds\/1\/members\/(101|102|777)$/.test(url)) {
+      const user = url.endsWith('101') ? sam : url.endsWith('102') ? alex : null
+      if (user) return json(response, member(user))
+      response.writeHead(404)
+      return response.end('{}')
+    }
     if (request.method === 'GET' && url === '/files/notes.txt') {
       response.writeHead(200, { 'content-type': 'text/plain' })
       return response.end('Budget for the offsite is 1200 dollars. Venue: the old mill.\n')
@@ -187,6 +213,7 @@ async function script(dispatch) {
   if (mode === 'buttons') return buttons(dispatch)
   if (mode === 'hangout') return hangout(dispatch)
   if (mode === 'sites') return sites(dispatch)
+  if (mode === 'arcade') return arcade(dispatch)
   dispatch('MESSAGE_CREATE', message('1001', '10', alex, 'board game night moved to thursday 8pm at my place'))
   dispatch('MESSAGE_CREATE', message('1002', '11', sam, 'mods only: we are banning the spam bot account tomorrow'))
   dispatch('MESSAGE_CREATE', message('1003', '10', sam, 'nice, I will bring snacks'))
@@ -255,7 +282,7 @@ function claude(response, request) {
   if (mode !== 'all') asks.push(request)
   if (!request.stream) return json(response, { content: [{ type: 'text', text: JSON.stringify(notice(request)) }], usage: { input_tokens: 10, output_tokens: 5 } })
   const asked = JSON.stringify(request.messages.filter((entry) => entry.role === 'user').at(-1))
-  const siteJob = mode === 'sites' && !asked.includes('tool_result') && /publish-(first|revision|other)/.exec(asked.slice(asked.lastIndexOf('<message ')))
+  const siteJob = (mode === 'sites' || mode === 'arcade') && !asked.includes('tool_result') && /publish-(first|revision|other)/.exec(asked.slice(asked.lastIndexOf('<message ')))
   const siteErrors = mode === 'sites' && !asked.includes('tool_result') && asked.slice(asked.lastIndexOf('<message ')).includes('site-errors')
   const { reply, tool } = mode === 'hangout' ? { reply: hangoutReply(asked) }
     : siteErrors ? { tool: ['site_errors', {}] }
@@ -395,6 +422,73 @@ async function buttons(dispatch) {
 }
 
 // MODE=hangout: canned replies too. imp joins a conversation nobody asked it into, answers without an @, and leaves.
+async function arcade(dispatch) {
+  const web = 'https://arcade.imp.house', discord = 'https://900.discordsays.com'
+  const check = (what, held) => { out({ check: what, held }); if (!held) process.exit(1) }
+  const request = (path, { origin = web, grant, value, host = 'arcade.imp.house' } = {}) => new Promise((resolve, reject) => {
+    const req = http.request({
+      hostname: '127.0.0.1', port: Number(process.env.IMP_SITES_PORT || 7980), path, method: value ? 'POST' : 'GET',
+      headers: { host, origin, ...(grant ? { authorization: 'Bearer ' + grant } : {}), ...(value ? { 'content-type': 'application/json' } : {}) },
+    }, (res) => {
+      let data = ''
+      res.on('data', chunk => data += chunk)
+      res.on('end', () => resolve({ status: res.statusCode, headers: res.headers, data }))
+    })
+    req.on('error', reject)
+    req.end(value ? JSON.stringify(value) : undefined)
+  })
+  const open = await request('/')
+  check('the trusted launcher is embeddable, but the ordinary landing page is not', open.status === 200 && open.data.includes('imp Arcade') &&
+    open.headers['content-security-policy'].includes('frame-ancestors https://discord.com') &&
+    (await request('/', { host: 'imp.house' })).headers['content-security-policy'].includes("frame-ancestors 'none'"))
+  const arcadeCss = await request('/imp.css')
+  const apexCss = await request('/imp.css', { host: 'imp.house' })
+  check('Activity and web share one stylesheet', open.data.includes('href="/imp.css"') &&
+    arcadeCss.status === 200 && arcadeCss.data.includes('.imp-ui') && arcadeCss.data === apexCss.data)
+  const made = message(nextId(), '10', alex, '<@900> publish-first')
+  dispatch('MESSAGE_CREATE', made)
+  await until(() => sent.some(p => p.message_reference?.message_id === made.id), 20_000)
+  const reply = sent.find(p => p.message_reference?.message_id === made.id)
+  const [play, webLink] = reply.components[0].components
+  const url = new URL(webLink.url)
+  const site = url.searchParams.get('site')
+  check('the published Discord reply links the actual generated site', url.origin === web && site && play.custom_id === 'arcade:' + site)
+  const root = '/_game/' + site + '/'
+  const shell = await request(root)
+  check('the Activity mount reuses generated files and keeps them sandboxed', shell.status === 200 && shell.data.includes('<p>first</p>') &&
+    shell.headers['content-security-policy'].includes('sandbox allow-scripts') && !shell.headers['content-security-policy'].includes('allow-same-origin') &&
+    (await request(root + 'game.js')).status === 200)
+  dispatch('INTERACTION_CREATE', {
+    id: nextId(), application_id: '900', token: 'token', version: 1, guild_id: '1', channel_id: '10', type: 3,
+    channel: { id: '10', type: 0 }, member: { ...member(alex), permissions: '0' }, message: byId.get(reply.id),
+    locale: 'en-US', guild_locale: 'en-US', app_permissions: '0', entitlements: [], authorizing_integration_owners: {}, context: 0,
+    data: { component_type: 2, custom_id: play.custom_id, id: 1 },
+  })
+  await until(() => answers.length === 1, 5_000)
+  check('Play launches the selected Activity directly', answers[0].type === 12)
+  const state = root + '_imp/state'
+  check('anonymous visitors cannot write shared state', (await request(state, { value: { op: 'set', key: 'score', value: 4 } })).status === 401)
+  const browser = (name, target = site) => request('/api/session', { value: { entry: 'web', code: 'web-' + name, verifier: 'a'.repeat(43), site: target } })
+  check('a non-member cannot sign in to the pilot', (await browser('visitor')).status === 403)
+  check('an unknown site cannot get a player grant', (await browser('alex', 'a'.repeat(22))).status === 404)
+  const signed = await browser('alex')
+  check('web gets a grant for the generated site but not a Discord token', signed.status === 200 && JSON.parse(signed.data).site === site && !('accessToken' in JSON.parse(signed.data)))
+  const grant = JSON.parse(signed.data).grant
+  const webWrite = await request(state, { grant, value: { op: 'set', key: 'score', value: 4 } })
+  check('web player can write shared game state', webWrite.status === 200)
+  const embedded = await request('/api/session', { origin: discord, value: { entry: 'activity', code: 'embedded-alex' } })
+  check('Activity opens the site linked on the correct Discord reply',
+    embedded.status === 200 && JSON.parse(embedded.data).site === site && JSON.parse(embedded.data).accessToken === 'fixture-alex')
+  const activityGrant = JSON.parse(embedded.data).grant
+  const shared = await request(state, { origin: 'null', grant: activityGrant, value: { op: 'get', key: 'score' } })
+  check('both surfaces share state and expose the same imp.me for the same Discord account',
+    shared.status === 200 && JSON.parse(shared.data) === 4 && activityGrant.split('.')[1] === grant.split('.')[1])
+  const noLaunch = await request('/api/session', { origin: discord, value: { entry: 'activity', code: 'embedded-sam' } })
+  check('an Activity join without a game click cannot open another player’s game', noLaunch.status === 404)
+  out({ done: true })
+  process.exit(0)
+}
+
 async function sites(dispatch) {
   const check = (what, held) => {
     out({ check: what, held })

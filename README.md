@@ -96,6 +96,20 @@ HTML runs in a sandbox with scripts, canvas, media, relative assets and CDN libr
 
 A version is at most 4 MiB and 128 files and directories. A server gets 12 active sites, 20 versions per site, 15 publishes per UTC day, and 64 MiB total across version payloads. Site state holds up to 64 keys of at most 4096 bytes of JSON each. Builds use the usual requested Discord turns; serving, state and diagnostics make no model calls.
 
+### Arcade pilot
+
+Ask imp to build and publish a game in the pilot server. Once publishing succeeds, its reply has **Play in Discord** and **Open**. Both open the same published files and use the same shared state. Public games can run without sign-in; shared state needs a player grant, issued after Discord OAuth on the web or by the Activity launcher. The generated game only gets its site-specific `imp.me` and grant, not Discord credentials. No cookies or model calls to play.
+
+The Activity sandbox and Discord's proxy may block external CDNs or browser features that work on the normal site. Use relative assets and keep dependencies in the published folder for the most reliable results. The pilot only opens games from their original Discord Play buttons; joining a running generic Activity without choosing a game does not select one.
+
+To enable it, in the [Discord Developer Portal](https://discord.com/developers/applications) for the bot's application:
+
+1. Enable Activities and set the Activity URL mapping for `/` to `arcade.imp.house` (no separate service or DNS record).
+2. Under OAuth2, register `https://arcade.imp.house/oauth/callback` as a redirect URI.
+3. Set the repository variable `IMP_ARCADE_GUILD` to the pilot server's ID, and store the OAuth2 client secret as the Actions secret `IMP_DISCORD_CLIENT_SECRET` (not the bot token). Set both before a deploy to enable it; remove both and redeploy to turn it off. Keep the app unlisted for the pilot.
+
+The SDK bundle is pinned and checked in so Cargo and the running bot don't need Node or a CDN. Regenerate it from `src/sites/arcade-ui` with `npm ci --ignore-scripts && npm run --silent bundle > discord-sdk.mjs`, and retain the bundled package's license.
+
 ## Design system
 
 Open the [design viewer](https://imp.house/design/) for foundations, interactive components, game patterns, and an exportable SVG chart. Published sites opt in with `<link rel="stylesheet" href="/imp.css">` and an `imp-ui` wrapper. The same semantic tokens are served as `/imp-tokens.json` for standalone charts and artifacts. Existing sites are unchanged unless they opt in.

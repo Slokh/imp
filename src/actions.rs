@@ -80,7 +80,11 @@ fn button(style: u8, label: &str, custom_id: String) -> Value {
     json!({ "type": 2, "style": style, "label": label, "custom_id": custom_id })
 }
 
-pub fn open_site_row(id: &str) -> Value {
+pub fn open_site_row(id: &str, activity: bool) -> Value {
+    if activity {
+        let url = format!("{}/?site={id}", crate::sites::arcade::WEB);
+        return row(&[button(1, "Play in Discord", format!("arcade:{id}")), json!({ "type": 2, "style": 5, "label": "Open", "url": url })]);
+    }
     row(&[button(1, "Open", format!("site:{id}"))])
 }
 
@@ -379,7 +383,7 @@ async fn manage_sites(used: &Used<'_>, admin: bool, command: &CommandData) {
     let guild = used.guild.to_string();
     let said = match action.name.as_str() {
         "subdomain" => {
-            let Some(name) = get("name").filter(|name| !matches!(*name, "www" | "admin" | "api" | "mail" | "status")) else {
+            let Some(name) = get("name").filter(|name| !matches!(*name, "www" | "admin" | "api" | "mail" | "status" | "arcade")) else {
                 return used.say("Use an available name with lowercase letters, numbers or hyphens.").await;
             };
             match used.app.db().site_subdomain(&guild, name).await {
@@ -407,6 +411,18 @@ async fn manage_sites(used: &Used<'_>, admin: bool, command: &CommandData) {
 async fn pressed(agents: &Arc<Agents>, used: &Used<'_>, message: Id, text: &str, custom_id: &str) {
     let (name, rest) = custom_id.split_once(':').unwrap_or((custom_id, ""));
     match name {
+        "arcade" => {
+            if !crate::sites::arcade::available(used.app, used.guild)
+                || !crate::sites::arcade::site_id(rest)
+                || !matches!(used.app.db().site_open(&used.guild.to_string(), rest).await, Ok(Some(_)))
+            {
+                return used.say("That game isn't available in the Arcade.").await;
+            }
+            if !used.app.arcade_launch(used.user, rest) {
+                return used.say("The Arcade is busy. Try again.").await;
+            }
+            used.respond(&json!({ "type": 12 })).await;
+        }
         "site" => {
             let Some(sites) = used.app.sites.get() else { return used.say("Sites are off.").await };
             let Ok(Some(site)) = used.app.db().site_open(&used.guild.to_string(), rest).await else {

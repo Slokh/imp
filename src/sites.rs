@@ -1,5 +1,6 @@
 //! Public static snapshots of a reply chain's workspace. Discord is the only issuer of player grants.
 
+pub mod arcade;
 pub mod db;
 mod http;
 pub use http::listen;
