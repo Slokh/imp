@@ -54,7 +54,7 @@ jobs:
         run: |
           npm ci --ignore-scripts --no-audit --no-fund
           npm run --silent bundle | cmp discord-sdk.mjs -
-      - name: Launch the Arcade and vote from both surfaces
+      - name: Publish and launch a game across both surfaces
         env:
           MODE: arcade
           DATABASE_URL: postgres://imp:imp@localhost:5432/imp_arcade
@@ -161,4 +161,4 @@ jobs:
           curl --fail --silent --show-error --max-time 10 --retry 12 --retry-all-errors --retry-delay 10 \
             -D "$RUNNER_TEMP/arcade-headers" -o "$RUNNER_TEMP/arcade-landing" https://arcade.imp.house/
           grep -qi '^x-robots-tag: noindex' "$RUNNER_TEMP/arcade-headers"
-          grep -Fq 'Is this salmon?' "$RUNNER_TEMP/arcade-landing"
+          grep -Fq 'imp Arcade' "$RUNNER_TEMP/arcade-landing"

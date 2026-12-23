@@ -2,25 +2,15 @@
 <html lang="en">
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Official Server Salmon · imp Arcade</title>
-<link rel="icon" href="data:,">
+<title>imp Arcade</title>
 <link rel="stylesheet" href="/arcade.css">
 <main>
-  <p class="eyebrow">imp arcade · experiment 01</p>
-  <h1>Is this salmon?</h1>
-  <p>Pick the shade you’d call salmon. No peeking at the votes until you lock yours in.</p>
-  <div id="chip"><span id="hex">#FA8072</span></div>
-  <label for="shade">Your shade</label>
-  <input id="shade" type="range" min="0" max="100" value="50">
-  <div class="ends"><span>Pink</span><span>Orange</span></div>
-  <button id="action" type="button" disabled>Connecting…</button>
-  <p id="status" role="status"></p>
-  <section id="verdict" hidden aria-labelledby="verdict-title">
-    <h2 id="verdict-title">Official server salmon</h2>
-    <div id="winner"><span id="winner-hex"></span></div>
-    <div id="votes" aria-hidden="true"></div>
-    <p id="total"></p>
-  </section>
+  <header>
+    <strong>imp Arcade</strong>
+    <button id="sign-in" type="button" hidden>Sign in with Discord</button>
+    <p id="status" role="status">Opening game…</p>
+  </header>
+  <iframe id="game" title="Published game" sandbox="allow-scripts allow-pointer-lock" hidden></iframe>
 </main>
 <script type="module" src="/arcade.mjs"></script>
 </html>

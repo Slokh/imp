@@ -3,7 +3,7 @@
 # Needs ANTHROPIC_API_KEY, DATABASE_URL (an empty Postgres database) and Node. Exits non-zero if a reply does not arrive.
 # MODE=buttons checks the Apps menu, buttons, polls and events, and MODE=hangout joining a conversation unasked, with canned model
 # replies instead, which need no key and cost nothing. MODE=hangout also needs psql. MODE=sites tests publishing and serving;
-# MODE=arcade checks both sign-in paths and votes against fake Discord.
+# MODE=arcade checks publishing, launch and shared game state against fake Discord.
 set -euo pipefail
 mode=${MODE:-}
 cd "$(dirname "$0")"

@@ -815,7 +815,10 @@ impl Agents {
                 None
             };
             let buttons = match (&failed, &offer, site) {
-                (_, _, Some(id)) => Buttons::Row(actions::open_site_row(&id)),
+                (_, _, Some(id)) => {
+                    let guild = self.app.cache().guild_of(channel).map(|guild| guild.id);
+                    Buttons::Row(actions::open_site_row(&id, guild.is_some_and(|guild| crate::sites::arcade::available(&self.app, guild))))
+                }
                 (Some(_), _, None) => Buttons::Failed,
                 (None, Some(offer), None) => Buttons::Row(actions::offer_row(offer)),
                 (None, None, None) => Buttons::None,

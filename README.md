@@ -98,7 +98,9 @@ A version is at most 4 MiB and 128 files and directories. A server gets 12 activ
 
 ### Arcade pilot
 
-One first-party game, **Is this salmon?**, runs on `https://arcade.imp.house/` and inside a Discord Activity. Run `/arcade` in the pilot server for both buttons. The site opens without logging in; casting a vote requires Discord identity and membership in that server. Web sign-in uses Discord OAuth with PKCE, and the Activity uses Discord’s Embedded App SDK. Both use the same write-once vote and reveal the tally only after voting. No cookies or model calls. The pilot does not run generated games inside Discord or change the published-site sandbox.
+Ask imp to build and publish a game in the pilot server. Once publishing succeeds, its reply has **Play in Discord** and **Open**. Both open the same published files and use the same shared state. Public games can run without sign-in; shared state needs a player grant, issued after Discord OAuth on the web or by the Activity launcher. The generated game only gets its site-specific `imp.me` and grant, not Discord credentials. No cookies or model calls to play.
+
+The Activity sandbox and Discord's proxy may block external CDNs or browser features that work on the normal site. Use relative assets and keep dependencies in the published folder for the most reliable results. The pilot only opens games from their original Discord Play buttons; joining a running generic Activity without choosing a game does not select one.
 
 To enable it, in the [Discord Developer Portal](https://discord.com/developers/applications) for the bot's application:
 

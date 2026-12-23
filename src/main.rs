@@ -230,7 +230,7 @@ async fn run(backfill: bool, mut replay: Option<replay::Options>) -> Result<(), 
                 if !quiet {
                     let app = Arc::clone(&app);
                     nanocode_executor::spawn(async move {
-                        let commands = actions::commands(app.sites.get().is_some(), crate::sites::arcade::enabled(&app));
+                        let commands = actions::commands(app.sites.get().is_some());
                         if let Err(error) = app.rest.register_commands(application, &commands).await {
                             log(json!({ "event": "commands.unregistered", "error": error.to_string() }));
                         }

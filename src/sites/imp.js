@@ -3,8 +3,9 @@
   if (window.imp) return;
   const version = document.currentScript?.dataset.version;
   const page = new URL(location.href);
-  const slug = page.pathname.split('/')[1];
-  const api = new URL('/' + slug + '/_imp/', page);
+  const parts = page.pathname.split('/');
+  const base = parts[1] === '_game' ? '/_game/' + parts[2] : '/' + parts[1];
+  const api = new URL(base + '/_imp/', page);
   const fragment = new URLSearchParams(page.hash.slice(1));
   const grant = fragment.get('imp');
 

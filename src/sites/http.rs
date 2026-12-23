@@ -151,11 +151,11 @@ async fn serve(app: &App, request: Request) -> Result<Reply, String> {
     if name == arcade::HOST && arcade::enabled(app) {
         return arcade::serve(app, request).await;
     }
-    let Some(host) = host(name) else { return Ok(missing()) };
-    let path = request.target.split('?').next().unwrap_or_default();
-    let Some(route) = route(path) else { return Ok(missing()) };
+    let name = name.to_owned();
+    let Some(host) = host(&name) else { return Ok(missing()) };
+    let path = request.target.split('?').next().unwrap_or_default().to_owned();
+    let Some(route) = route(&path) else { return Ok(missing()) };
     let read = request.method == Method::GET || request.method == Method::HEAD;
-    let db = app.db();
     if let (true, Route::Robots) = (read, &route) {
         // Allow crawlers to fetch the noindex header, rather than making them index URL-only entries.
         return Ok(typed(Status::OK, "text/plain", "User-agent: *\nDisallow:\n"));
@@ -164,6 +164,26 @@ async fn serve(app: &App, request: Request) -> Result<Reply, String> {
         return Ok(if read && route == Route::Index { typed(Status::OK, "text/html; charset=utf-8", LANDING) } else { missing() });
     }
     let Host::Server(subdomain) = host else { unreachable!() };
+    serve_site(app, request, &path, route, Source::Server(subdomain)).await
+}
+
+enum Source<'a> {
+    Server(&'a str),
+    Game(&'a str),
+}
+
+impl Source<'_> {
+    async fn id(&self, app: &App, slug: &str) -> Result<Option<String>, String> {
+        match self {
+            Self::Server(subdomain) => app.db().site_id(subdomain, slug).await,
+            Self::Game(site) => Ok(Some((*site).to_owned())),
+        }
+    }
+}
+
+async fn serve_site(app: &App, request: Request, path: &str, route: Route<'_>, source: Source<'_>) -> Result<Reply, String> {
+    let db = app.db();
+    let read = request.method == Method::GET || request.method == Method::HEAD;
     Ok(match route {
         Route::Script if read => typed(Status::OK, "text/javascript; charset=utf-8", SCRIPT),
         Route::Redirect if read => {
@@ -172,14 +192,14 @@ async fn serve(app: &App, request: Request) -> Result<Reply, String> {
             reply
         }
         Route::Site { slug, version, file } if read => {
-            let Some(id) = db.site_id(subdomain, slug).await? else { return Ok(missing()) };
+            let Some(id) = source.id(app, slug).await? else { return Ok(missing()) };
             let Some((version, encoded)) = db.site_file(&id, version, file).await? else { return Ok(missing()) };
             let bytes = BASE64.decode(encoded).map_err(|e| e.to_string())?;
             let mime = content_type(file);
             if mime.starts_with("text/html") { typed(Status::OK, mime, with_helper(bytes, version)) } else { reply(Status::OK, mime, bytes) }
         }
         Route::State { slug } if request.method == Method::OPTIONS => {
-            if db.site_id(subdomain, slug).await?.is_none() {
+            if source.id(app, slug).await?.is_none() {
                 return Ok(missing());
             }
             let mut response = reply(Status::NO_CONTENT, "text/plain", Vec::new());
@@ -189,7 +209,7 @@ async fn serve(app: &App, request: Request) -> Result<Reply, String> {
             response
         }
         Route::State { slug } if request.method == Method::POST => {
-            let Some(id) = db.site_id(subdomain, slug).await? else { return Ok(missing()) };
+            let Some(id) = source.id(app, slug).await? else { return Ok(missing()) };
             let valid = app.sites.get().is_some_and(|sites| {
                 request
                     .headers
@@ -218,7 +238,7 @@ async fn serve(app: &App, request: Request) -> Result<Reply, String> {
             }
         }
         Route::Error { slug, version } if request.method == Method::POST => {
-            let Some(id) = db.site_id(subdomain, slug).await? else { return Ok(missing()) };
+            let Some(id) = source.id(app, slug).await? else { return Ok(missing()) };
             let report: BrowserError = match read_json(request.body).await {
                 Ok(report) => report,
                 Err(status) => return Ok(failure(status, "Invalid error report")),
@@ -231,6 +251,25 @@ async fn serve(app: &App, request: Request) -> Result<Reply, String> {
         }
         _ => missing(),
     })
+}
+
+pub(super) async fn arcade_game(app: &App, request: Request, guild: crate::discord::Id) -> Result<Reply, String> {
+    let path = request.target.split('?').next().unwrap_or_default().to_owned();
+    if path == "/imp.js" && matches!(request.method, Method::GET | Method::HEAD) {
+        return Ok(typed(Status::OK, "text/javascript; charset=utf-8", SCRIPT));
+    }
+    let Some((site, rest)) = path.strip_prefix("/_game/").and_then(|path| path.split_once('/')) else { return Ok(missing()) };
+    if !arcade::site_id(site) || app.db().site_open(&guild.to_string(), site).await?.is_none() {
+        return Ok(missing());
+    }
+    let relative = format!("/game/{rest}");
+    let Some(route) = route(&relative) else { return Ok(missing()) };
+    let mut response = serve_site(app, request, &path, route, Source::Game(site)).await?;
+    // Only this mount supports framing. Generated code remains opaque and cannot access the launcher.
+    response.headers.insert("content-security-policy", HeaderValue::from_static(
+        "sandbox allow-scripts allow-pointer-lock; frame-ancestors https://arcade.imp.house https://discord.com https://*.discord.com https://*.discordsays.com; object-src 'none'; base-uri 'none'"
+    ));
+    Ok(response)
 }
 
 #[derive(Deserialize)]

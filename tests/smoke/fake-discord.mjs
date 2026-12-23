@@ -282,7 +282,7 @@ function claude(response, request) {
   if (mode !== 'all') asks.push(request)
   if (!request.stream) return json(response, { content: [{ type: 'text', text: JSON.stringify(notice(request)) }], usage: { input_tokens: 10, output_tokens: 5 } })
   const asked = JSON.stringify(request.messages.filter((entry) => entry.role === 'user').at(-1))
-  const siteJob = mode === 'sites' && !asked.includes('tool_result') && /publish-(first|revision|other)/.exec(asked.slice(asked.lastIndexOf('<message ')))
+  const siteJob = (mode === 'sites' || mode === 'arcade') && !asked.includes('tool_result') && /publish-(first|revision|other)/.exec(asked.slice(asked.lastIndexOf('<message ')))
   const siteErrors = mode === 'sites' && !asked.includes('tool_result') && asked.slice(asked.lastIndexOf('<message ')).includes('site-errors')
   const { reply, tool } = mode === 'hangout' ? { reply: hangoutReply(asked) }
     : siteErrors ? { tool: ['site_errors', {}] }
@@ -438,40 +438,49 @@ async function arcade(dispatch) {
     req.end(value ? JSON.stringify(value) : undefined)
   })
   const open = await request('/')
-  check('only the Arcade is embeddable', open.status === 200 && open.data.includes('Is this salmon?') &&
+  check('the trusted launcher is embeddable, but the ordinary landing page is not', open.status === 200 && open.data.includes('imp Arcade') &&
     open.headers['content-security-policy'].includes('frame-ancestors https://discord.com') &&
     (await request('/', { host: 'imp.house' })).headers['content-security-policy'].includes("frame-ancestors 'none'"))
-  const interaction = (extra) => ({
-    id: nextId(), application_id: '900', token: 'token', version: 1, guild_id: '1', channel_id: '10',
-    channel: { id: '10', type: 0 }, member: { ...member(alex), permissions: '0' },
-    locale: 'en-US', guild_locale: 'en-US', app_permissions: '0', entitlements: [], authorizing_integration_owners: {}, context: 0, ...extra,
+  const made = message(nextId(), '10', alex, '<@900> publish-first')
+  dispatch('MESSAGE_CREATE', made)
+  await until(() => sent.some(p => p.message_reference?.message_id === made.id), 20_000)
+  const reply = sent.find(p => p.message_reference?.message_id === made.id)
+  const [play, webLink] = reply.components[0].components
+  const url = new URL(webLink.url)
+  const site = url.searchParams.get('site')
+  check('the published Discord reply links the actual generated site', url.origin === web && site && play.custom_id === 'arcade:' + site)
+  const root = '/_game/' + site + '/'
+  const shell = await request(root)
+  check('the Activity mount reuses generated files and keeps them sandboxed', shell.status === 200 && shell.data.includes('<p>first</p>') &&
+    shell.headers['content-security-policy'].includes('sandbox allow-scripts') && !shell.headers['content-security-policy'].includes('allow-same-origin') &&
+    (await request(root + 'game.js')).status === 200)
+  dispatch('INTERACTION_CREATE', {
+    id: nextId(), application_id: '900', token: 'token', version: 1, guild_id: '1', channel_id: '10', type: 3,
+    channel: { id: '10', type: 0 }, member: { ...member(alex), permissions: '0' }, message: byId.get(reply.id),
+    locale: 'en-US', guild_locale: 'en-US', app_permissions: '0', entitlements: [], authorizing_integration_owners: {}, context: 0,
+    data: { component_type: 2, custom_id: play.custom_id, id: 1 },
   })
-  dispatch('INTERACTION_CREATE', interaction({ type: 2, data: { id: '555', name: 'arcade', type: 1, options: [] } }))
   await until(() => answers.length === 1, 5_000)
-  check('Arcade card offers both surfaces', answers[0].data?.components[0].components[1].url === web)
-  const play = answers[0].data.components[0].components[0]
-  dispatch('INTERACTION_CREATE', interaction({ type: 3, message: message(nextId(), '10', bot, 'Play'), data: { component_type: 2, custom_id: play.custom_id, id: 1 } }))
-  await until(() => answers.length === 2, 5_000)
-  check('Play launches the Activity directly', answers[1].type === 12)
-  check('anonymous visitors cannot vote', (await request('/api/vote', { value: { shade: 50 } })).status === 401)
-  const browser = (name) => request('/api/session', { value: { entry: 'web', code: 'web-' + name, verifier: 'a'.repeat(43) } })
+  check('Play launches the selected Activity directly', answers[0].type === 12)
+  const state = root + '_imp/state'
+  check('anonymous visitors cannot write shared state', (await request(state, { value: { op: 'set', key: 'score', value: 4 } })).status === 401)
+  const browser = (name, target = site) => request('/api/session', { value: { entry: 'web', code: 'web-' + name, verifier: 'a'.repeat(43), site: target } })
   check('a non-member cannot sign in to the pilot', (await browser('visitor')).status === 403)
+  check('an unknown site cannot get a player grant', (await browser('alex', 'a'.repeat(22))).status === 404)
   const signed = await browser('alex')
-  check('web gets a player grant but not a Discord token', signed.status === 200 && !('accessToken' in JSON.parse(signed.data)))
+  check('web gets a grant for the generated site but not a Discord token', signed.status === 200 && JSON.parse(signed.data).site === site && !('accessToken' in JSON.parse(signed.data)))
   const grant = JSON.parse(signed.data).grant
-  check('another origin cannot vote', (await request('/api/vote', { grant, origin: 'https://unrelated.invalid', value: { shade: 50 } })).status === 403)
-  check('bad votes are rejected', (await request('/api/vote', { grant, value: { shade: 101 } })).status === 400)
-  const voted = await request('/api/vote', { grant, value: { shade: 57 } })
-  check('web casts one vote', voted.status === 200 && JSON.stringify(JSON.parse(voted.data).counts) === '[[57,1]]')
+  const webWrite = await request(state, { grant, value: { op: 'set', key: 'score', value: 4 } })
+  check('web player can write shared game state', webWrite.status === 200)
   const embedded = await request('/api/session', { origin: discord, value: { entry: 'activity', code: 'embedded-alex' } })
-  check('Activity receives its launcher token', embedded.status === 200 && JSON.parse(embedded.data).accessToken === 'fixture-alex')
-  const repeat = await request('/api/vote', { origin: discord, grant: JSON.parse(embedded.data).grant, value: { shade: 80 } })
-  check('the same account cannot vote again in Discord', repeat.status === 200 && JSON.parse(repeat.data).mine === 57)
-  const second = JSON.parse((await browser('sam')).data).grant
-  const hidden = await request('/api/vote', { grant: second })
-  check('results stay hidden until a player votes', hidden.status === 200 && JSON.parse(hidden.data).mine === null && !('counts' in JSON.parse(hidden.data)))
-  const different = await request('/api/vote', { grant: second, value: { shade: 82 } })
-  check('another account gets its own vote in the shared tally', different.status === 200 && JSON.stringify(JSON.parse(different.data).counts) === '[[57,1],[82,1]]')
+  check('Activity opens the site linked on the correct Discord reply',
+    embedded.status === 200 && JSON.parse(embedded.data).site === site && JSON.parse(embedded.data).accessToken === 'fixture-alex')
+  const activityGrant = JSON.parse(embedded.data).grant
+  const shared = await request(state, { origin: 'null', grant: activityGrant, value: { op: 'get', key: 'score' } })
+  check('both surfaces share state and expose the same imp.me for the same Discord account',
+    shared.status === 200 && JSON.parse(shared.data) === 4 && activityGrant.split('.')[1] === grant.split('.')[1])
+  const noLaunch = await request('/api/session', { origin: discord, value: { entry: 'activity', code: 'embedded-sam' } })
+  check('an Activity join without a game click cannot open another player’s game', noLaunch.status === 404)
   out({ done: true })
   process.exit(0)
 }

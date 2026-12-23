@@ -2,7 +2,6 @@
 
 use std::time::Duration;
 
-use nanocode::durability::SqlAccess;
 use nanocode_executor::timeout;
 use nanocode_http::{
     Client, Method, StatusCode as Status,
@@ -10,7 +9,7 @@ use nanocode_http::{
     types::HeaderValue,
 };
 use serde::Deserialize;
-use serde_json::{Value, json};
+use serde_json::json;
 
 use super::http::{failure, json_reply, missing, read_json, typed};
 use crate::{agent::now, app::App, discord::Id};
@@ -23,6 +22,10 @@ pub fn enabled(app: &App) -> bool {
     app.sites.get().is_some() && app.config.arcade_guild.is_some() && app.config.discord_client_secret.is_some() && !app.config.dry
 }
 
+pub fn site_id(site: &str) -> bool {
+    site.len() == 22 && opaque(site)
+}
+
 pub fn available(app: &App, guild: Id) -> bool {
     enabled(app) && app.config.arcade_guild == Some(guild)
 }
@@ -32,13 +35,18 @@ fn first_party(mut reply: Reply) -> Reply {
     reply.headers.insert(
         "content-security-policy",
         HeaderValue::from_static(
-            "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors https://discord.com https://*.discord.com https://*.discordsays.com",
+            "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; frame-src 'self'; img-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors https://discord.com https://*.discord.com https://*.discordsays.com",
         ),
     );
     reply
 }
 
 pub(super) async fn serve(app: &App, request: Request) -> Result<Reply, String> {
+    let path = request.target.split('?').next().unwrap_or_default();
+    if path.starts_with("/_game/") || path == "/imp.js" {
+        let Some(guild) = app.config.arcade_guild else { return Ok(missing()) };
+        return super::http::arcade_game(app, request, guild).await;
+    }
     serve_inner(app, request).await.map(first_party)
 }
 
@@ -63,8 +71,6 @@ async fn serve_inner(app: &App, request: Request) -> Result<Reply, String> {
     let Some(application) = app.cache().application else {
         return Ok(failure(Status::SERVICE_UNAVAILABLE, "Discord is still connecting"));
     };
-    let game = format!("arcade-salmon-{guild}");
-    let time = now() / 1000;
     let origin = request.headers.get("origin").and_then(|h| h.to_str().ok());
     let web = origin == Some(WEB);
     let activity = origin == Some(format!("https://{application}.discordsays.com").as_str());
@@ -75,9 +81,9 @@ async fn serve_inner(app: &App, request: Request) -> Result<Reply, String> {
                 Ok(entry) => entry,
                 Err(status) => return Ok(failure(status, "Invalid Discord sign-in")),
             };
-            let (code, verifier) = match entry {
-                Entry::Web { code, verifier } if web && verifier.len() == 43 && opaque(&verifier) => (code, Some(verifier)),
-                Entry::Activity { code } if activity => (code, None),
+            let (code, verifier, requested) = match entry {
+                Entry::Web { code, verifier, site } if web && verifier.len() == 43 && opaque(&verifier) && site_id(&site) => (code, Some(verifier), Some(site)),
+                Entry::Activity { code } if activity => (code, None, None),
                 _ => return Ok(failure(Status::BAD_REQUEST, "Invalid Discord sign-in")),
             };
             if code.is_empty() || code.len() > 512 || !opaque(&code) {
@@ -89,44 +95,19 @@ async fn serve_inner(app: &App, request: Request) -> Result<Reply, String> {
             if !matches!(timeout(TIMEOUT, app.rest.member(guild, identity.user)).await, Ok(Ok(_))) {
                 return Ok(failure(Status::FORBIDDEN, "Only members of the pilot server can vote."));
             }
+            let Some(game) = requested.or_else(|| app.arcade_game(identity.user)) else {
+                return Ok(failure(Status::NOT_FOUND, "Use Play in Discord on a game published by imp."));
+            };
+            if app.db().site_open(&guild.to_string(), &game).await?.is_none() {
+                return Ok(failure(Status::NOT_FOUND, "That game isn't available."));
+            }
             let (_, grant) = sites.grant(&game, identity.user, now() / 1000);
             if activity {
-                // Only the trusted Activity launcher receives this; it passes it to Discord's SDK in memory.
-                json_reply(&json!({ "grant": grant, "accessToken": identity.token }))
+                // Only the trusted launcher receives this; it passes it to Discord's SDK in memory.
+                json_reply(&json!({ "site": game, "grant": grant, "accessToken": identity.token }))
             } else {
-                json_reply(&json!({ "grant": grant }))
+                json_reply(&json!({ "site": game, "grant": grant }))
             }
-        }
-        (method @ (Method::GET | Method::POST), "/api/vote") => {
-            if method == Method::POST && !web && !activity {
-                return Ok(failure(Status::FORBIDDEN, "Vote from the Arcade"));
-            }
-            let Some(player) = request
-                .headers
-                .get("authorization")
-                .and_then(|h| h.to_str().ok())
-                .and_then(|h| h.strip_prefix("Bearer "))
-                .and_then(|token| sites.player(token, &game, time))
-            else {
-                return Ok(failure(Status::UNAUTHORIZED, "Sign in with Discord to vote."));
-            };
-            if method == Method::POST {
-                let vote: Vote = match read_json(request.body).await {
-                    Ok(vote) if valid_vote(&vote) => vote,
-                    Ok(_) => return Ok(failure(Status::BAD_REQUEST, "Pick a shade between 0 and 100")),
-                    Err(status) => return Ok(failure(status, "Invalid vote")),
-                };
-                app.db()
-                    .query(
-                        SqlAccess::Write,
-                        "arcade.salmon.vote",
-                        "INSERT INTO arcade_salmon_votes(guild, player, shade) VALUES ($1, $2, $3::int)
-                         ON CONFLICT (guild, player) DO NOTHING",
-                        &[&guild.to_string(), player, &vote.shade.to_string()],
-                    )
-                    .await?;
-            }
-            json_reply(&status(app, guild, player).await?)
         }
         _ => missing(),
     })
@@ -135,41 +116,8 @@ async fn serve_inner(app: &App, request: Request) -> Result<Reply, String> {
 #[derive(Deserialize)]
 #[serde(tag = "entry", rename_all = "lowercase", deny_unknown_fields)]
 enum Entry {
-    Web { code: String, verifier: String },
+    Web { code: String, verifier: String, site: String },
     Activity { code: String },
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Vote {
-    shade: u8,
-}
-
-fn valid_vote(vote: &Vote) -> bool {
-    vote.shade <= 100
-}
-
-async fn status(app: &App, guild: Id, player: &str) -> Result<Value, String> {
-    let guild = guild.to_string();
-    let mine = app
-        .db()
-        .query(SqlAccess::Read, "arcade.salmon.mine", "SELECT shade::text FROM arcade_salmon_votes WHERE guild=$1 AND player=$2", &[&guild, player])
-        .await?;
-    let Some(mine) = mine.first().and_then(|row| row.first()).and_then(Option::as_deref).and_then(|shade| shade.parse::<u8>().ok()) else {
-        return Ok(json!({ "mine": null }));
-    };
-    let rows = app
-        .db()
-        .query(
-            SqlAccess::Read,
-            "arcade.salmon.results",
-            "SELECT shade::text, count(*)::text FROM arcade_salmon_votes votes WHERE guild=$1 GROUP BY votes.shade ORDER BY votes.shade",
-            &[&guild],
-        )
-        .await?;
-    let counts: Vec<_> =
-        rows.into_iter().filter_map(|row| Some((row.first()?.as_ref()?.parse::<u8>().ok()?, row.get(1)?.as_ref()?.parse::<u32>().ok()?))).collect();
-    Ok(json!({ "mine": mine, "counts": counts }))
 }
 
 struct Identity {

@@ -24,6 +24,7 @@ pub struct App {
     pub store: Arc<dyn Store>,
     pub web: Arc<crate::web::Web>,
     pub sites: OnceLock<crate::sites::Sites>,
+    arcade_launches: Mutex<HashMap<Id, (String, i64)>>,
     pub images: Option<crate::image::Images>,
     /// Paid outside APIs, when the maintainer connected Mercator (mercator.rs).
     pub mercator: OnceLock<crate::mercator::Mercator>,
@@ -125,6 +126,7 @@ impl App {
             images,
             mercator: OnceLock::new(),
             sites: OnceLock::new(),
+            arcade_launches: Mutex::default(),
             web,
             cache: Mutex::new(Cache::default()),
             config,
@@ -147,6 +149,24 @@ impl App {
             replay_usd: Mutex::default(),
             restart: std::sync::atomic::AtomicBool::new(false),
         }
+    }
+
+    /// Discord's Activity callback launches the app, but doesn't pass the selected game.
+    pub fn arcade_launch(&self, user: Id, site: &str) -> bool {
+        let now = crate::agent::now();
+        let mut launches = self.arcade_launches.lock().expect("arcade launches lock");
+        launches.retain(|_, (_, expires)| *expires > now);
+        if launches.len() >= 128 && !launches.contains_key(&user) {
+            return false;
+        }
+        launches.insert(user, (site.to_owned(), now + 180_000));
+        true
+    }
+
+    pub fn arcade_game(&self, user: Id) -> Option<String> {
+        let now = crate::agent::now();
+        let launches = self.arcade_launches.lock().expect("arcade launches lock");
+        launches.get(&user).filter(|(_, expires)| *expires > now).map(|(site, _)| site.clone())
     }
 
     pub fn cache(&self) -> MutexGuard<'_, Cache> {
