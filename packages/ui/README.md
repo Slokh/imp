@@ -1,6 +1,6 @@
 # imp UI
 
-A tiny UI kit for tools, guides, games, and other things friends make together. Semantic tokens, a little personality, and no framework. Keep the main action obvious, lead with the thing people opened, and make shared actions the point where they sign in.
+Threadlight is a tiny UI kit for tools, guides, games, and other things friends make together. Semantic tokens, a little personality, and no framework. Keep the main action obvious, lead with the thing people opened, and make shared actions the point where they sign in.
 
 ## Use the kit
 
@@ -17,7 +17,7 @@ On an imp-published site:
 </main>
 ```
 
-In another workspace, depend on `@imp/ui` and import `@imp/ui/imp.css`. The kit has no JavaScript. Keep classes and native semantics together: a button does an action, an anchor navigates, a radio group chooses one option, and a dialog gets a heading and a close control.
+In another workspace, depend on `@imp/ui` and import `@imp/ui/imp.css` (or serve its adjacent `imp-inter-latin.woff2` alongside the stylesheet). Text uses local Inter with a system fallback and never needs a CDN. The kit has no JavaScript. Keep classes and native semantics together: a button does an action, an anchor navigates, a radio group chooses one option, and a dialog gets a heading and a close control.
 
 For a Discord Activity, serve the same CSS from the Activity's mapped origin, not from a CDN. Keep game controls, shared-state decisions, and Discord authentication out of the style package.
 

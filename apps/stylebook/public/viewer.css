@@ -21,8 +21,8 @@ body *, body *::before, body *::after { box-sizing: border-box; }
   padding-block: clamp(2.5rem, 5vw, 5rem);
 }
 .hero-label { color: var(--imp-color-link); font-size: .75rem; font-weight: 700; letter-spacing: .12em; text-transform: uppercase; }
-.hero h1 { margin-block: var(--imp-space-3) var(--imp-space-4); text-wrap: initial; font-size: clamp(2.65rem, 4.8vw, 4.45rem); line-height: 1.02; letter-spacing: -.049em; }
-.hero h1 em { font: italic 400 1.04em/.98 Georgia, 'Times New Roman', serif; color: var(--imp-color-link); letter-spacing: -.055em; }
+.hero h1 { margin-block: var(--imp-space-3) var(--imp-space-4); text-wrap: initial; font-size: clamp(2.65rem, 4.8vw, 4.45rem); line-height: 1.02; font-weight: 740; letter-spacing: -.055em; }
+.hero h1 em { font: 720 1.04em/.98 var(--imp-font-display); color: var(--imp-color-link); letter-spacing: -.052em; }
 .hero-description { color: var(--imp-color-muted); margin-block: 0; max-width: 38ch; font-size: clamp(1rem, 1.6vw, 1.125rem); }
 .hero-actions { margin-block-start: var(--imp-space-5); }
 #theme[aria-pressed="true"] { border-color: var(--imp-color-focus); }
@@ -33,16 +33,9 @@ body *, body *::before, body *::after { box-sizing: border-box; }
   isolation: isolate;
   padding: clamp(.8rem, 2.8vw, 2rem);
   border: 1px solid color-mix(in srgb, var(--imp-color-accent) 28%, var(--imp-color-line));
-  border-radius: calc(var(--imp-radius-feature) + 4px);
-  background:
-    radial-gradient(ellipse at 86% -5%, color-mix(in srgb, var(--imp-color-accent) 52%, transparent), transparent 70%),
-    linear-gradient(150deg, color-mix(in srgb, var(--imp-color-link) 11%, var(--imp-color-raised)), var(--imp-color-canvas));
+  border-radius: var(--imp-radius-feature);
+  background: radial-gradient(ellipse at 85% 0%, color-mix(in srgb, var(--imp-color-accent) 31%, transparent), transparent 66%), var(--imp-color-raised);
   overflow: clip;
-}
-:where([data-imp-theme="light"]) .demo-stage {
-  background:
-    radial-gradient(ellipse at 86% -5%, color-mix(in srgb, var(--imp-color-accent) 22%, transparent), transparent 70%),
-    linear-gradient(150deg, #edf0ff, #e6eaf4);
 }
 .stage-traces {
   position: absolute;
@@ -51,7 +44,7 @@ body *, body *::before, body *::after { box-sizing: border-box; }
   block-size: 100%;
   stroke: currentColor;
   stroke-width: .16;
-  opacity: .36;
+  opacity: .22;
   z-index: -1;
 }
 .demo {
@@ -59,9 +52,11 @@ body *, body *::before, body *::after { box-sizing: border-box; }
   border: 1px solid var(--imp-color-line);
   border-radius: var(--imp-radius-feature);
   background: var(--imp-color-surface);
+  color: var(--imp-color-ink);
   box-shadow: var(--imp-shadow-lift);
   overflow: clip;
 }
+.imp-ui:not([data-design]) .demo-top { border-block-start: 2px solid var(--imp-color-accent); }
 .demo-top { padding: var(--imp-space-4) var(--imp-space-5) 0; display: flex; justify-content: space-between; gap: var(--imp-space-2); }
 .demo-caption { display: inline-flex; align-items: center; gap: var(--imp-space-2); color: var(--imp-color-ink); font-size: .8125rem; font-weight: 650; }
 .demo-signal { inline-size: .42rem; aspect-ratio: 1; border-radius: 50%; background: var(--imp-color-accent); box-shadow: 0 0 0 3px color-mix(in srgb, var(--imp-color-accent) 16%, transparent); }
@@ -208,19 +203,10 @@ code { font-family: var(--imp-font-mono); }
 .sample-person { display: grid; overflow-wrap: anywhere; }
 .sample-person > span { font-size: .875rem; color: var(--imp-color-muted); }
 
-/* Locally hosted evaluation face; see INTER-LICENSE.txt in the stylebook package. */
-@font-face {
-  font-family: 'Imp Inter';
-  src: url('/design/inter-latin.woff2') format('woff2');
-  font-style: normal;
-  font-weight: 100 900;
-  font-display: swap;
-}
-
 .concept-mark { display: none; }
 .imp-ui[data-design] .wordmark img { display: none; }
 .imp-ui[data-design] .concept-mark { display: block; }
-.imp-ui[data-design] .wordmark, .imp-ui[data-design] .hero-actions .imp-link { min-block-size: var(--imp-size-tap); align-content: center; }
+.wordmark, .hero-actions .imp-link { min-block-size: var(--imp-size-tap); align-content: center; }
 
 /* Cinder Press: an inked grid and a short, physical key edge. */
 .imp-ui[data-design="cinder"] .demo-stage {
@@ -295,15 +281,19 @@ code { font-family: var(--imp-font-mono); }
   font-display: swap;
 }
 
-/* The merge candidate gives one real panel depth; secondary surfaces stay quiet. */
-.imp-ui[data-design="merged"] .demo-stage {
+/* Archived Slate keeps its cooler lighting and occasional serif. */
+.imp-ui[data-design="current"] .demo-stage {
+  border-radius: calc(var(--imp-radius-feature) + 4px);
   background:
-    radial-gradient(ellipse at 85% 0%, color-mix(in srgb, var(--imp-color-accent) 31%, transparent), transparent 66%),
-    var(--imp-color-raised);
+    radial-gradient(ellipse at 86% -5%, color-mix(in srgb, var(--imp-color-accent) 52%, transparent), transparent 70%),
+    linear-gradient(150deg, color-mix(in srgb, var(--imp-color-link) 11%, var(--imp-color-raised)), var(--imp-color-canvas));
 }
-.imp-ui[data-design="merged"] .stage-traces { opacity: .22; }
-.imp-ui[data-design="merged"] .demo-top { border-block-start: 2px solid var(--imp-color-accent); }
-.imp-ui[data-design="merged"] .hero h1 em { letter-spacing: -.052em; }
+.imp-ui[data-design="current"][data-imp-theme="light"] .demo-stage {
+  background:
+    radial-gradient(ellipse at 86% -5%, color-mix(in srgb, var(--imp-color-accent) 22%, transparent), transparent 70%),
+    linear-gradient(150deg, #edf0ff, #e6eaf4);
+}
+.imp-ui[data-design="current"] .stage-traces { opacity: .36; }
 
 /* Porchlight: one inverted, lamp-lit surface and a small imp on its sill. */
 @font-face {
@@ -351,7 +341,7 @@ code { font-family: var(--imp-font-mono); }
   color: var(--imp-color-ink);
 }
 .imp-ui[data-design="porchlight"] :where(#time-result, #game-result),
-.imp-ui[data-design="merged"] :where(#time-result, #game-result) {
+.imp-ui:not([data-design]) :where(#time-result, #game-result) {
   flex-basis: 100%;
   min-block-size: 1.7rem;
   padding-block-start: var(--imp-space-2);

@@ -164,7 +164,7 @@ jobs:
           curl --fail --silent --show-error --max-time 10 https://imp.house/design/ \
             -D "$RUNNER_TEMP/design-headers" -o "$RUNNER_TEMP/design-viewer"
           grep -qi '^x-robots-tag: noindex' "$RUNNER_TEMP/design-headers"
-          grep -Fq 'imp design system' "$RUNNER_TEMP/design-viewer"
+          grep -Fq 'Threadlight · default' "$RUNNER_TEMP/design-viewer"
           curl --fail --silent --show-error --max-time 10 https://imp.house/imp-tokens.json | jq -e '.themes.dark.ink'
       - name: Check the Arcade page when enabled
         if: ${{ vars.IMP_ARCADE_GUILD != '' }}

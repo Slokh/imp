@@ -292,6 +292,7 @@ pub(super) async fn arcade_game(app: &App, request: Request, guild: crate::disco
 fn ui_asset(path: &str) -> Option<Reply> {
     Some(match path {
         "/imp.css" => typed(Status::OK, "text/css; charset=utf-8", UI_CSS),
+        "/imp-inter-latin.woff2" => typed(Status::OK, "font/woff2", include_bytes!("../../packages/ui/imp-inter-latin.woff2").as_slice()),
         "/imp-tokens.json" => typed(Status::OK, "application/json", UI_TOKENS),
         _ => return None,
     })
@@ -300,7 +301,6 @@ fn ui_asset(path: &str) -> Option<Reply> {
 fn design_asset(path: &str) -> Option<Reply> {
     let font = match path {
         "/design/barlow-condensed-latin-700.woff2" => Some(include_bytes!("../../apps/stylebook/public/barlow-condensed-latin-700.woff2").as_slice()),
-        "/design/inter-latin.woff2" => Some(include_bytes!("../../apps/stylebook/public/inter-latin.woff2").as_slice()),
         "/design/space-grotesk-latin.woff2" => Some(include_bytes!("../../apps/stylebook/public/space-grotesk-latin.woff2").as_slice()),
         _ => None,
     };

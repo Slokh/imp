@@ -9,68 +9,77 @@
   --imp-space-7: 48px;
   --imp-space-8: 64px;
   --imp-space-9: 96px;
-  --imp-radius-control: 8px;
-  --imp-radius-panel: 12px;
-  --imp-radius-feature: 16px;
+  --imp-radius-control: 9px;
+  --imp-radius-panel: 14px;
+  --imp-radius-feature: 21px;
   --imp-radius-pill: 999px;
   --imp-size-tap: 44px;
   --imp-size-content: 68rem;
-  --imp-font-body: system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
-  --imp-font-display: system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
-  --imp-font-mono: ui-monospace, 'Cascadia Mono', 'Segoe UI Mono', monospace;
-  --imp-shadow-lift: 0 2px 4px rgb(8 12 30 / .16), 0 14px 30px -10px rgb(8 12 30 / .38);
+  --imp-font-body: 'Imp Inter', system-ui, sans-serif;
+  --imp-font-display: 'Imp Inter', system-ui, sans-serif;
+  --imp-font-mono: ui-monospace, monospace;
+  --imp-shadow-lift: 0 2px 6px rgb(21 13 28 / .19), 0 18px 38px -14px rgb(21 13 28 / .44);
   --imp-motion-press: 110ms;
   --imp-motion-settle: 180ms;
 }
 
 .imp-ui, .imp-ui [data-imp-theme="dark"], .imp-ui[data-imp-theme="dark"] {
   color-scheme: dark;
-  --imp-color-canvas: #131619;
-  --imp-color-surface: #1b1f24;
-  --imp-color-raised: #242a30;
-  --imp-color-ink: #f1f3f5;
-  --imp-color-muted: #aeb7bf;
-  --imp-color-line: #353d47;
-  --imp-color-control: #707b88;
-  --imp-color-accent: #b2baff;
-  --imp-color-on-accent: #191e49;
-  --imp-color-link: #bcc3ff;
-  --imp-color-focus: #bcc3ff;
-  --imp-color-selected: #2c3457;
-  --imp-color-success: #92d5ae;
-  --imp-color-success-bg: #1e342a;
-  --imp-color-danger: #ffb0aa;
-  --imp-color-danger-bg: #402b2b;
-  --imp-color-viz-1: #b2baff;
-  --imp-color-viz-2: #8ad2b6;
-  --imp-color-viz-3: #edbb82;
-  --imp-color-viz-4: #e6a5bc;
-  --imp-color-viz-5: #8bc8e8;
+  --imp-color-canvas: #161518;
+  --imp-color-surface: #211e25;
+  --imp-color-raised: #2e2933;
+  --imp-color-ink: #f7f3f8;
+  --imp-color-muted: #bfb6c4;
+  --imp-color-line: #443b4b;
+  --imp-color-control: #817487;
+  --imp-color-accent: #c6a9f2;
+  --imp-color-on-accent: #25163c;
+  --imp-color-link: #d2b8f7;
+  --imp-color-focus: #d2b8f7;
+  --imp-color-selected: #392b4c;
+  --imp-color-success: #9cdfb7;
+  --imp-color-success-bg: #24382e;
+  --imp-color-danger: #ffb4af;
+  --imp-color-danger-bg: #442c31;
+  --imp-color-viz-1: #c6a9f2;
+  --imp-color-viz-2: #83d2b5;
+  --imp-color-viz-3: #ecbd81;
+  --imp-color-viz-4: #eaa9c6;
+  --imp-color-viz-5: #91c6ea;
 }
 
 .imp-ui [data-imp-theme="light"], .imp-ui[data-imp-theme="light"] {
   color-scheme: light;
-  --imp-color-canvas: #f5f6f8;
+  --imp-color-canvas: #f7f4f8;
   --imp-color-surface: #ffffff;
-  --imp-color-raised: #eaedf2;
-  --imp-color-ink: #1e2530;
-  --imp-color-muted: #505c6c;
-  --imp-color-line: #d3d9e2;
-  --imp-color-control: #717d8d;
-  --imp-color-accent: #454bb5;
+  --imp-color-raised: #eee8f1;
+  --imp-color-ink: #241e29;
+  --imp-color-muted: #604f69;
+  --imp-color-line: #d8cddd;
+  --imp-color-control: #807188;
+  --imp-color-accent: #694395;
   --imp-color-on-accent: #ffffff;
-  --imp-color-link: #3e469e;
-  --imp-color-focus: #454bb5;
-  --imp-color-selected: #eeefff;
-  --imp-color-success: #225e43;
+  --imp-color-link: #60398a;
+  --imp-color-focus: #694395;
+  --imp-color-selected: #f1e7fa;
+  --imp-color-success: #215d42;
   --imp-color-success-bg: #e3f3e9;
-  --imp-color-danger: #a12f2c;
-  --imp-color-danger-bg: #fae9e7;
-  --imp-color-viz-1: #5159b1;
+  --imp-color-danger: #962e3c;
+  --imp-color-danger-bg: #fae8eb;
+  --imp-color-viz-1: #76549e;
   --imp-color-viz-2: #247257;
-  --imp-color-viz-3: #a36125;
-  --imp-color-viz-4: #a74a73;
-  --imp-color-viz-5: #2b708d;
+  --imp-color-viz-3: #965b28;
+  --imp-color-viz-4: #a24c75;
+  --imp-color-viz-5: #2d6e99;
+}
+
+/* The bundled Latin face is optional; system fonts cover other scripts and older clients. */
+@font-face {
+  font-family: 'Imp Inter';
+  src: url('./imp-inter-latin.woff2') format('woff2');
+  font-style: normal;
+  font-weight: 100 900;
+  font-display: swap;
 }
 
 /* The scope is deliberate: importing the file alone never restyles a published page. */

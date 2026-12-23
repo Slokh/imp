@@ -445,6 +445,9 @@ async function arcade(dispatch) {
   const apexCss = await request('/imp.css', { host: 'imp.house' })
   check('Activity and web share one stylesheet', open.data.includes('href="/imp.css"') &&
     arcadeCss.status === 200 && arcadeCss.data.includes('.imp-ui') && arcadeCss.data === apexCss.data)
+  const font = await request('/imp-inter-latin.woff2')
+  check('the Activity can load the shared font', font.status === 200 && font.headers['content-type'] === 'font/woff2' &&
+    open.headers['content-security-policy'].includes("font-src 'self'"))
   const made = message(nextId(), '10', alex, '<@900> publish-first')
   dispatch('MESSAGE_CREATE', made)
   await until(() => sent.some(p => p.message_reference?.message_id === made.id), 20_000)
@@ -554,7 +557,10 @@ async function sites(dispatch) {
   check('the design comparison assets load', viewer.body.includes('Compare design directions') &&
     (await req('imp.house', '/design/concepts.mjs')).headers['content-type'].includes('javascript') &&
     (await req('imp.house', '/design/chart.mjs')).headers['content-type'].includes('javascript') &&
-    (await req('imp.house', '/design/inter-latin.woff2')).headers['content-type'] === 'font/woff2')
+    viewer.body.includes('Threadlight · default'))
+  check('the design font is available to generated sites',
+    (await req('imp.house', '/imp-inter-latin.woff2')).headers['content-type'] === 'font/woff2' &&
+    (await req('probe-sites.imp.house', '/imp-inter-latin.woff2')).headers['content-type'] === 'font/woff2')
   check('the shared imp mark is served as SVG', (await req('imp.house', '/design/imp-mark.svg')).headers['content-type'] === 'image/svg+xml')
   check('the viewer chart downloads as SVG', (await req('imp.house', '/design/chart-dark.svg')).headers['content-type'] === 'image/svg+xml')
   const first = await say('publish-first')

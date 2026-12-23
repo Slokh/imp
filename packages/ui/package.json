@@ -7,9 +7,10 @@
   "exports": {
     ".": "./imp.css",
     "./imp.css": "./imp.css",
+    "./imp-inter-latin.woff2": "./imp-inter-latin.woff2",
     "./tokens.json": "./tokens.json"
   },
-  "files": ["imp.css", "tokens.json", "README.md", "LICENSE"],
+  "files": ["imp.css", "imp-inter-latin.woff2", "tokens.json", "README.md", "LICENSE", "INTER-LICENSE.txt"],
   "scripts": {
     "build": "node build.mjs",
     "test": "node build.mjs --check && node --test"

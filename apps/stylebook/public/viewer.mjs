@@ -15,7 +15,7 @@ const heroParts = {
   description: document.querySelector('.hero-description'),
 };
 const patternNodes = ['tool', 'guide', 'game'].map((name) => document.getElementById('pattern-' + name));
-const originals = {
+const defaults = {
   eyebrow: heroParts.eyebrow.textContent,
   title: heroParts.title.innerHTML,
   description: heroParts.description.textContent,
@@ -46,20 +46,25 @@ function showConcept(key) {
     patternNodes.forEach((node, i) => { node.textContent = concept.examples[i]; });
   } else {
     delete body.dataset.design;
-    heroParts.eyebrow.textContent = originals.eyebrow;
-    heroParts.title.innerHTML = originals.title;
-    heroParts.description.textContent = originals.description;
-    patternNodes.forEach((node, i) => { node.innerHTML = originals.patterns[i]; });
+    heroParts.eyebrow.textContent = defaults.eyebrow;
+    heroParts.title.innerHTML = defaults.title;
+    heroParts.description.textContent = defaults.description;
+    patternNodes.forEach((node, i) => { node.innerHTML = defaults.patterns[i]; });
   }
   timeLabels.forEach((label, i) => {
     label.textContent = ['porchlight', 'sleeve', 'merged'].includes(key) ? (6 + i) + ' pm' : timeNames[i];
   });
   document.getElementById('direction-summary').textContent = concept?.thesis ??
-    'The current neutral kit: layered surfaces, a lilac accent, and a small imp mark.';
+    'Warm neutral surfaces, a lilac accent, and a single focal panel. Threadlight is the shared kit.';
   const notes = document.getElementById('direction-notes');
-  notes.hidden = !concept;
+  notes.hidden = false;
   notes.open = false;
-  document.getElementById('direction-review').replaceChildren(...(concept?.notes ?? []).map((line) => {
+  const review = concept?.notes ?? [
+    'Keep the work first: compact list rows, native fields, clear tabs, and a result line beside the action.',
+    'Use one elevated surface to set the focus. Keep the rest quiet and reserve the mascot for brand moments.',
+    'Use Inter in the interface and leave room for each tool, guide, or game to set its own tone.',
+  ];
+  document.getElementById('direction-review').replaceChildren(...review.map((line) => {
     const li = document.createElement('li');
     li.textContent = line;
     return li;
@@ -91,7 +96,7 @@ function setTheme(theme) {
       const panel = concept[light ? 'dark' : 'light'];
       for (const [name, value] of Object.entries(panel)) demo.style.setProperty('--imp-color-' + name, value);
     }
-    activeChart = chartSvg(colors, { highlight: ['porchlight', 'merged'].includes(body.dataset.design) });
+    activeChart = chartSvg(colors, { highlight: body.dataset.design === 'porchlight' });
     chart.src = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(activeChart);
   } else {
     chart.src = chartLink.href = '/design/chart-' + theme + '.svg';

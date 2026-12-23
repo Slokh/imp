@@ -18,9 +18,10 @@ function ratio(a, b) {
   return (hi + .05) / (lo + .05);
 }
 
-test('comparison includes three alternatives and a merged option', () => {
+test('comparison includes three alternatives and the previous design', () => {
   assert.equal(Object.keys(concepts).length, 4);
-  assert.ok(concepts.merged);
+  assert.ok(concepts.current);
+  assert.ok(!concepts.merged, "the default kit must have one token source");
   assert.equal(new Set(Object.values(concepts).map((concept) => concept.name)).size, 4);
 });
 

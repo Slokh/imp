@@ -1,3 +1,12 @@
+/* The bundled Latin face is optional; system fonts cover other scripts and older clients. */
+@font-face {
+  font-family: 'Imp Inter';
+  src: url('./imp-inter-latin.woff2') format('woff2');
+  font-style: normal;
+  font-weight: 100 900;
+  font-display: swap;
+}
+
 /* The scope is deliberate: importing the file alone never restyles a published page. */
 .imp-ui {
   background: var(--imp-color-canvas);

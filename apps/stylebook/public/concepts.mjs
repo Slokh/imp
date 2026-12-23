@@ -1,4 +1,4 @@
-// Stylebook-only experiments. The public UI package keeps its current defaults.
+// Stylebook-only experiments. The public UI package keeps its Threadlight defaults.
 export const concepts = {
   "porchlight": {
     "name": "Porchlight",
@@ -246,86 +246,82 @@ export const concepts = {
       "Ember and danger red are close. Pair every error with a label or icon instead of relying on color."
     ]
   },
-  "merged": {
-    "name": "Merged · Threadlight",
-    "thesis": "A warm, dark-first interface with lilac for action, compact controls for shared tools, and room for docs and games to have their own shape.",
+  "current": {
+    "name": "Slate · previous draft",
+    "thesis": "Cool slate, periwinkle, and an occasional serif headline. The earlier imp design, kept as a reference.",
     "dark": {
-      "canvas": "#161518",
-      "surface": "#211e25",
-      "raised": "#2e2933",
-      "ink": "#f7f3f8",
-      "muted": "#bfb6c4",
-      "line": "#443b4b",
-      "control": "#817487",
-      "accent": "#c6a9f2",
-      "on-accent": "#25163c",
-      "link": "#d2b8f7",
-      "focus": "#d2b8f7",
-      "selected": "#392b4c",
-      "success": "#9cdfb7",
-      "success-bg": "#24382e",
-      "danger": "#ffb4af",
-      "danger-bg": "#442c31",
-      "viz-1": "#c6a9f2",
-      "viz-2": "#83d2b5",
-      "viz-3": "#ecbd81",
-      "viz-4": "#eaa9c6",
-      "viz-5": "#91c6ea"
+      "canvas": "#131619",
+      "surface": "#1b1f24",
+      "raised": "#242a30",
+      "ink": "#f1f3f5",
+      "muted": "#aeb7bf",
+      "line": "#353d47",
+      "control": "#707b88",
+      "accent": "#b2baff",
+      "on-accent": "#191e49",
+      "link": "#bcc3ff",
+      "focus": "#bcc3ff",
+      "selected": "#2c3457",
+      "success": "#92d5ae",
+      "success-bg": "#1e342a",
+      "danger": "#ffb0aa",
+      "danger-bg": "#402b2b",
+      "viz-1": "#b2baff",
+      "viz-2": "#8ad2b6",
+      "viz-3": "#edbb82",
+      "viz-4": "#e6a5bc",
+      "viz-5": "#8bc8e8"
     },
     "light": {
-      "canvas": "#f7f4f8",
+      "canvas": "#f5f6f8",
       "surface": "#ffffff",
-      "raised": "#eee8f1",
-      "ink": "#241e29",
-      "muted": "#604f69",
-      "line": "#d8cddd",
-      "control": "#807188",
-      "accent": "#694395",
+      "raised": "#eaedf2",
+      "ink": "#1e2530",
+      "muted": "#505c6c",
+      "line": "#d3d9e2",
+      "control": "#717d8d",
+      "accent": "#454bb5",
       "on-accent": "#ffffff",
-      "link": "#60398a",
-      "focus": "#694395",
-      "selected": "#f1e7fa",
-      "success": "#215d42",
+      "link": "#3e469e",
+      "focus": "#454bb5",
+      "selected": "#eeefff",
+      "success": "#225e43",
       "success-bg": "#e3f3e9",
-      "danger": "#962e3c",
-      "danger-bg": "#fae8eb",
-      "viz-1": "#76549e",
+      "danger": "#a12f2c",
+      "danger-bg": "#fae9e7",
+      "viz-1": "#5159b1",
       "viz-2": "#247257",
-      "viz-3": "#965b28",
-      "viz-4": "#a24c75",
-      "viz-5": "#2d6e99"
+      "viz-3": "#a36125",
+      "viz-4": "#a74a73",
+      "viz-5": "#2b708d"
     },
     "hero": {
       "eyebrow": "The imp design system",
-      "headline1": "Made to share.",
-      "headline2": "Still yours.",
-      "description": "A familiar starting point for the things friends make together. Give tools, guides, and games their own shape."
+      "headline1": "Good defaults.",
+      "headline2": "Make it yours.",
+      "description": "A shared UI kit for tools, guides, games, and whatever you make next. Built to feel at home on the web and in Discord."
     },
     "vars": {
-      "--imp-font-body": "'Imp Inter', system-ui, sans-serif",
-      "--imp-font-display": "'Imp Inter', system-ui, sans-serif",
-      "--imp-font-mono": "ui-monospace, monospace",
-      "--imp-radius-control": "9px",
-      "--imp-radius-panel": "14px",
-      "--imp-radius-feature": "21px",
-      "--imp-shadow-lift": "0 2px 6px rgb(21 13 28 / .19), 0 18px 38px -14px rgb(21 13 28 / .44)",
-      "--concept-weight": "740",
-      "--concept-tracking": "-.055em",
-      "--concept-feature-font": "'Imp Inter', system-ui, sans-serif",
-      "--concept-feature-style": "normal",
-      "--concept-feature-weight": "720",
-      "--concept-stage": "var(--imp-color-raised)"
+      "--imp-font-body": "system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif",
+      "--imp-font-display": "system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif",
+      "--imp-font-mono": "ui-monospace, 'Cascadia Mono', 'Segoe UI Mono', monospace",
+      "--imp-radius-control": "8px",
+      "--imp-radius-panel": "12px",
+      "--imp-radius-feature": "16px",
+      "--imp-shadow-lift": "0 2px 4px rgb(8 12 30 / .16), 0 14px 30px -10px rgb(8 12 30 / .38)",
+      "--concept-weight": "720",
+      "--concept-tracking": "-.049em",
+      "--concept-feature-font": "Georgia, 'Times New Roman', serif",
+      "--concept-feature-style": "italic",
+      "--concept-feature-weight": "400"
     },
     "examples": [
-      "Put recognizable people and one clear action first. Show what saved and let people retry in place when it fails.",
-      "Give reading its own quieter column, with a descriptive heading, links that say where they go, and readable figures.",
-      "Keep shared actions easy to find, and give the game itself room to set its own colors, type, and motion."
+      "Put the task first, give fields clear labels, and say what happened after someone saves. Keep unrelated settings out of the way.",
+      "Keep line lengths readable, use real headings, and write links that describe where they go.",
+      "Give the play area its own look. Keep the controls clear and let people try it before asking them to sign in for shared play."
     ],
     "notes": [
-      "From Porchlight: give the main task one focal surface and a result line. In a single-series chart, use color to mark a finding, not to invent categories.",
-      "From Sleeve: put the brand around the work, not over it. Keep a roomier reading column and test reach at 320px before shrinking controls.",
-      "From Cinder Press: make the neutral surfaces warmer and give the focal surface a crisp edge instead of putting a drop shadow everywhere.",
-      "Keep Inter and a small horned mark. Start with native fields, compact list rows, keyboard tabs, and useful feedback states rather than a broad widget catalog."
+      "The first general-purpose kit used system fonts, a cooler palette, and more prominent periwinkle. The warm Threadlight direction replaces it as the default."
     ]
   }
 };
