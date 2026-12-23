@@ -1,0 +1,10 @@
+{
+  "name": "imp-monorepo",
+  "private": true,
+  "workspaces": ["packages/*", "apps/*"],
+  "scripts": {
+    "build": "npm run build -w @imp/ui && npm run build -w @imp/stylebook",
+    "test": "npm run test -w @imp/ui && npm run test -w @imp/stylebook",
+    "preview": "npm run build && npm run preview -w @imp/stylebook"
+  }
+}

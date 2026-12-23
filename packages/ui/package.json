@@ -1,0 +1,17 @@
+{
+  "name": "@imp/ui",
+  "version": "0.1.0",
+  "description": "Design tokens and small, dependency-free components for imp",
+  "license": "MIT",
+  "type": "module",
+  "exports": {
+    ".": "./imp.css",
+    "./imp.css": "./imp.css",
+    "./tokens.json": "./tokens.json"
+  },
+  "files": ["imp.css", "tokens.json", "README.md", "LICENSE"],
+  "scripts": {
+    "build": "node build.mjs",
+    "test": "node build.mjs --check && node --test"
+  }
+}

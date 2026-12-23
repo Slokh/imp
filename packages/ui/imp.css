@@ -1,0 +1,257 @@
+/* Generated from tokens.json and components.css. Run npm run build -w @imp/ui. */
+.imp-ui {
+  --imp-space-1: 4px;
+  --imp-space-2: 8px;
+  --imp-space-3: 12px;
+  --imp-space-4: 16px;
+  --imp-space-5: 24px;
+  --imp-space-6: 32px;
+  --imp-space-7: 48px;
+  --imp-space-8: 64px;
+  --imp-space-9: 96px;
+  --imp-radius-control: 10px;
+  --imp-radius-panel: 16px;
+  --imp-radius-feature: 24px;
+  --imp-radius-pill: 999px;
+  --imp-size-tap: 44px;
+  --imp-size-content: 68rem;
+  --imp-font-body: system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+  --imp-font-display: 'Arial Rounded MT Bold', 'Trebuchet MS', system-ui, sans-serif;
+  --imp-font-mono: ui-monospace, 'Cascadia Mono', 'Segoe UI Mono', monospace;
+  --imp-motion-press: 110ms;
+  --imp-motion-settle: 180ms;
+}
+
+.imp-ui, .imp-ui [data-imp-theme="dark"], .imp-ui[data-imp-theme="dark"] {
+  color-scheme: dark;
+  --imp-color-canvas: #141118;
+  --imp-color-surface: #201a26;
+  --imp-color-raised: #2c2336;
+  --imp-color-ink: #fbf4ea;
+  --imp-color-muted: #c8bccc;
+  --imp-color-line: #45384f;
+  --imp-color-control: #897994;
+  --imp-color-accent: #ffe17a;
+  --imp-color-on-accent: #241a0d;
+  --imp-color-link: #d0baff;
+  --imp-color-focus: #d0baff;
+  --imp-color-success: #9ce1b5;
+  --imp-color-success-bg: #1d3629;
+  --imp-color-danger: #ffb0aa;
+  --imp-color-danger-bg: #462927;
+  --imp-color-viz-1: #cbb4ff;
+  --imp-color-viz-2: #ffe17a;
+  --imp-color-viz-3: #91dfb1;
+  --imp-color-viz-4: #ffac9e;
+  --imp-color-viz-5: #95d5ff;
+}
+
+.imp-ui [data-imp-theme="light"], .imp-ui[data-imp-theme="light"] {
+  color-scheme: light;
+  --imp-color-canvas: #f8f1e8;
+  --imp-color-surface: #fffaf3;
+  --imp-color-raised: #f0e5f2;
+  --imp-color-ink: #271d2d;
+  --imp-color-muted: #62536a;
+  --imp-color-line: #d5c7da;
+  --imp-color-control: #837089;
+  --imp-color-accent: #f6ca50;
+  --imp-color-on-accent: #241a0d;
+  --imp-color-link: #583694;
+  --imp-color-focus: #583694;
+  --imp-color-success: #185638;
+  --imp-color-success-bg: #d9f2e4;
+  --imp-color-danger: #8d2926;
+  --imp-color-danger-bg: #ffe4e0;
+  --imp-color-viz-1: #6a43a9;
+  --imp-color-viz-2: #966311;
+  --imp-color-viz-3: #236b4b;
+  --imp-color-viz-4: #ad493b;
+  --imp-color-viz-5: #256991;
+}
+
+/* The scope is deliberate: importing the file alone never restyles a game. */
+.imp-ui {
+  background: var(--imp-color-canvas);
+  color: var(--imp-color-ink);
+  font: 400 1rem/1.55 var(--imp-font-body);
+  -webkit-font-smoothing: antialiased;
+}
+
+.imp-ui :where(.imp-scope) {
+  color: var(--imp-color-ink);
+  background: var(--imp-color-canvas);
+}
+
+.imp-ui :where(.imp-page) {
+  width: min(100% - 2 * var(--imp-space-5), var(--imp-size-content));
+  margin-inline: auto;
+}
+
+.imp-ui :where(.imp-stack, .imp-row, .imp-grid) { display: flex; gap: var(--imp-space-4); }
+.imp-ui :where(.imp-stack) { flex-direction: column; }
+.imp-ui :where(.imp-stack) > * { margin-block: 0; }
+.imp-ui :where(.imp-stack[data-gap="tight"]) { gap: var(--imp-space-2); }
+.imp-ui :where(.imp-stack[data-gap="roomy"]) { gap: var(--imp-space-6); }
+.imp-ui :where(.imp-row) { flex-wrap: wrap; align-items: center; }
+.imp-ui :where(.imp-row[data-align="between"]) { justify-content: space-between; }
+.imp-ui :where(.imp-grid) { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 15rem), 1fr)); }
+
+.imp-ui :where(.imp-display, .imp-title) {
+  font-family: var(--imp-font-display);
+  font-weight: 900;
+  line-height: 1.02;
+  letter-spacing: -.035em;
+  margin-block: 0;
+  text-wrap: balance;
+}
+.imp-ui :where(.imp-display) { font-size: clamp(2.6rem, 7vw, 5rem); }
+.imp-ui :where(.imp-title) { font-size: clamp(1.45rem, 3.8vw, 2rem); }
+.imp-ui :where(.imp-copy) { color: var(--imp-color-muted); font-size: .9375rem; margin-block: 0; }
+.imp-ui :where(.imp-label, .imp-mono) { font-family: var(--imp-font-mono); }
+.imp-ui :where(.imp-label) {
+  color: var(--imp-color-muted);
+  letter-spacing: .08em;
+  font-size: .75rem;
+  font-weight: 650;
+  text-transform: uppercase;
+  margin-block: 0;
+}
+.imp-ui :where(.imp-link) { color: var(--imp-color-link); text-underline-offset: .18em; }
+
+.imp-ui :where(.imp-card, .imp-note, .imp-dialog, .imp-empty) {
+  box-sizing: border-box;
+  background: var(--imp-color-surface);
+  color: var(--imp-color-ink);
+  border: 1px solid var(--imp-color-line);
+  border-radius: var(--imp-radius-panel);
+  padding: var(--imp-space-5);
+}
+.imp-ui :where(.imp-card[data-tone="raised"]) { background: var(--imp-color-raised); }
+
+.imp-ui :where(.imp-button, .imp-choice > label) {
+  box-sizing: border-box;
+  min-block-size: var(--imp-size-tap);
+  min-inline-size: var(--imp-size-tap);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--imp-space-2);
+  padding: var(--imp-space-2) var(--imp-space-4);
+  border-radius: var(--imp-radius-control);
+  border: 1px solid transparent;
+  font: 700 .9375rem/1.2 var(--imp-font-body);
+  letter-spacing: -.01em;
+  text-decoration: none;
+  text-align: center;
+  cursor: pointer;
+  background: var(--imp-color-accent);
+  color: var(--imp-color-on-accent);
+  box-shadow: 0 3px 0 color-mix(in srgb, var(--imp-color-accent), black 42%);
+  transition: transform var(--imp-motion-press) ease, box-shadow var(--imp-motion-press) ease, background var(--imp-motion-press) ease;
+}
+.imp-ui :where(.imp-button[data-variant="secondary"], .imp-choice > label) {
+  background: var(--imp-color-raised);
+  color: var(--imp-color-ink);
+  border-color: var(--imp-color-control);
+  box-shadow: none;
+}
+.imp-ui :where(.imp-button[data-variant="quiet"]) {
+  color: var(--imp-color-link);
+  background: transparent;
+  box-shadow: none;
+}
+.imp-ui :where(.imp-button:active:not(:disabled)) { transform: translateY(2px); box-shadow: none; }
+.imp-ui :where(.imp-button:disabled) {
+  cursor: not-allowed;
+  color: var(--imp-color-muted);
+  background: var(--imp-color-raised);
+  border-color: var(--imp-color-line);
+  box-shadow: none;
+}
+@media (hover: hover) {
+  .imp-ui :where(.imp-button:hover:not(:disabled), .imp-choice > label:hover) { filter: brightness(1.1); }
+  .imp-ui :where(.imp-link:hover) { text-decoration-thickness: .13em; }
+}
+.imp-ui :where(.imp-button, .imp-link, .imp-input, .imp-range):focus-visible,
+.imp-ui .imp-choice > input:focus-visible + label {
+  outline: 2px solid var(--imp-color-focus);
+  outline-offset: 3px;
+}
+
+.imp-ui :where(.imp-field) { min-inline-size: 0; display: grid; gap: var(--imp-space-2); }
+.imp-ui :where(.imp-field > label, .imp-field > legend) { font-size: .9rem; font-weight: 700; }
+.imp-ui :where(.imp-input) {
+  box-sizing: border-box;
+  min-block-size: var(--imp-size-tap);
+  max-inline-size: 100%;
+  border: 1px solid var(--imp-color-control);
+  border-radius: var(--imp-radius-control);
+  padding: var(--imp-space-2) var(--imp-space-3);
+  font: inherit;
+  background: var(--imp-color-canvas);
+  color: var(--imp-color-ink);
+}
+.imp-ui :where(.imp-input)::placeholder { color: var(--imp-color-muted); opacity: 1; }
+.imp-ui :where(.imp-input[aria-invalid="true"]) { border-color: var(--imp-color-danger); }
+.imp-ui :where(.imp-hint) { margin: 0; font-size: .8125rem; color: var(--imp-color-muted); }
+.imp-ui :where(.imp-hint[data-tone="danger"]) { color: var(--imp-color-danger); }
+.imp-ui :where(.imp-range) { box-sizing: border-box; inline-size: 100%; block-size: var(--imp-size-tap); margin: 0; accent-color: var(--imp-color-viz-1); }
+.imp-ui :where(fieldset.imp-field) { border: 0; padding: 0; margin: 0; }
+.imp-ui :where(fieldset.imp-field > legend) { padding: 0; margin-block-end: var(--imp-space-2); }
+.imp-ui :where(.imp-choice) { position: relative; display: inline-flex; }
+.imp-ui :where(.imp-choice > input) { position: absolute; inline-size: 1px; block-size: 1px; opacity: 0; }
+.imp-ui .imp-choice > input:checked + label {
+  color: var(--imp-color-on-accent);
+  background: var(--imp-color-accent);
+  border-color: transparent;
+}
+.imp-ui .imp-choice > input:disabled + label { cursor: not-allowed; opacity: .65; }
+
+.imp-ui :where(.imp-badge) {
+  display: inline-flex;
+  align-items: center;
+  width: fit-content;
+  gap: var(--imp-space-1);
+  color: var(--imp-color-ink);
+  background: var(--imp-color-raised);
+  border: 1px solid var(--imp-color-line);
+  border-radius: var(--imp-radius-pill);
+  padding: var(--imp-space-1) var(--imp-space-2);
+  font: 650 .75rem/1.15 var(--imp-font-mono);
+}
+.imp-ui :where(.imp-note) { padding: var(--imp-space-3) var(--imp-space-4); }
+.imp-ui :where(.imp-badge[data-tone="success"], .imp-note[data-tone="success"]) {
+  color: var(--imp-color-success); background: var(--imp-color-success-bg);
+}
+.imp-ui :where(.imp-badge[data-tone="danger"], .imp-note[data-tone="danger"]) {
+  color: var(--imp-color-danger); background: var(--imp-color-danger-bg);
+}
+.imp-ui :where(.imp-badge[data-tone="accent"]) {
+  color: var(--imp-color-on-accent); background: var(--imp-color-accent); border-color: transparent;
+}
+
+.imp-ui :where(.imp-empty) { text-align: center; border-style: dashed; }
+.imp-ui :where(.imp-dialog) { inline-size: min(27rem, 100% - 2 * var(--imp-space-4)); }
+.imp-ui :where(.imp-dialog)::backdrop { background: rgb(20 17 24 / .74); }
+.imp-ui :where(.imp-scoreboard) { padding: 0; margin: 0; list-style: none; font-variant-numeric: tabular-nums; }
+.imp-ui :where(.imp-scoreboard > li) {
+  display: grid;
+  grid-template-columns: 2ch minmax(0, 1fr) auto;
+  align-items: center;
+  gap: var(--imp-space-3);
+  min-block-size: var(--imp-size-tap);
+  border-block-end: 1px solid var(--imp-color-line);
+}
+.imp-ui :where(.imp-scoreboard > li:last-child) { border-block-end: 0; }
+.imp-ui :where(.imp-scoreboard [data-score]) { font-family: var(--imp-font-mono); color: var(--imp-color-link); }
+.imp-ui :where(.imp-scoreboard [data-rank]) { color: var(--imp-color-muted); font-family: var(--imp-font-mono); }
+
+@media (prefers-reduced-motion: reduce) {
+  .imp-ui :where(.imp-button, .imp-choice > label) { transition: none; }
+  .imp-ui :where(.imp-button:active:not(:disabled)) { transform: none; }
+}
+@media (forced-colors: active) {
+  .imp-ui :where(.imp-button, .imp-choice > label) { border-color: ButtonText; box-shadow: none; }
+  .imp-ui .imp-choice > input:checked + label { forced-color-adjust: none; color: HighlightText; background: Highlight; }
+}

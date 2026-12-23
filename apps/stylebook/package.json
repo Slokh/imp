@@ -1,0 +1,12 @@
+{
+  "name": "@imp/stylebook",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "dependencies": { "@imp/ui": "0.1.0" },
+  "scripts": {
+    "build": "node build.mjs",
+    "test": "node build.mjs --check && node --check public/viewer.mjs",
+    "preview": "node preview.mjs"
+  }
+}

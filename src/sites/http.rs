@@ -14,8 +14,10 @@ use serde_json::{Value, json};
 use super::{BASE64, DOMAIN, label, path_part};
 use crate::{agent::now, app::App};
 
-const LANDING: &str = "<!doctype html><meta charset=utf-8><meta name=viewport content='width=device-width, initial-scale=1'><title>imp.house</title><main><h1>imp.house</h1><p>Little games and sites made with imp. Open one from the Discord conversation that made it.</p></main>";
+const LANDING: &str = include_str!("landing.html");
 const SCRIPT: &str = include_str!("imp.js");
+const UI_CSS: &str = include_str!("../../packages/ui/imp.css");
+const UI_TOKENS: &str = include_str!("../../packages/ui/tokens.json");
 const BODY_MAX: usize = 16 * 1024;
 
 pub async fn listen(app: Arc<App>, port: u16) -> Result<(), String> {
@@ -149,8 +151,23 @@ async fn handle(app: Arc<App>, request: Request) -> Reply {
 async fn serve(app: &App, request: Request) -> Result<Reply, String> {
     let Some(host) = request.headers.get("host").and_then(|h| h.to_str().ok()).and_then(host) else { return Ok(missing()) };
     let path = request.target.split('?').next().unwrap_or_default();
-    let Some(route) = route(path) else { return Ok(missing()) };
     let read = request.method == Method::GET || request.method == Method::HEAD;
+    if read {
+        if let Some(asset) = ui_asset(path) {
+            return Ok(asset);
+        }
+        if matches!(host, Host::Root) {
+            if path == "/design" {
+                let mut response = failure(Status::PERMANENT_REDIRECT, "Continue to the design system");
+                response.headers.insert("location", HeaderValue::from_static("/design/"));
+                return Ok(response);
+            }
+            if let Some(asset) = design_asset(path) {
+                return Ok(asset);
+            }
+        }
+    }
+    let Some(route) = route(path) else { return Ok(missing()) };
     let db = app.db();
     if let (true, Route::Robots) = (read, &route) {
         // Allow crawlers to fetch the noindex header, rather than making them index URL-only entries.
@@ -227,6 +244,26 @@ async fn serve(app: &App, request: Request) -> Result<Reply, String> {
         }
         _ => missing(),
     })
+}
+
+fn ui_asset(path: &str) -> Option<Reply> {
+    Some(match path {
+        "/imp.css" => typed(Status::OK, "text/css; charset=utf-8", UI_CSS),
+        "/imp-tokens.json" => typed(Status::OK, "application/json", UI_TOKENS),
+        _ => return None,
+    })
+}
+
+fn design_asset(path: &str) -> Option<Reply> {
+    let (mime, body) = match path {
+        "/design/" => ("text/html; charset=utf-8", include_str!("../../apps/stylebook/public/index.html")),
+        "/design/viewer.css" => ("text/css; charset=utf-8", include_str!("../../apps/stylebook/public/viewer.css")),
+        "/design/viewer.mjs" => ("text/javascript; charset=utf-8", include_str!("../../apps/stylebook/public/viewer.mjs")),
+        "/design/chart-dark.svg" => ("image/svg+xml", include_str!("../../apps/stylebook/public/chart-dark.svg")),
+        "/design/chart-light.svg" => ("image/svg+xml", include_str!("../../apps/stylebook/public/chart-light.svg")),
+        _ => return None,
+    };
+    Some(typed(Status::OK, mime, body))
 }
 
 #[derive(Deserialize)]
