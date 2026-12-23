@@ -83,7 +83,7 @@ fi
 if [[ -n '$arcade_guild' ]]; then
   if ! (
     printf '%s' '$arcade_encrypted' | base64 -d |
-      openssl pkeyutl -decrypt -inkey "$work/key" -pkeyopt rsa_padding_mode:oaep -pkeyopt rsa_oaep_md:sha256 -pkeyopt rsa_mgf1_md:sha256 |
+      openssl pkeyutl -decrypt -inkey "\$work/key" -pkeyopt rsa_padding_mode:oaep -pkeyopt rsa_oaep_md:sha256 -pkeyopt rsa_mgf1_md:sha256 |
       k create secret generic imp-arcade --from-literal=IMP_ARCADE_GUILD='$arcade_guild' \
         --from-file=IMP_DISCORD_CLIENT_SECRET=/dev/stdin --dry-run=client -o yaml |
       k apply --server-side --field-manager=imp-deploy -f -
