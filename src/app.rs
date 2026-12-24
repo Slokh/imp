@@ -25,6 +25,7 @@ pub struct App {
     pub web: Arc<crate::web::Web>,
     pub sites: OnceLock<crate::sites::Sites>,
     arcade_launches: Mutex<HashMap<Id, (String, i64)>>,
+    arcade_shares: Mutex<HashMap<Id, i64>>,
     pub images: Option<crate::image::Images>,
     /// Paid outside APIs, when the maintainer connected Mercator (mercator.rs).
     pub mercator: OnceLock<crate::mercator::Mercator>,
@@ -128,6 +129,7 @@ impl App {
             mercator: OnceLock::new(),
             sites: OnceLock::new(),
             arcade_launches: Mutex::default(),
+            arcade_shares: Mutex::default(),
             web,
             cache: Mutex::new(Cache::default()),
             config,
@@ -168,6 +170,17 @@ impl App {
         let now = crate::agent::now();
         let launches = self.arcade_launches.lock().expect("arcade launches lock");
         launches.get(&user).filter(|(_, expires)| *expires > now).map(|(site, _)| site.clone())
+    }
+
+    /// Bound chat traffic from Activity pages without adding any work when nobody shares.
+    pub fn allow_arcade_share(&self, user: Id, now: i64) -> bool {
+        let mut shares = self.arcade_shares.lock().expect("arcade shares lock");
+        shares.retain(|_, until| *until > now);
+        if shares.len() >= 256 || shares.contains_key(&user) {
+            return false;
+        }
+        shares.insert(user, now + 10_000);
+        true
     }
 
     pub fn cache(&self) -> MutexGuard<'_, Cache> {

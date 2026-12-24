@@ -1,5 +1,7 @@
 //! A first-party Activity pilot. Published pages still run under their separate sandbox policy.
 
+mod share;
+
 use std::time::Duration;
 
 use base64::Engine as _;
@@ -88,9 +90,11 @@ async fn serve_inner(app: &App, request: Request) -> Result<Reply, String> {
                 Ok(entry) => entry,
                 Err(status) => return Ok(failure(status, "Invalid Discord sign-in")),
             };
-            let (code, verifier, requested) = match entry {
-                Entry::Web { code, verifier, site } if web && verifier.len() == 43 && opaque(&verifier) && site_id(&site) => (code, Some(verifier), Some(site)),
-                Entry::Activity { code, site } if activity && site.as_deref().is_none_or(site_id) => (code, None, site),
+            let (code, verifier, requested, instance) = match entry {
+                Entry::Web { code, verifier, site } if web && verifier.len() == 43 && opaque(&verifier) && site_id(&site) => {
+                    (code, Some(verifier), Some(site), None)
+                }
+                Entry::Activity { code, site, instance } if activity && site.as_deref().is_none_or(site_id) => (code, None, site, instance),
                 _ => return Ok(failure(Status::BAD_REQUEST, "Invalid Discord sign-in")),
             };
             if code.is_empty() || code.len() > 512 || !opaque(&code) {
@@ -114,9 +118,13 @@ async fn serve_inner(app: &App, request: Request) -> Result<Reply, String> {
             if activity {
                 // Only the trusted launcher receives this; it passes it to Discord's SDK in memory.
                 session["accessToken"] = json!(identity.token);
+                if let Some(instance) = instance.as_deref().filter(|id| share::valid_instance(id)) {
+                    session["shareToken"] = json!(share::token(sites, &game, identity.user, instance, now() / 1000));
+                }
             }
             json_reply(&session)
         }
+        (Method::POST, "/api/discord-share") if activity => share::request(app, sites, application, guild, request.body).await?,
         _ => missing(),
     })
 }
@@ -125,7 +133,7 @@ async fn serve_inner(app: &App, request: Request) -> Result<Reply, String> {
 #[serde(tag = "entry", rename_all = "lowercase", deny_unknown_fields)]
 enum Entry {
     Web { code: String, verifier: String, site: String },
-    Activity { code: String, site: Option<String> },
+    Activity { code: String, site: Option<String>, instance: Option<String> },
 }
 
 struct Identity {

@@ -51,3 +51,19 @@ main > * { grid-area: 1 / 1; }
 
 #game[data-loading] { visibility: hidden; }
 [hidden] { display: none !important; }
+
+#share-preview {
+  box-sizing: border-box;
+  inline-size: min(25rem, calc(100% - 2rem));
+  max-block-size: calc(100% - 6rem);
+  background: var(--imp-color-surface);
+  color: var(--imp-color-ink);
+  border: 1px solid var(--imp-color-line);
+  border-radius: 1rem;
+  padding: var(--imp-space-4);
+}
+
+#share-preview::backdrop { background: rgb(0 0 0 / 55%); }
+#share-preview p { margin: 0; }
+#share-message { white-space: pre-wrap; overflow-wrap: anywhere; }
+.share-actions { display: flex; justify-content: end; flex-wrap: wrap; gap: var(--imp-space-2); }

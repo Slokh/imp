@@ -30,6 +30,7 @@ const guild = {
     channel('10', 'general'),
     channel('12', 'random'),
     channel('11', 'mods', [{ id: '1', type: 0, allow: '0', deny: VIEW.toString() }, { id: '5', type: 0, allow: VIEW.toString(), deny: '0' }]),
+    ...(mode === 'arcade' ? [channel('13', 'read-only', [{ id: '102', type: 1, allow: '0', deny: SEND.toString() }])] : []),
   ],
   threads: [],
   members: [member(bot), member(sam, ['5']), member(alex)],
@@ -82,6 +83,17 @@ const server = http.createServer((request, response) => {
       if (id) return json(response, { id, username: 'player', global_name: 'Player', avatar: id === '102' ? fixtureAvatar : null })
       response.writeHead(401)
       return response.end('{}')
+    }
+    if (mode === 'arcade' && url.startsWith('/applications/900/activity-instances/')) {
+      const instance = url.split('/').at(-1)
+      const location = {
+        'i-current': { kind: 'gc', guild_id: '1', channel_id: '10', users: ['101', '102'] },
+        'i-other-player': { kind: 'gc', guild_id: '1', channel_id: '10', users: ['101'] },
+        'i-wrong-server': { kind: 'gc', guild_id: '2', channel_id: '10', users: ['102'] },
+        'i-readonly': { kind: 'gc', guild_id: '1', channel_id: '13', users: ['102'] },
+      }[instance]
+      if (!location) return (response.writeHead(404), response.end('{}'))
+      return json(response, { application_id: '900', instance_id: instance, location, users: location.users })
     }
     if (mode === 'arcade' && /^\/guilds\/1\/members\/(101|102|777)$/.test(url)) {
       const user = url.endsWith('101') ? sam : url.endsWith('102') ? alex : null
@@ -516,7 +528,7 @@ async function arcade(dispatch) {
   check('a non-member cannot sign in to the pilot', (await browser('visitor')).status === 403)
   check('an unknown site cannot get a player grant', (await browser('alex', 'a'.repeat(22))).status === 404)
   const signed = await browser('alex')
-  check('web gets a grant for the generated site but not a Discord token', signed.status === 200 && JSON.parse(signed.data).site === site && !('accessToken' in JSON.parse(signed.data)))
+  check('web gets a grant for the generated site but not a Discord token', signed.status === 200 && JSON.parse(signed.data).site === site && !('accessToken' in JSON.parse(signed.data)) && !('shareToken' in JSON.parse(signed.data)))
   const grant = JSON.parse(signed.data).grant
   check('trusted launcher can offer a profile without sending an account ID or credentials',
     JSON.stringify(JSON.parse(signed.data).profile) === JSON.stringify({ avatarUrl: null, displayName: 'Arcade Player', username: 'player' }))
@@ -580,6 +592,48 @@ async function arcade(dispatch) {
     (await shareLink('embedded-visitor', site)).status === 403 &&
     (await shareLink('embedded-sam', 'a'.repeat(22))).status === 404 &&
     (await shareLink('embedded-sam', 'invalid')).status === 400)
+
+  const joined = async (instance) => JSON.parse((await request('/api/session', {
+    origin: discord, value: { entry: 'activity', code: 'embedded-alex', site, instance },
+  })).data).shareToken
+  const shareToken = await joined('i-current')
+  const previewShare = (token, origin = discord) => request('/api/discord-share', { origin, value: { action: 'preview', token } })
+  const previewCard = await previewShare(shareToken)
+  const beforeShare = sent.length
+  check('share previews the Imprint title and verified Discord destination without posting',
+    previewCard.status === 200 && isDeepStrictEqual(JSON.parse(previewCard.data), { title: 'Toy', channel: '10', channelName: 'general' }))
+  check('only the Activity launcher can preview: not a browser, game grant, or another player’s instance',
+    (await previewShare(shareToken, web)).status === 404 &&
+    (await previewShare(shareToken, 'null')).status === 404 &&
+    (await previewShare(activityGrant)).status === 401 &&
+    (await previewShare(await joined('i-other-player'))).status === 403 &&
+    (await previewShare(await joined('i-wrong-server'))).status === 403 &&
+    (await previewShare(await joined('i-readonly'))).status === 403)
+  const postShare = (channel, message) => request('/api/discord-share', {
+    origin: discord, value: { action: 'post', token: shareToken, channel, message, nonce: 's'.repeat(22) },
+  })
+  check('a caller cannot redirect the share or post an oversized recap',
+    (await postShare('12', 'A score')).status === 403 && (await postShare('10', 'x'.repeat(401))).status === 400 && sent.length === beforeShare)
+  const posted = await postShare('10', 'Scored 4')
+  const card = sent.at(-1)
+  const [sharedPlay, sharedBrowser] = card.components?.[0]?.components || []
+  check('one confirmed share posts the game-specific card to the current channel without pings',
+    posted.status === 200 && JSON.parse(posted.data).shared && sent.length === beforeShare + 1 &&
+    byId.get(card.id)?.channel_id === '10' && card.content === '**Toy**\nScored 4\n-# Shared by <@102>' &&
+    card.allowed_mentions.parse.length === 0 && card.enforce_nonce === true &&
+    sharedPlay?.label === 'Play' && sharedPlay.custom_id === play.custom_id && sharedBrowser?.label === 'Browser' && sharedBrowser.url === url.href)
+  check('repeat taps are rate limited', (await postShare('10', 'Repeat')).status === 429 && sent.length === beforeShare + 1)
+  const beforePress = answers.length
+  dispatch('INTERACTION_CREATE', {
+    id: nextId(), application_id: '900', token: 'token', version: 1, guild_id: '1', channel_id: '10', type: 3,
+    channel: { id: '10', type: 0 }, member: { ...member(sam), permissions: '0' }, message: byId.get(card.id),
+    locale: 'en-US', guild_locale: 'en-US', app_permissions: '0', entitlements: [], authorizing_integration_owners: {}, context: 0,
+    data: { component_type: 2, custom_id: sharedPlay.custom_id, id: 1 },
+  })
+  await until(() => answers.length > beforePress, 5_000)
+  const fromCard = await request('/api/session', { origin: discord, value: { entry: 'activity', code: 'embedded-sam' } })
+  check('the shared card’s Play button launches the correct Discord Activity',
+    answers.at(-1).type === 12 && fromCard.status === 200 && JSON.parse(fromCard.data).site === site)
   out({ done: true })
   process.exit(0)
 }

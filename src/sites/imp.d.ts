@@ -27,7 +27,7 @@ interface ImpSDK {
   saveProgress(value: ImpJson): Promise<true>;
   /** True inside a signed-in Discord Activity, not in the standalone browser view. */
   readonly canShare: boolean;
-  /** From a click/tap, open Discord’s composer with a message (1–400 chars) and links to this Imprint in Discord and the browser. Returns whether it was shared. */
+  /** From a click/tap, preview a game card with a message (1–400 chars). Confirm to post it in the current Discord channel. Returns whether it was posted. */
   share(message: string): Promise<boolean>;
 }
 

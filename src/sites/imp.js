@@ -10,7 +10,7 @@
   const grant = fragment.get('imp');
   let profile = null;
   const framedGame = grant && parts[1] === '_game' && window.parent !== window;
-  const canShare = Boolean(framedGame && /^\d+\.discordsays\.com$/.test(page.hostname));
+  const canShare = Boolean(framedGame && fragment.get('share') === '1' && /^\d+\.discordsays\.com$/.test(page.hostname));
 
   if (framedGame) {
     const channel = new MessageChannel();
@@ -52,7 +52,7 @@
     return new Promise((resolve, reject) => {
       const channel = new MessageChannel();
       const close = () => { clearTimeout(timer); channel.port1.close(); };
-      const timer = setTimeout(() => { close(); reject(new Error('Discord’s composer did not respond.')); }, 120_000);
+      const timer = setTimeout(() => { close(); reject(new Error('The share didn’t finish.')); }, 120_000);
       channel.port1.onmessage = ({ data }) => {
         close();
         if (typeof data?.error === 'string') reject(new Error(data.error));

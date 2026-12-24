@@ -257,6 +257,10 @@ impl Rest {
         }
     }
 
+    pub async fn activity_instance(&self, application: Id, instance: &str) -> Result<Value> {
+        self.get(&format!("/applications/{application}/activity-instances/{instance}")).await
+    }
+
     pub async fn member(&self, guild: Id, user: Id) -> Result<Value> {
         self.get(&format!("/guilds/{guild}/members/{user}")).await
     }
