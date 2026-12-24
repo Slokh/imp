@@ -19,7 +19,7 @@ use crate::{
 };
 
 const DOMAIN: &str = "imp.house";
-const MAX_BYTES: usize = 4 * 1024 * 1024;
+const MAX_BYTES: usize = 20 * 1024 * 1024;
 const MAX_ENTRIES: usize = 128;
 const GRANT_LIFETIME: Duration = Duration::from_secs(60 * 60 * 12);
 
@@ -220,7 +220,7 @@ async fn snapshot(workspace: &nanocode_workspace::Workspace, root: &str, folder:
                     let data = workspace.read(format!("{absolute}/{path}").as_bytes()).await?.ok_or("File changed during publish")?;
                     bytes += data.len();
                     if bytes > MAX_BYTES {
-                        return Err("A published version can be at most 4 MiB".into());
+                        return Err(format!("A published version can be at most {} MiB", MAX_BYTES >> 20));
                     }
                     out.insert(path, BASE64.encode(data));
                 }
@@ -237,6 +237,24 @@ async fn snapshot(workspace: &nanocode_workspace::Workspace, root: &str, folder:
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn snapshot_caps_the_whole_version_at_twenty_mebibytes() {
+        nanocode_sync::block_on(async {
+            let root = "/imp/1/test";
+            let workspace = crate::workspace::start(std::sync::Arc::new(nanocode_workspace_fs::MemStore::new()), std::path::Path::new(root)).unwrap();
+            let html = b"<!doctype html>";
+            let cap = 20 * 1024 * 1024;
+            workspace.write(b"/imp/1/test/site/index.html", html).await.unwrap();
+            workspace.write(b"/imp/1/test/site/generated.bin", &vec![42; cap - html.len()]).await.unwrap();
+            let (files, bytes) = snapshot(&workspace, root, "site").await.unwrap();
+            assert_eq!(bytes, cap);
+            assert_eq!(files.len(), 2);
+            drop(files);
+            workspace.write(b"/imp/1/test/site/one-more.txt", b"!").await.unwrap();
+            assert_eq!(snapshot(&workspace, root, "site").await.unwrap_err(), "A published version can be at most 20 MiB");
+        });
+    }
 
     #[test]
     fn grants_expire_and_belong_to_one_site_and_player() {

@@ -735,6 +735,18 @@ async function arcade(dispatch) {
   fixtureBlockedMember = true
   check('a departed member cannot reuse their catalog session', (await catalog(cookie)).status === 403)
   fixtureBlockedMember = false
+  // Seed a synthetic large document directly; the canned shell need not generate megabytes of padding.
+  const start = '<!doctype html><!--', tail = '--><p>complete</p>'
+  const pad = 20 * 1024 * 1024 - Buffer.byteLength(start + tail)
+  execFileSync('psql', [process.env.DATABASE_URL, '-v', 'ON_ERROR_STOP=1', '-qc',
+    "UPDATE imp.site_versions SET files = jsonb_set(files, '{index.html}', to_jsonb(rtrim(translate(replace(encode(convert_to('" +
+    start + "' || repeat('A', " + pad + ") || '" + tail + "', 'UTF8'), 'base64'), chr(10), ''), '+/', '-_'), '=')))" +
+    " WHERE site='" + site + "' AND version=(SELECT max(version) FROM imp.site_versions WHERE site='" + site + "')"])
+  const largePage = await request(root)
+  const helper = '<script src="/imp.js" data-version="4"></script>'
+  check('the Discord Activity serves a complete 20 MiB document with its helper',
+    largePage.status === 200 && largePage.data.startsWith('<!doctype html>' + helper + '<!--') &&
+    largePage.data.endsWith(tail) && Buffer.byteLength(largePage.data) === 20 * 1024 * 1024 + helper.length)
   out({ done: true })
   process.exit(0)
 }
