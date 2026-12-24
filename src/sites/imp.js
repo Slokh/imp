@@ -9,15 +9,18 @@
   const fragment = new URLSearchParams(page.hash.slice(1));
   const grant = fragment.get('imp');
   let profile = null;
+  const framedGame = grant && parts[1] === '_game' && window.parent !== window;
+  const canShare = Boolean(framedGame && /^\d+\.discordsays\.com$/.test(page.hostname));
 
-  if (grant && parts[1] === '_game' && window.parent !== window) {
+  if (framedGame) {
     const channel = new MessageChannel();
     channel.port1.onmessage = ({ data }) => {
       const next = data && typeof data.displayName === 'string' && typeof data.username === 'string'
         ? Object.freeze({
           displayName: data.displayName,
           username: data.username,
-          avatarUrl: typeof data.avatarUrl === 'string' && data.avatarUrl.startsWith('data:image/png;base64,') ? data.avatarUrl : null
+          avatarUrl: typeof data.avatarUrl === 'string' && data.avatarUrl.startsWith(base + '/_imp/avatar/') &&
+            /^[A-Za-z0-9_-]{43}$/.test(data.avatarUrl.slice((base + '/_imp/avatar/').length)) ? data.avatarUrl : null
         })
         : null;
       if (!profile && !next) return;
@@ -40,6 +43,25 @@
     return reply.json();
   }
 
+  async function share(message) {
+    if (!canShare) throw new Error('Open this Imprint as a Discord Activity to share it.');
+    if (typeof message !== 'string' || !message.trim() || message.trim().length > 400) {
+      throw new Error('Use a message between 1 and 400 characters.');
+    }
+    if (navigator.userActivation && !navigator.userActivation.isActive) throw new Error('Use the Share button to open Discord’s composer.');
+    return new Promise((resolve, reject) => {
+      const channel = new MessageChannel();
+      const close = () => { clearTimeout(timer); channel.port1.close(); };
+      const timer = setTimeout(() => { close(); reject(new Error('Discord’s composer did not respond.')); }, 120_000);
+      channel.port1.onmessage = ({ data }) => {
+        close();
+        if (typeof data?.error === 'string') reject(new Error(data.error));
+        else resolve(data?.shared === true);
+      };
+      window.parent.postMessage({ type: 'imp:share', grant, message: message.trim() }, page.origin, [channel.port2]);
+    });
+  }
+
   window.imp = Object.freeze({
     me: grant ? (grant.split('.')[1] || null) : null,
     get profile() { return profile; },
@@ -47,7 +69,9 @@
     set: (key, value) => state('set', key, value),
     list: () => state('list'),
     loadProgress: () => state('load_progress'),
-    saveProgress: value => state('save_progress', undefined, value)
+    saveProgress: value => state('save_progress', undefined, value),
+    canShare,
+    share
   });
 
   let last = 0;

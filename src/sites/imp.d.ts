@@ -6,7 +6,7 @@ type ImpJson = null | boolean | number | string | ImpJson[] | { [key: string]: I
 interface ImpProfile {
   readonly displayName: string;
   readonly username: string;
-  /** Small PNG data URL, or null. Does not contain the Discord account ID. */
+  /** Short, site-local PNG URL, or null. Store the URL, not the image. */
   readonly avatarUrl: string | null;
 }
 
@@ -25,6 +25,10 @@ interface ImpSDK {
   loadProgress(): Promise<ImpJson>;
   /** Replaces this player's save (up to 4096 UTF-8 JSON bytes); null clears it. */
   saveProgress(value: ImpJson): Promise<true>;
+  /** True inside a signed-in Discord Activity, not in the standalone browser view. */
+  readonly canShare: boolean;
+  /** From a click/tap, open Discord’s composer with a message (1–400 chars) and this Activity's link. Returns whether it was shared. */
+  share(message: string): Promise<boolean>;
 }
 
 // All state calls need a player grant and reject with Error on failure.

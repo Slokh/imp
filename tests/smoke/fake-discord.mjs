@@ -57,6 +57,7 @@ const edits = []
 const deferred = []
 const commands = []
 const events = new Map()
+let fixtureAvatar = null
 const server = http.createServer((request, response) => {
   let body = ''
   request.on('data', (chunk) => (body += chunk))
@@ -78,7 +79,7 @@ const server = http.createServer((request, response) => {
     }
     if (mode === 'arcade' && url === '/users/@me') {
       const id = { 'Bearer fixture-alex': '102', 'Bearer fixture-sam': '101', 'Bearer fixture-visitor': '777' }[request.headers.authorization]
-      if (id) return json(response, { id, username: 'player', global_name: 'Player', avatar: null })
+      if (id) return json(response, { id, username: 'player', global_name: 'Player', avatar: id === '102' ? fixtureAvatar : null })
       response.writeHead(401)
       return response.end('{}')
     }
@@ -516,10 +517,24 @@ async function arcade(dispatch) {
   const grant = JSON.parse(signed.data).grant
   check('trusted launcher can offer a profile without sending an account ID or credentials',
     JSON.stringify(JSON.parse(signed.data).profile) === JSON.stringify({ avatarUrl: null, displayName: 'Arcade Player', username: 'player' }))
+  // Prime a synthetic cached image so the fixture never calls Discord's real CDN.
+  const player = grant.split('.')[1]
+  check('site and player IDs can identify a cached avatar', /^[A-Za-z0-9_-]{43}$/.test(player))
+  fixtureAvatar = 'a'.repeat(32)
+  const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aMioAAAAASUVORK5CYII=', 'base64').toString('base64url')
+  execFileSync('psql', [process.env.DATABASE_URL, '-v', 'ON_ERROR_STOP=1', '-qc',
+    `INSERT INTO imp.site_avatars (site, player, avatar_hash, image) VALUES ('${site}', '${player}', '${fixtureAvatar}', '${png}')`])
+  const avatarProfile = JSON.parse((await browser('alex')).data).profile
+  const avatar = await request(avatarProfile.avatarUrl)
+  check('leaderboard avatars use short site-local URLs rather than putting image bytes into state',
+    avatarProfile.avatarUrl === root + '_imp/avatar/' + player && avatarProfile.avatarUrl.length < 100 &&
+    avatar.status === 200 && avatar.headers['content-type'] === 'image/png' && avatar.data.startsWith('�PNG') &&
+    (await request(root + '_imp/avatar/' + 'a'.repeat(43))).status === 404 &&
+    (await request(root + '_imp/avatar/invalid')).status === 404)
   const declarations = await request('/imp.d.ts')
   check('SDK declarations are fetchable as plain text',
     declarations.status === 200 && declarations.headers['content-type'].startsWith('text/plain') &&
-    declarations.data.includes('readonly me: string | null') && declarations.data.includes('Promise<true>'))
+    declarations.data.includes('readonly me: string | null') && declarations.data.includes('share(message: string): Promise<boolean>'))
   const webWrite = await request(state, { grant, value: { op: 'set', key: 'score', value: 4 } })
   check('web player can write shared game state', webWrite.status === 200)
   const progress = { revision: 1, level: 2, remaining: 3 }
@@ -554,6 +569,14 @@ async function arcade(dispatch) {
     JSON.parse((await request(state, { grant, value: { op: 'get', key: 'score' } })).data) === 4)
   const noLaunch = await request('/api/session', { origin: discord, value: { entry: 'activity', code: 'embedded-sam' } })
   check('an Activity join without a game click cannot open another player’s game', noLaunch.status === 404)
+  const shareLink = (code, target) => request('/api/session', { origin: discord, value: { entry: 'activity', code, site: target } })
+  const fromLink = await shareLink('embedded-sam', site)
+  check('a shared Activity link opens the right Imprint without pressing the original Play button',
+    fromLink.status === 200 && JSON.parse(fromLink.data).site === site && JSON.parse(fromLink.data).grant.split('.')[1] === other.split('.')[1])
+  check('shared links still need a server member and an existing Activity',
+    (await shareLink('embedded-visitor', site)).status === 403 &&
+    (await shareLink('embedded-sam', 'a'.repeat(22))).status === 404 &&
+    (await shareLink('embedded-sam', 'invalid')).status === 400)
   out({ done: true })
   process.exit(0)
 }

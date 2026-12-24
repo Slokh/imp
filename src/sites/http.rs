@@ -296,6 +296,16 @@ pub(super) async fn arcade_game(app: &App, request: Request, guild: crate::disco
     if !arcade::site_id(site) || app.db().site_open(&guild.to_string(), site).await?.is_none() {
         return Ok(missing());
     }
+    if let Some(player) = rest.strip_prefix("_imp/avatar/") {
+        if !matches!(request.method, Method::GET | Method::HEAD) || !arcade::player_id(player) {
+            return Ok(missing());
+        }
+        let Some((_, image)) = app.db().site_avatar(site, player).await? else { return Ok(missing()) };
+        let bytes = BASE64.decode(image).map_err(|error| error.to_string())?;
+        let mut response = reply(Status::OK, "image/png", bytes);
+        response.headers.insert("cache-control", HeaderValue::from_static("private, max-age=300"));
+        return Ok(response);
+    }
     let relative = format!("/game/{rest}");
     let Some(route) = route(&relative) else { return Ok(missing()) };
     let mut response = serve_site(app, request, &path, route, Source::Game(site)).await?;
