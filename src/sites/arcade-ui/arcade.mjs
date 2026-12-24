@@ -2,9 +2,7 @@ const button = document.getElementById('sign-in');
 const status = document.getElementById('status');
 const game = document.getElementById('game');
 const launcher = document.getElementById('launcher');
-const notice = document.getElementById('profile-notice');
 let launch;
-let awaitingPlay;
 window.addEventListener('message', event => {
   // The game has an opaque origin. Check its frame and grant before accepting a private port.
   if (!launch || event.source !== game.contentWindow || event.origin !== 'null' ||
@@ -46,7 +44,6 @@ function openGame({ site: id, grant, profile }, revision) {
 function requireSignIn() {
   if (!siteId(site)) throw new Error('Open a published game from Discord.');
   status.textContent = 'Sign in with Discord to play.';
-  notice.hidden = false;
   button.hidden = false;
 }
 
@@ -94,21 +91,12 @@ async function activityGame() {
   if (!code) throw new Error('Discord didn’t authorize the Activity.');
   const session = await api('session', { entry: 'activity', code });
   await sdk.commands.authenticate({ access_token: session.accessToken });
-  if (session.disclosed) return openGame(session);
-  // A card posted before the disclosure still works, but explains sharing before opening.
-  awaitingPlay = session;
-  status.textContent = '';
-  notice.hidden = false;
-  button.textContent = 'Play';
-  button.hidden = false;
+  openGame(session);
 }
 
 button.addEventListener('click', async () => {
   button.disabled = true;
-  try {
-    if (awaitingPlay) openGame(awaitingPlay);
-    else await signIn();
-  } catch (error) {
+  try { await signIn(); } catch (error) {
     status.textContent = error.message;
     button.disabled = false;
   }

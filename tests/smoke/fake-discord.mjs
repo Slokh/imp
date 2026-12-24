@@ -467,11 +467,9 @@ async function arcade(dispatch) {
   const reply = await publish('publish-revision as an activity', basic)
   const [play, webLink] = reply.components[0].components
   const url = new URL(webLink.url)
-  const site = play.custom_id.split(':').at(-1)
-  const profileNotice = 'Playing shares your Discord display name, username, and avatar with this game.'
-  check('Activity cards describe profile sharing next to Play and a direct Browser link',
-    play.label === 'Play' && play.custom_id.startsWith('arcade:disclosed:') && /^[A-Za-z0-9_-]{22}$/.test(site) &&
-    reply.content.includes(profileNotice) && !basic.content.includes(profileNotice) &&
+  const site = play.custom_id.split(':')[1]
+  check('opting an existing game into Activities adds Play and a direct Browser link',
+    play.label === 'Play' && play.custom_id.startsWith('arcade:') && /^[A-Za-z0-9_-]{22}$/.test(site) &&
     webLink.label === 'Browser' && webLink.style === 5 && url.href === plain.href && !url.hash)
   const canonical = await request(url.pathname, { host: url.hostname })
   const archive = await request('/toy/v/1/', { host: url.hostname })
@@ -484,8 +482,7 @@ async function arcade(dispatch) {
     !canonical.data.includes('<p>revision</p>'))
   const login = await request('/?site=' + site)
   check('the browser launcher starts without loading a game frame',
-    login.status === 200 && login.data.includes('>Continue</button>') && login.data.includes(profileNotice) &&
-    !login.data.includes('type="checkbox"') &&
+    login.status === 200 && login.data.includes('>Continue</button>') && !login.data.includes('type="checkbox"') &&
     /<iframe [^>]* hidden><\/iframe>/.test(login.data) && !/<iframe [^>]*src=/.test(login.data))
   const updated = await publish('publish-revision', reply)
   check('republishing keeps the Activity choice and Browser URL',
@@ -496,18 +493,14 @@ async function arcade(dispatch) {
   check('the Activity mount reuses generated files and keeps them sandboxed', shell.status === 200 && shell.data.includes('<p>revision</p>') &&
     shell.headers['content-security-policy'].includes('sandbox allow-scripts') && !shell.headers['content-security-policy'].includes('allow-same-origin') &&
     (await request(root + 'game.js')).status === 200)
-  const press = async (user, custom_id) => {
-    const before = answers.length
-    dispatch('INTERACTION_CREATE', {
-      id: nextId(), application_id: '900', token: 'token', version: 1, guild_id: '1', channel_id: '10', type: 3,
-      channel: { id: '10', type: 0 }, member: { ...member(user), permissions: '0' }, message: byId.get(reply.id),
-      locale: 'en-US', guild_locale: 'en-US', app_permissions: '0', entitlements: [], authorizing_integration_owners: {}, context: 0,
-      data: { component_type: 2, custom_id, id: 1 },
-    })
-    await until(() => answers.length > before, 5_000)
-    return answers[before]
-  }
-  check('Play launches the selected Activity directly', (await press(alex, play.custom_id)).type === 12)
+  dispatch('INTERACTION_CREATE', {
+    id: nextId(), application_id: '900', token: 'token', version: 1, guild_id: '1', channel_id: '10', type: 3,
+    channel: { id: '10', type: 0 }, member: { ...member(alex), permissions: '0' }, message: byId.get(reply.id),
+    locale: 'en-US', guild_locale: 'en-US', app_permissions: '0', entitlements: [], authorizing_integration_owners: {}, context: 0,
+    data: { component_type: 2, custom_id: play.custom_id, id: 1 },
+  })
+  await until(() => answers.length === 1, 5_000)
+  check('Play launches the selected Activity directly', answers[0].type === 12)
   const state = root + '_imp/state'
   check('anonymous visitors cannot write shared state', (await request(state, { value: { op: 'set', key: 'score', value: 4 } })).status === 401)
   const browser = (name, target = site) => request('/api/session', { value: { entry: 'web', code: 'web-' + name, verifier: 'a'.repeat(43), site: target } })
@@ -527,16 +520,13 @@ async function arcade(dispatch) {
   const embedded = await request('/api/session', { origin: discord, value: { entry: 'activity', code: 'embedded-alex' } })
   check('Activity opens the site linked on the correct Discord reply',
     embedded.status === 200 && JSON.parse(embedded.data).site === site && JSON.parse(embedded.data).accessToken === 'fixture-alex' &&
-    JSON.parse(embedded.data).disclosed === true)
+    JSON.parse(embedded.data).profile?.displayName === 'Arcade Player')
   const activityGrant = JSON.parse(embedded.data).grant
   const shared = await request(state, { origin: 'null', grant: activityGrant, value: { op: 'get', key: 'score' } })
   check('both surfaces share state and expose the same imp.me for the same Discord account',
     shared.status === 200 && JSON.parse(shared.data) === 4 && activityGrant.split('.')[1] === grant.split('.')[1])
   const noLaunch = await request('/api/session', { origin: discord, value: { entry: 'activity', code: 'embedded-sam' } })
   check('an Activity join without a game click cannot open another player’s game', noLaunch.status === 404)
-  check('an older Play card can still launch the Activity', (await press(sam, 'arcade:' + site)).type === 12)
-  const legacy = await request('/api/session', { origin: discord, value: { entry: 'activity', code: 'embedded-sam' } })
-  check('an older card leaves the disclosure to the launcher', legacy.status === 200 && JSON.parse(legacy.data).disclosed === false)
   out({ done: true })
   process.exit(0)
 }

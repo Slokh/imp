@@ -14,12 +14,6 @@ use crate::{
     discord::{Cache, Id, Rest, cache::Readable, rest::File},
 };
 
-struct ArcadeLaunch {
-    site: String,
-    expires: i64,
-    disclosed: bool,
-}
-
 pub struct App {
     pub cache: Mutex<Cache>,
     pub config: Config,
@@ -30,7 +24,7 @@ pub struct App {
     pub store: Arc<dyn Store>,
     pub web: Arc<crate::web::Web>,
     pub sites: OnceLock<crate::sites::Sites>,
-    arcade_launches: Mutex<HashMap<Id, ArcadeLaunch>>,
+    arcade_launches: Mutex<HashMap<Id, (String, i64)>>,
     pub images: Option<crate::image::Images>,
     /// Paid outside APIs, when the maintainer connected Mercator (mercator.rs).
     pub mercator: OnceLock<crate::mercator::Mercator>,
@@ -158,21 +152,21 @@ impl App {
     }
 
     /// Discord's Activity callback launches the app, but doesn't pass the selected game.
-    pub fn arcade_launch(&self, user: Id, site: &str, disclosed: bool) -> bool {
+    pub fn arcade_launch(&self, user: Id, site: &str) -> bool {
         let now = crate::agent::now();
         let mut launches = self.arcade_launches.lock().expect("arcade launches lock");
-        launches.retain(|_, launch| launch.expires > now);
+        launches.retain(|_, (_, expires)| *expires > now);
         if launches.len() >= 128 && !launches.contains_key(&user) {
             return false;
         }
-        launches.insert(user, ArcadeLaunch { site: site.to_owned(), expires: now + 180_000, disclosed });
+        launches.insert(user, (site.to_owned(), now + 180_000));
         true
     }
 
-    pub fn arcade_game(&self, user: Id) -> Option<(String, bool)> {
+    pub fn arcade_game(&self, user: Id) -> Option<String> {
         let now = crate::agent::now();
         let launches = self.arcade_launches.lock().expect("arcade launches lock");
-        launches.get(&user).filter(|launch| launch.expires > now).map(|launch| (launch.site.clone(), launch.disclosed))
+        launches.get(&user).filter(|(_, expires)| *expires > now).map(|(site, _)| site.clone())
     }
 
     pub fn cache(&self) -> MutexGuard<'_, Cache> {

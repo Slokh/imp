@@ -18,7 +18,6 @@ use crate::{agent::now, app::App, discord::Id};
 
 pub const HOST: &str = "arcade.imp.house";
 pub const WEB: &str = "https://arcade.imp.house";
-pub const PROFILE_NOTICE: &str = "Playing shares your Discord display name, username, and avatar with this game.";
 const TIMEOUT: Duration = Duration::from_secs(5);
 
 pub fn enabled(app: &App) -> bool {
@@ -98,19 +97,18 @@ async fn serve_inner(app: &App, request: Request) -> Result<Reply, String> {
             let Ok(Ok(member)) = timeout(TIMEOUT, app.rest.member(guild, identity.user)).await else {
                 return Ok(failure(Status::FORBIDDEN, "Only members of the Discord server can play together."));
             };
-            let Some((game, disclosed)) = requested.map(|site| (site, true)).or_else(|| app.arcade_game(identity.user)) else {
+            let Some(game) = requested.or_else(|| app.arcade_game(identity.user)) else {
                 return Ok(failure(Status::NOT_FOUND, "Use Play in Discord on a game published by imp."));
             };
-            if app.db().site_open(&guild.to_string(), &game).await?.is_none() {
+            let Some(site) = app.db().site_open(&guild.to_string(), &game).await? else {
                 return Ok(failure(Status::NOT_FOUND, "That game isn't available."));
-            }
+            };
             let (_, grant) = sites.grant(&game, identity.user, now() / 1000);
-            let profile = player_profile(&identity, &member).await;
+            let profile = if site.activity { player_profile(&identity, &member).await } else { None };
             let mut session = json!({ "site": game, "grant": grant, "profile": profile });
             if activity {
                 // Only the trusted launcher receives this; it passes it to Discord's SDK in memory.
                 session["accessToken"] = json!(identity.token);
-                session["disclosed"] = json!(disclosed);
             }
             json_reply(&session)
         }

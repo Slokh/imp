@@ -83,7 +83,7 @@ fn button(style: u8, label: &str, custom_id: String) -> Value {
 pub fn open_site_row(site: &crate::sites::db::Site, activity_available: bool) -> Value {
     let activity = site.activity && activity_available;
     let link = json!({ "type": 2, "style": 5, "label": if activity { "Browser" } else { "Open" }, "url": crate::sites::url(site) });
-    if activity { row(&[button(1, "Play", format!("arcade:disclosed:{}", site.id)), link]) } else { row(&[link]) }
+    if activity { row(&[button(1, "Play", format!("arcade:{}", site.id)), link]) } else { row(&[link]) }
 }
 
 fn row(buttons: &[Value]) -> Value {
@@ -410,15 +410,13 @@ async fn pressed(agents: &Arc<Agents>, used: &Used<'_>, message: Id, text: &str,
     let (name, rest) = custom_id.split_once(':').unwrap_or((custom_id, ""));
     match name {
         "arcade" => {
-            // Old cards did not tell players about sharing. The launcher asks on those only.
-            let (rest, disclosed) = rest.strip_prefix("disclosed:").map_or((rest, false), |site| (site, true));
             if !crate::sites::arcade::available(used.app, used.guild)
                 || !crate::sites::arcade::site_id(rest)
                 || !matches!(used.app.db().site_open(&used.guild.to_string(), rest).await, Ok(Some(_)))
             {
                 return used.say("That game isn't available in the Arcade.").await;
             }
-            if !used.app.arcade_launch(used.user, rest, disclosed) {
+            if !used.app.arcade_launch(used.user, rest) {
                 return used.say("The Arcade is busy. Try again.").await;
             }
             used.respond(&json!({ "type": 12 })).await;
