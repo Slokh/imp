@@ -58,6 +58,7 @@ async fn serve_inner(app: &App, request: Request) -> Result<Reply, String> {
         let asset = match path {
             "/" | "/oauth/callback" => Some(("text/html; charset=utf-8", include_str!("arcade-ui/index.html"))),
             "/arcade.css" => Some(("text/css; charset=utf-8", include_str!("arcade-ui/arcade.css"))),
+            "/imprint-mark.svg" => Some(("image/svg+xml", include_str!("../../apps/stylebook/public/imp-mark.svg"))),
             "/arcade.mjs" => Some(("text/javascript; charset=utf-8", include_str!("arcade-ui/arcade.mjs"))),
             "/discord-sdk.mjs" => Some(("text/javascript; charset=utf-8", include_str!("arcade-ui/discord-sdk.mjs"))),
             "/robots.txt" => Some(("text/plain", "User-agent: *\nDisallow:\n")),

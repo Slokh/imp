@@ -21,6 +21,12 @@ pub const SCHEMA: &[&str] = &[
         site TEXT NOT NULL REFERENCES sites(id) ON DELETE CASCADE, key TEXT NOT NULL, value JSONB NOT NULL,
         PRIMARY KEY (site, key)
     )",
+    "CREATE TABLE IF NOT EXISTS site_progress (
+        site TEXT NOT NULL REFERENCES sites(id) ON DELETE CASCADE,
+        player TEXT NOT NULL,
+        value JSONB NOT NULL,
+        PRIMARY KEY (site, player)
+    )",
 ];
 
 pub struct Site {
@@ -223,6 +229,36 @@ impl Db {
                               AND ((SELECT count(*) FROM site_state WHERE site=$1) < 64 OR EXISTS (SELECT FROM site_state WHERE site=$1 AND key=$2))
                               ON CONFLICT (site, key) DO UPDATE SET value=EXCLUDED.value RETURNING key",
                         params: vec![id, key, value],
+                    },
+                ],
+            )
+            .await?;
+        Ok(rows.last().is_some_and(|rows| !rows.is_empty()))
+    }
+
+    pub async fn site_progress(&self, id: &str, player: &str) -> Result<Value, String> {
+        let rows = self.query(SqlAccess::Read, "sites.progress", "SELECT value::text FROM site_progress WHERE site=$1 AND player=$2", &[id, player]).await?;
+        rows.first().map_or(Ok(Value::Null), |row| serde_json::from_str(entry(row, 0)).map_err(|e| e.to_string()))
+    }
+
+    pub async fn set_site_progress(&self, id: &str, player: &str, value: &Value) -> Result<bool, String> {
+        if value.is_null() {
+            self.query(SqlAccess::Write, "sites.clear_progress", "DELETE FROM site_progress WHERE site=$1 AND player=$2", &[id, player]).await?;
+            return Ok(true);
+        }
+        let serialized = value.to_string();
+        let rows = self
+            .transaction(
+                "sites.set_progress",
+                &[
+                    SqlStatement { sql: "SELECT pg_advisory_xact_lock(hashtextextended($1, 1754))", params: vec![id] },
+                    SqlStatement {
+                        sql: "INSERT INTO site_progress (site, player, value)
+                              SELECT id, $2, $3::jsonb FROM sites WHERE id=$1
+                              AND ((SELECT count(*) FROM site_progress WHERE site=$1) < 64
+                                   OR EXISTS (SELECT FROM site_progress WHERE site=$1 AND player=$2))
+                              ON CONFLICT (site, player) DO UPDATE SET value=EXCLUDED.value RETURNING player",
+                        params: vec![id, player, &serialized],
                     },
                 ],
             )
