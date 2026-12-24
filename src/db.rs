@@ -197,6 +197,9 @@ const SCHEMA: &[&str] = &[
      )",
     // How a report was dealt with (a PR, or why nothing changed); open while null.
     "ALTER TABLE feedback ADD COLUMN IF NOT EXISTS resolved TEXT",
+    "ALTER TABLE feedback ADD COLUMN IF NOT EXISTS resolved_at BIGINT",
+    "ALTER TABLE feedback ADD COLUMN IF NOT EXISTS related_to BIGINT REFERENCES feedback(id) ON DELETE SET NULL",
+    "CREATE UNIQUE INDEX IF NOT EXISTS feedback_related_request ON feedback (related_to, request_id) WHERE related_to IS NOT NULL",
     "CREATE TABLE IF NOT EXISTS feedback_followups (
         feedback_id BIGINT NOT NULL REFERENCES feedback(id) ON DELETE CASCADE,
         author_id TEXT NOT NULL,
@@ -205,6 +208,17 @@ const SCHEMA: &[&str] = &[
         created_at BIGINT NOT NULL,
         PRIMARY KEY (feedback_id, request_id)
     )",
+    "CREATE OR REPLACE VIEW feedback_activity AS
+        SELECT f.id, f.channel_id, f.author_id, f.request_id, f.text, f.created_at, f.resolved, f.resolved_at, f.related_to,
+               greatest(f.created_at, f.resolved_at, n.last_at) AS updated_at, n.followups
+        FROM feedback f
+        LEFT JOIN LATERAL (
+            SELECT max(created_at) AS last_at,
+                   jsonb_agg(jsonb_build_object('at', to_timestamp(created_at / 1000.0),
+                             'author_id', author_id, 'request_id', request_id, 'text', text)
+                             ORDER BY created_at, request_id) AS followups
+            FROM feedback_followups WHERE feedback_id = f.id
+        ) n ON true",
     // A reply chain's session generation: bumped when its session can't go on (a model refusal
     // or a session that won't resume), so the chain's next turn starts a fresh session.
     "CREATE TABLE IF NOT EXISTS generations (thread TEXT PRIMARY KEY, generation BIGINT NOT NULL)",
@@ -1184,21 +1198,47 @@ impl Db {
         Ok(rows.first().map(|row| text(row, 0)).unwrap_or_default())
     }
 
-    /// Append to an open report in this channel. A replay of the same turn does not duplicate the note.
-    pub async fn append_feedback(&self, id: i64, channel: &str, author: &str, request: &str, report: &str, now: i64) -> Result<Option<String>> {
+    /// Append to an open report; a closed report instead gets a new, related report.
+    /// The lock orders this with resolution, and the same request never adds feedback twice.
+    pub async fn follow_up_feedback(&self, id: i64, channel: &str, author: &str, request: &str, report: &str, now: i64) -> Result<Option<(String, bool)>> {
+        let id = id.to_string();
         let report: String = report.chars().take(ROW_CHARS).collect();
+        let now = now.to_string();
+        let rows = self
+            .transaction(
+                "imp.follow_up_feedback",
+                &[
+                    SqlStatement { sql: "SELECT id::text FROM feedback WHERE id = $1::bigint AND channel_id = $2 FOR UPDATE", params: vec![&id, channel] },
+                    SqlStatement {
+                        sql: "WITH target AS (SELECT id, resolved FROM feedback WHERE id = $1::bigint AND channel_id = $2),
+                              already_noted AS (SELECT 1 FROM feedback_followups n JOIN target t ON n.feedback_id=t.id WHERE n.request_id = $4),
+                              added AS (INSERT INTO feedback_followups (feedback_id, author_id, request_id, text, created_at)
+                                        SELECT id, $3, $4, $5, $6::bigint FROM target WHERE resolved IS NULL ON CONFLICT DO NOTHING),
+                              related AS (INSERT INTO feedback (channel_id, author_id, request_id, text, created_at, related_to)
+                                          SELECT $2, $3, $4, $5, $6::bigint, id FROM target WHERE resolved IS NOT NULL
+                                          AND NOT EXISTS (SELECT 1 FROM already_noted) ON CONFLICT DO NOTHING RETURNING id)
+                              SELECT id::text, 'true' FROM target WHERE resolved IS NULL OR EXISTS (SELECT 1 FROM already_noted)
+                              UNION ALL SELECT id::text, 'false' FROM related
+                              UNION ALL SELECT f.id::text, 'false' FROM feedback f JOIN target t ON f.related_to=t.id WHERE f.request_id=$4",
+                        params: vec![&id, channel, author, request, &report, &now],
+                    },
+                ],
+            )
+            .await?;
+        Ok(rows.last().and_then(|rows| rows.first()).map(|row| (text(row, 0), text(row, 1) == "true")))
+    }
+
+    pub async fn resolve_feedback(&self, id: i64, channel: &str, reason: &str, now: i64) -> Result<bool> {
+        let reason: String = reason.chars().take(ROW_CHARS).collect();
         let rows = self
             .query(
                 SqlAccess::Write,
-                "imp.append_feedback",
-                "WITH target AS (SELECT id FROM feedback WHERE id = $1::bigint AND channel_id = $2 AND resolved IS NULL),
-                      added AS (INSERT INTO feedback_followups (feedback_id, author_id, request_id, text, created_at)
-                                SELECT id, $3, $4, $5, $6::bigint FROM target ON CONFLICT DO NOTHING)
-                 SELECT id::text FROM target",
-                &[&id.to_string(), channel, author, request, &report, &now.to_string()],
+                "imp.resolve_feedback",
+                "UPDATE feedback SET resolved=$3, resolved_at=$4::bigint WHERE id=$1::bigint AND channel_id=$2 AND resolved IS NULL RETURNING id::text",
+                &[&id.to_string(), channel, &reason, &now.to_string()],
             )
             .await?;
-        Ok(rows.first().map(|row| text(row, 0)))
+        Ok(!rows.is_empty())
     }
 
     /// Saves a schedule unless the server already has SCHEDULES; its id, or None when full.
@@ -2029,17 +2069,34 @@ mod tests {
             assert!(!db.end_schedule(&id).await.unwrap());
 
             let report = db.save_feedback("1001", "u1", "r", "search misses threads", 1).await.unwrap();
+            let newer = db.save_feedback("1001", "u1", "s", "second issue", 2).await.unwrap();
             let id = report.parse().unwrap();
-            assert_eq!(db.append_feedback(id, "1002", "u2", "s", "outside channel", 2).await.unwrap(), None);
-            assert_eq!(db.append_feedback(id, "1001", "u1", "s", "also on mobile", 2).await.unwrap().as_deref(), Some(report.as_str()));
-            db.append_feedback(id, "1001", "u1", "s", "duplicate request", 3).await.unwrap();
+            assert_eq!(db.follow_up_feedback(id, "1002", "u2", "t", "outside channel", 3).await.unwrap(), None);
+            assert_eq!(db.follow_up_feedback(id, "1001", "u1", "t", "also on mobile", 3).await.unwrap(), Some((report.clone(), true)));
+            db.follow_up_feedback(id, "1001", "u1", "t", "duplicate request", 4).await.unwrap();
+            let ranked = db.query(SqlAccess::Read, "test.feedback_order", "SELECT id::text, updated_at::text FROM feedback_activity f WHERE f.resolved IS NULL ORDER BY f.updated_at DESC, f.id DESC", &[]).await.unwrap();
+            assert_eq!(ranked, vec![vec![Some(report.clone()), Some("3".into())], vec![Some(newer), Some("2".into())]]);
+
+            assert!(!db.resolve_feedback(id, "1002", "wrong channel", 5).await.unwrap());
+            assert!(db.resolve_feedback(id, "1001", "fixed", 5).await.unwrap());
+            assert!(!db.resolve_feedback(id, "1001", "don't change the resolution", 6).await.unwrap());
+            assert_eq!(db.follow_up_feedback(id, "1001", "u1", "t", "retry from before resolution", 6).await.unwrap(), Some((report.clone(), true)));
+            assert_eq!(db.follow_up_feedback(id, "1002", "u2", "u", "outside channel", 6).await.unwrap(), None);
+            let (related, appended) = db.follow_up_feedback(id, "1001", "u1", "u", "new problem after the fix", 6).await.unwrap().unwrap();
+            assert!(!appended);
+            assert_ne!(related, report);
+            assert_eq!(db.follow_up_feedback(id, "1001", "u1", "u", "duplicate new report", 7).await.unwrap(), Some((related.clone(), false)));
+
             let notes = db.query(SqlAccess::Read, "test.notes", "SELECT text FROM feedback_followups WHERE feedback_id = $1::bigint", &[&report]).await.unwrap();
             assert_eq!(notes.len(), 1);
             assert_eq!(text(&notes[0], 0), "also on mobile");
-            db.query(SqlAccess::Write, "test.close", "UPDATE feedback SET resolved = 'fixed' WHERE id = $1::bigint", &[&report]).await.unwrap();
-            assert_eq!(db.append_feedback(id, "1001", "u1", "t", "closed", 4).await.unwrap(), None);
-            assert!(db.read_only(&allowed, "SELECT count(*) FROM imp.feedback", None).await.is_err());
-            assert!(db.read_only(&allowed, "SELECT count(*) FROM imp.feedback_followups", None).await.is_err());
+            let closed = db.query(SqlAccess::Read, "test.resolved", "SELECT resolved, updated_at::text FROM feedback_activity WHERE id=$1::bigint", &[&report]).await.unwrap();
+            assert_eq!(closed, vec![vec![Some("fixed".into()), Some("5".into())]]);
+            let successor = db.query(SqlAccess::Read, "test.related", "SELECT id::text, text, updated_at::text FROM feedback_activity WHERE related_to=$1::bigint AND resolved IS NULL", &[&report]).await.unwrap();
+            assert_eq!(successor, vec![vec![Some(related), Some("new problem after the fix".into()), Some("6".into())]]);
+            assert!(db.read_only(&allowed, "SELECT count(*) FROM imp_test.feedback", None).await.is_err());
+            assert!(db.read_only(&allowed, "SELECT count(*) FROM imp_test.feedback_followups", None).await.is_err());
+            assert!(db.read_only(&allowed, "SELECT count(*) FROM imp_test.feedback_activity", None).await.is_err());
 
             // imp's uses of a memory, so "again?" in reply to one is about that memory.
             let aliases = ["the couch".to_owned()];
