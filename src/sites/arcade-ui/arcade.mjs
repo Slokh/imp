@@ -47,6 +47,9 @@ const page = new URL(location.href);
 let config;
 let site = page.searchParams.get('site');
 let version = page.searchParams.get('v');
+let server = page.searchParams.get('server');
+const serverSlug = value => /^[a-z0-9](?:[a-z0-9-]{0,38}[a-z0-9])?$/.test(value || '');
+const target = () => server ? {server} : {site, ...(validVersion(version) ? {v:version} : {})};
 
 const siteId = (value) => /^[a-zA-Z0-9_-]{22}$/.test(value || '');
 const validVersion = (value) => /^[1-9][0-9]{0,9}$/.test(value || '') && Number(value) <= 2147483647;
@@ -124,10 +127,10 @@ function showError(error) {
 }
 
 function requireSignIn() {
-  if (!siteId(site)) throw new Error('Open an Imprint from Discord.');
-  status.textContent = 'Sign in with Discord to open this Imprint.';
+  if (!(serverSlug(server) || siteId(site))) throw new Error('Open an Imprint from Discord.');
+  status.textContent = server ? 'Sign in with Discord to see this server’s Imprints.' : 'Sign in with Discord to open this Imprint.';
   spinner.hidden = true;
-  button.href = '/login?' + new URLSearchParams({ site, ...(validVersion(version) ? { v: version } : {}) });
+  button.href = '/login?' + new URLSearchParams(target());
   button.target = '_top';
   button.hidden = false;
 }
@@ -135,7 +138,7 @@ function requireSignIn() {
 async function signIn() {
   const state = fresh();
   const verifier = fresh();
-  sessionStorage.setItem('arcade.oauth', JSON.stringify({ state, verifier, site, version }));
+  sessionStorage.setItem('arcade.oauth', JSON.stringify({ state, verifier, site, version, server }));
   const challenge = b64(new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(verifier))));
   const url = new URL('https://discord.com/oauth2/authorize');
   url.search = new URLSearchParams({
@@ -145,7 +148,39 @@ async function signIn() {
   location.assign(url);
 }
 
+async function webCatalog() {
+  document.getElementById('launcher-title').textContent = 'Server Imprints';
+  if (!serverSlug(server)) throw new Error('Open this catalog from its server link.');
+  let view;
+  try {
+    view = await api('catalog', {server});
+  } catch (error) {
+    if (error.status !== 401) throw error;
+    requireSignIn();
+    return;
+  }
+  const catalog = document.getElementById('catalog');
+  const list = document.getElementById('imprints');
+  for (const item of view.imprints) {
+    const row = document.createElement('li');
+    const link = document.createElement('a');
+    link.className = 'imp-link';
+    link.href = item.url;
+    link.target = '_top';
+    link.textContent = item.name.replaceAll('-', ' ');
+    const type = document.createElement('span');
+    type.className = 'imp-label';
+    type.textContent = item.activity ? 'Activity' : 'Website';
+    row.append(link, type);
+    list.append(row);
+  }
+  document.getElementById('catalog-empty').hidden = view.imprints.length !== 0;
+  catalog.hidden = false;
+  launcher.hidden = true;
+}
+
 async function webGame() {
+  if (page.pathname === '/catalog') return webCatalog();
   if (page.pathname === '/embed') {
     if (!siteId(site)) throw new Error('Open an Imprint from Discord.');
     try {
@@ -157,7 +192,7 @@ async function webGame() {
     return;
   }
   if (page.pathname === '/login') {
-    if (!siteId(site) || window.top !== window) throw new Error('Open an Imprint from Discord.');
+    if (!(serverSlug(server) || siteId(site)) || window.top !== window) throw new Error('Open an Imprint from Discord.');
     showLoading('Connecting to Discord…');
     await signIn();
     return;
@@ -168,14 +203,16 @@ async function webGame() {
   sessionStorage.removeItem('arcade.oauth');
   site = siteId(pending?.site) ? pending.site : null;
   version = validVersion(pending?.version) ? pending.version : null;
-  history.replaceState(null, '', site ? '/login?' + new URLSearchParams({ site, ...(version ? { v: version } : {}) }) : '/');
+  server = serverSlug(pending?.server) ? pending.server : null;
+  history.replaceState(null, '', site || server ? '/login?' + new URLSearchParams(target()) : '/');
   requireSignIn();
   if (!pending || params.get('state') !== pending.state || !params.get('code')) {
     throw new Error('Sign-in didn’t finish. Try again.');
   }
   showLoading('Signing in…');
   try {
-    const session = await api('session', { entry: 'web', code: params.get('code'), verifier: pending.verifier, site });
+    const session = await api('session', { code: params.get('code'), verifier: pending.verifier,
+      ...(server ? { entry: 'catalog', server } : { entry: 'web', site }) });
     if (!session.canonical) {
       // A callback that was already in flight on the older browser hostname.
       openGame(session, version);

@@ -47,6 +47,13 @@ pub struct Site {
     pub activity: bool,
 }
 
+pub struct CatalogEntry {
+    pub site: Site,
+    pub origin: String,
+    pub latest: String,
+    pub version: i32,
+}
+
 pub struct Draft<'a> {
     pub guild: &'a str,
     pub channel: &'a str,
@@ -198,6 +205,51 @@ impl Db {
         )
         .await
         .map(|rows| rows.first().map(site))
+    }
+
+    /// Returns the owning guild and its current URL, including lookups through old aliases.
+    pub async fn site_host(&self, subdomain: &str) -> Result<Option<(String, String)>, String> {
+        self.query(
+            SqlAccess::Read,
+            "sites.host",
+            "SELECT g.guild, g.subdomain FROM site_guilds g WHERE g.subdomain=$1 OR
+             g.guild=(SELECT guild FROM site_aliases WHERE subdomain=$1)",
+            &[subdomain],
+        )
+        .await
+        .map(|rows| rows.first().map(|row| (entry(row, 0).to_owned(), entry(row, 1).to_owned())))
+    }
+
+    pub async fn site_hostname(&self, guild: &str) -> Result<Option<String>, String> {
+        self.query(SqlAccess::Read, "sites.hostname", "SELECT subdomain FROM site_guilds WHERE guild=$1", &[guild])
+            .await
+            .map(|rows| rows.first().map(|row| entry(row, 0).to_owned()))
+    }
+
+    pub async fn site_catalog(&self, guild: &str) -> Result<Vec<CatalogEntry>, String> {
+        self.query(
+            SqlAccess::Read,
+            "sites.catalog",
+            "SELECT s.id,g.subdomain,s.slug,s.activity::text,s.channel,m.channel_id,v.version::text
+             FROM sites s JOIN site_guilds g ON g.guild=s.guild
+             JOIN LATERAL (SELECT request,version FROM site_versions WHERE site=s.id ORDER BY version DESC LIMIT 1) v ON TRUE
+             JOIN messages m ON m.id=v.request AND m.guild_id=s.guild
+             WHERE s.guild=$1 ORDER BY s.slug",
+            &[guild],
+        )
+        .await
+        .map(|rows| {
+            rows.iter()
+                .filter_map(|row| {
+                    Some(CatalogEntry {
+                        site: site(row),
+                        origin: entry(row, 4).to_owned(),
+                        latest: entry(row, 5).to_owned(),
+                        version: entry(row, 6).parse().ok()?,
+                    })
+                })
+                .collect()
+        })
     }
 
     pub async fn published_in(&self, request: &str, guild: &str) -> Result<Option<Site>, String> {

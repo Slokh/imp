@@ -69,6 +69,37 @@ impl Sites {
     }
 }
 
+pub fn server_url(subdomain: &str) -> String {
+    format!("https://{subdomain}.{DOMAIN}/")
+}
+
+pub(super) fn catalog_items(entries: impl Iterator<Item = db::CatalogEntry>) -> Vec<Value> {
+    entries
+        .map(|entry| {
+            json!({
+                "name": entry.site.slug, "url": url(&entry.site), "activity": entry.site.activity, "version": entry.version
+            })
+        })
+        .collect()
+}
+
+/// Supply canonical links without searching chat or widening the reply's visibility.
+pub async fn list(app: &App, turn: &Turn) -> Result<Value, String> {
+    let guild = site_guild(app, turn)?;
+    let scope = turn.searchable(app);
+    let hostname = app.db().site_hostname(&guild).await?;
+    let entries = app.db().site_catalog(&guild).await?;
+    let cache = app.cache();
+    let server = cache.guild_of(turn.channel).ok_or("Use this tool in a server conversation")?;
+    let catalog = hostname.filter(|_| arcade::enabled(app)).map(|host| server_url(&host));
+    let items = catalog_items(entries.into_iter().filter(|row| {
+        [&row.origin, &row.latest]
+            .into_iter()
+            .all(|channel| scope.contains(channel) && channel.parse().ok().zip(cache.me).is_some_and(|(id, me)| cache.can_discover(server, id, me, None)))
+    }));
+    Ok(json!({ "catalog": catalog, "imprints": items }))
+}
+
 pub fn url(site: &db::Site) -> String {
     format!("https://{}.{DOMAIN}/i/{}/", site.subdomain, site.slug)
 }

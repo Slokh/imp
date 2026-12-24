@@ -9,11 +9,17 @@
 <main>
   <header id="launcher" class="imp-stack">
     <img src="/imprint-mark.svg" width="48" height="48" alt="">
-    <strong>Imprint</strong>
+    <strong id="launcher-title">Imprint</strong>
     <p id="status" class="imp-copy" role="status">Opening Imprint…</p>
     <span id="spinner" aria-hidden="true"></span>
     <a id="sign-in" class="imp-button" href="/login" aria-describedby="status" hidden>Continue</a>
   </header>
+  <section id="catalog" class="imp-page imp-stack" hidden aria-labelledby="catalog-title">
+    <div class="catalog-brand"><img src="/imprint-mark.svg" width="32" height="32" alt=""><span>imp</span></div>
+    <h1 class="imp-title" id="catalog-title">Server Imprints</h1>
+    <p class="imp-copy" id="catalog-empty" hidden>No Imprints to show yet.</p>
+    <ul id="imprints" aria-label="Imprints"></ul>
+  </section>
   <iframe id="game" title="Published Imprint" sandbox="allow-scripts allow-pointer-lock" hidden></iframe>
 </main>
 <dialog id="share-preview" aria-labelledby="share-title" aria-describedby="share-channel">

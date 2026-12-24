@@ -77,7 +77,15 @@ pub(super) fn redirect(site: &Site, version: Option<i32>) -> Reply {
 }
 
 pub(in crate::sites) fn shell(id: &str, version: Option<i32>) -> Reply {
-    let src = frame_path(id, version).replace('&', "&amp;");
+    frame(&frame_path(id, version))
+}
+
+pub(in crate::sites) fn catalog_shell(server: &str) -> Reply {
+    frame(&format!("/catalog?server={server}"))
+}
+
+fn frame(path: &str) -> Reply {
+    let src = path.replace('&', "&amp;");
     let body = format!(
         r#"<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Imprint</title><style>html,body,iframe{{width:100%;height:100%;margin:0;border:0;display:block;background:#181619}}</style><iframe src="{WEB}{src}" allow="fullscreen" title="Imprint"></iframe></html>"#
     );

@@ -33,7 +33,7 @@ const guild = {
     ...(mode === 'arcade' ? [channel('13', 'read-only', [{ id: '102', type: 1, allow: '0', deny: SEND.toString() }])] : []),
   ],
   threads: [],
-  members: [member(bot), member(sam, ['5']), member(alex)],
+  members: [member(bot, mode === 'arcade' ? ['5'] : []), member(sam, ['5']), member(alex)],
 }
 
 const byId = new Map()
@@ -101,7 +101,7 @@ const server = http.createServer((request, response) => {
     }
     if (mode === 'arcade' && /^\/guilds\/1\/members\/(101|102|777)$/.test(url)) {
       const user = url.endsWith('101') ? sam : url.endsWith('102') ? alex : null
-      if (user && !fixtureBlockedMember) return json(response, { ...member(user), user: { ...user, username: 'player', avatar: user.id === '102' ? fixtureAvatar : null }, nick: 'Arcade Player' })
+      if (user && !fixtureBlockedMember) return json(response, { ...member(user, user.id === '101' ? ['5'] : []), user: { ...user, username: 'player', avatar: user.id === '102' ? fixtureAvatar : null }, nick: 'Arcade Player' })
       response.writeHead(404)
       return response.end('{}')
     }
@@ -303,9 +303,11 @@ function claude(response, request) {
   const asked = JSON.stringify(request.messages.filter((entry) => entry.role === 'user').at(-1))
   const siteJob = (mode === 'sites' || mode === 'arcade') && !asked.includes('tool_result') && /publish-(first|revision|other)/.exec(asked.slice(asked.lastIndexOf('<message ')))
   const siteErrors = mode === 'sites' && !asked.includes('tool_result') && asked.slice(asked.lastIndexOf('<message ')).includes('site-errors')
+  const siteList = mode === 'arcade' && !asked.includes('tool_result') && asked.slice(asked.lastIndexOf('<message ')).includes('site-list')
   const siteCheckout = mode === 'sites' && !asked.includes('tool_result') && asked.slice(asked.lastIndexOf('<message ')).includes('site-checkout')
   const { reply, tool } = mode === 'hangout' ? { reply: hangoutReply(asked) }
     : siteErrors ? { tool: ['site_errors', { name: 'toy' }] }
+    : siteList ? { tool: ['site_list', {}] }
     : siteCheckout ? { tool: ['site_checkout', { name: 'toy' }] }
     : siteJob ? { tool: ['publish', { folder: 'toy', name: siteJob[1] === 'other' ? 'other' : 'toy', ...(asked.slice(asked.lastIndexOf('<message ')).includes('as an activity') ? { activity: true } : {}) }] }
     : acts(asked)
@@ -481,10 +483,11 @@ async function arcade(dispatch) {
   const font = await request('/imp-inter-latin.woff2')
   check('the Activity can load the shared font', font.status === 200 && font.headers['content-type'] === 'font/woff2' &&
     open.headers['content-security-policy'].includes("font-src 'self'"))
-  const publish = async (text, parent) => {
-    const made = message(nextId(), '10', alex, '<@900> ' + text, parent ? {
-      type: 19, message_reference: { channel_id: '10', guild_id: '1', message_id: parent.id }
-    } : {})
+  const publish = async (text, parent, channel = '10', user = alex) => {
+    const made = message(nextId(), channel, user, '<@900> ' + text, {
+      member: member(user, user.id === '101' ? ['5'] : []),
+      ...(parent ? { type: 19, message_reference: { channel_id: channel, guild_id: '1', message_id: parent.id } } : {}),
+    })
     dispatch('MESSAGE_CREATE', made)
     await until(() => sent.some(p => p.message_reference?.message_id === made.id), 20_000)
     return sent.find(p => p.message_reference?.message_id === made.id)
@@ -689,6 +692,49 @@ async function arcade(dispatch) {
   const fromCard = await request('/api/session', { origin: discord, value: { entry: 'activity', code: 'embedded-sam' } })
   check('the shared card’s Play button launches the correct Discord Activity',
     answers.at(-1).type === 12 && fromCard.status === 200 && JSON.parse(fromCard.data).site === site)
+  const server = url.hostname.split('.')[0]
+  const catalogFrame = '/catalog?server=' + server
+  const catalogShell = await request('/', { host: url.hostname })
+  const catalogLogin = await request(catalogFrame)
+  check('the server root embeds an empty catalog with no Imprint links before sign-in',
+    catalogShell.status === 200 && catalogShell.data.includes(web + catalogFrame) && !catalogShell.data.includes(url.pathname) &&
+    catalogLogin.status === 200 && catalogLogin.headers['content-security-policy'].endsWith('frame-ancestors ' + url.origin))
+  const catalog = (sessionCookie, origin = web) => request('/api/catalog', { origin, value: { server }, cookie: sessionCookie })
+  check('catalog data needs a session and the trusted origin',
+    (await catalog()).status === 401 && (await catalog(cookie, discord)).status === 404)
+  const signIntoCatalog = (name) => request('/api/session', { value: {
+    entry: 'catalog', code: 'web-' + name, verifier: 'a'.repeat(43), server,
+  } })
+  check('catalog sign-in denies nonmembers', (await signIntoCatalog('visitor')).status === 403)
+  const moderator = await signIntoCatalog('sam')
+  const modCookie = moderator.headers['set-cookie']?.[0].split(';')[0]
+  check('catalog sign-in returns to the canonical host without returning credentials', moderator.status === 200 &&
+    isDeepStrictEqual(JSON.parse(moderator.data), { canonical: url.origin + '/' }) && modCookie?.startsWith('__Host-imp_browser='))
+  const initialCatalog = await catalog(cookie)
+  check('an existing browser session lists Imprints with their exact canonical links', initialCatalog.status === 200 &&
+    isDeepStrictEqual(JSON.parse(initialCatalog.data), {
+      url: url.origin + '/', imprints: [{ name: 'toy', url: url.href, activity: true, version: 3 }],
+    }))
+  const restricted = await publish('publish-other', undefined, '11', sam)
+  const privateSiteUrl = restricted.components[0].components[0].url
+  const modView = await catalog(modCookie)
+  const ordinary = await catalog(cookie)
+  check('restricted publishing channels are only discoverable by their members', modView.status === 200 &&
+    JSON.parse(modView.data).imprints.some(item => item.url === privateSiteUrl) && ordinary.status === 200 &&
+    !ordinary.data.includes(privateSiteUrl) && !ordinary.data.includes('/i/other/'))
+  const previousAsks = asks.length
+  await publish('site-list')
+  const catalogueTool = asks.slice(previousAsks).flatMap(ask => ask.messages)
+    .map(message => JSON.stringify(message)).find(message => message.includes('tool_result') && message.includes(url.href))
+  check('Discord lookup uses canonical links without revealing less visible Imprints',
+    catalogueTool?.includes(url.origin) && !catalogueTool.includes(privateSiteUrl))
+  await publish('publish-revision', restricted, '11', sam)
+  const afterPrivateEdit = await catalog(cookie)
+  check('a restricted revision also hides a previously discoverable listing',
+    afterPrivateEdit.status === 200 && JSON.parse(afterPrivateEdit.data).imprints.length === 0)
+  fixtureBlockedMember = true
+  check('a departed member cannot reuse their catalog session', (await catalog(cookie)).status === 403)
+  fixtureBlockedMember = false
   out({ done: true })
   process.exit(0)
 }
