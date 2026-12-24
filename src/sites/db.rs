@@ -103,12 +103,12 @@ impl Db {
                               ), budget AS (
                                   UPDATE site_guilds g SET day = (now() AT TIME ZONE 'UTC')::date,
                                       published = CASE WHEN day = (now() AT TIME ZONE 'UTC')::date THEN published + 1 ELSE 1 END
-                                  WHERE g.guild=$1 AND (day IS DISTINCT FROM (now() AT TIME ZONE 'UTC')::date OR published < 15)
+                                  WHERE g.guild=$1 AND (day IS DISTINCT FROM (now() AT TIME ZONE 'UTC')::date OR published < 45)
                                     AND NOT EXISTS (SELECT FROM site_versions WHERE request=$6)
-                                    AND ((SELECT count(*) FROM sites WHERE guild=$1) < 12 OR EXISTS (SELECT FROM existing))
-                                    AND (SELECT count(*) FROM site_versions v JOIN existing e ON e.id=v.site) < 20
+                                    AND ((SELECT count(*) FROM sites WHERE guild=$1) < 36 OR EXISTS (SELECT FROM existing))
+                                    AND (SELECT count(*) FROM site_versions v JOIN existing e ON e.id=v.site) < 60
                                     AND $8::integer + (SELECT COALESCE(sum(v.bytes), 0) FROM sites s
-                                        JOIN site_versions v ON v.site=s.id WHERE s.guild=$1) <= 67108864
+                                        JOIN site_versions v ON v.site=s.id WHERE s.guild=$1) <= 201326592
                                   RETURNING g.guild
                               ), created AS (
                                   INSERT INTO sites (id, guild, channel, chain, slug, activity)
@@ -384,7 +384,7 @@ pub async fn verify_quota(db: &Db) {
     assert!(!db.site_delete(None, &other, "toy").await.unwrap());
     assert!(db.site_delete(None, &guild, "toy").await.unwrap());
 
-    for index in 1..15 {
+    for index in 1..45 {
         let request = format!("{guild}.{index}");
         let from_another_thread = Draft { channel: "another", chain: "new", ..draft(&guild, &request, 4 * 1024 * 1024) };
         let (site, version) = db.publish_site(from_another_thread, &other, &hostname).await.unwrap().unwrap();
@@ -398,4 +398,46 @@ pub async fn verify_quota(db: &Db) {
     assert!(db.site_delete(None, &guild, "toy").await.unwrap());
     let request = format!("{guild}.over-quota");
     assert!(db.publish_site(draft(&guild, &request, 1), &other, &hostname).await.unwrap().is_none());
+
+    // A separate server can hit the site-count bound before its daily bound.
+    let count_guild = super::random::<12>().unwrap();
+    let count_host = format!("{hostname}-count");
+    for n in 0..36 {
+        let slug = format!("page-{n}");
+        let id = format!("{count_guild}.{n}");
+        let page = Draft { slug: &slug, ..draft(&count_guild, &id, 1) };
+        assert!(db.publish_site(page, &id, &count_host).await.unwrap().is_some());
+    }
+    let count_over = format!("{count_guild}.over");
+    assert!(db.publish_site(draft(&count_guild, &count_over, 1), &count_over, &count_host).await.unwrap().is_none());
+    let edit = Draft { slug: "page-0", ..draft(&count_guild, &count_over, 1) };
+    assert_eq!(db.publish_site(edit, &count_over, &count_host).await.unwrap().unwrap().1, 2);
+
+    // Measure the storage bound without allocating the payload bytes in the test.
+    let storage_guild = super::random::<12>().unwrap();
+    let storage_host = format!("{hostname}-storage");
+    let storage_first = format!("{storage_guild}.first");
+    let storage_over = format!("{storage_guild}.over");
+    assert!(db.publish_site(draft(&storage_guild, &storage_first, 192 * 1024 * 1024), &storage_first, &storage_host).await.unwrap().is_some());
+    assert!(db.publish_site(draft(&storage_guild, &storage_over, 1), &storage_first, &storage_host).await.unwrap().is_none());
+
+    // The version bound survives a day rollover; a rollover only renews the daily allowance.
+    let version_guild = super::random::<12>().unwrap();
+    let version_host = format!("{hostname}-versions");
+    for n in 1..=60 {
+        if n == 31 {
+            db.query(
+                SqlAccess::Write,
+                "sites.test_previous_day",
+                "UPDATE site_guilds SET day=(now() AT TIME ZONE 'UTC')::date - 1 WHERE guild=$1",
+                &[&version_guild],
+            )
+            .await
+            .unwrap();
+        }
+        let request = format!("{version_guild}.{n}");
+        assert_eq!(db.publish_site(draft(&version_guild, &request, 1), &version_guild, &version_host).await.unwrap().unwrap().1, n);
+    }
+    let version_over = format!("{version_guild}.over");
+    assert!(db.publish_site(draft(&version_guild, &version_over, 1), &version_guild, &version_host).await.unwrap().is_none());
 }
