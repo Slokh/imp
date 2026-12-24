@@ -45,7 +45,9 @@
     get profile() { return profile; },
     get: key => state('get', key),
     set: (key, value) => state('set', key, value),
-    list: () => state('list')
+    list: () => state('list'),
+    loadProgress: () => state('load_progress'),
+    saveProgress: value => state('save_progress', undefined, value)
   });
 
   let last = 0;

@@ -1,5 +1,6 @@
 import { execFileSync } from 'node:child_process'
 import http from 'node:http'
+import { isDeepStrictEqual } from 'node:util'
 import { WebSocketServer } from 'ws'
 
 const port = Number(process.env.PORT ?? 7979)
@@ -442,6 +443,10 @@ async function arcade(dispatch) {
   check('the trusted launcher is embeddable, but the ordinary landing page is not', open.status === 200 && open.data.includes('<title>Imprint</title>') &&
     open.headers['content-security-policy'].includes('frame-ancestors https://discord.com') &&
     (await request('/', { host: 'imp.house' })).headers['content-security-policy'].includes("frame-ancestors 'none'"))
+  const mark = await request('/imprint-mark.svg')
+  check('the launcher includes a status, loading indicator, and a bundled mark',
+    open.data.includes('role="status"') && open.data.includes('id="spinner"') &&
+    mark.status === 200 && mark.headers['content-type'] === 'image/svg+xml')
   const arcadeCss = await request('/imp.css')
   const apexCss = await request('/imp.css', { host: 'imp.house' })
   check('Activity and web share one stylesheet', open.data.includes('href="/imp.css"') &&
@@ -517,6 +522,20 @@ async function arcade(dispatch) {
     declarations.data.includes('readonly me: string | null') && declarations.data.includes('Promise<true>'))
   const webWrite = await request(state, { grant, value: { op: 'set', key: 'score', value: 4 } })
   check('web player can write shared game state', webWrite.status === 200)
+  const progress = { revision: 1, level: 2, remaining: 3 }
+  const privateSave = (token, value) => request(state, { grant: token, value: { op: 'save_progress', value } })
+  const privateLoad = (token) => request(state, { grant: token, value: { op: 'load_progress' } })
+  check('saved progress requires sign-in and starts empty',
+    (await privateLoad()).status === 401 && JSON.parse((await privateLoad(grant)).data) === null)
+  const saved = await privateSave(grant, progress)
+  check('players can checkpoint up to 4096 JSON bytes',
+    saved.status === 200 && JSON.parse(saved.data) === true &&
+    (await privateSave(grant, 'x'.repeat(4095))).status === 400 && (await privateSave(grant)).status === 400)
+  const other = JSON.parse((await browser('sam')).data).grant
+  check('progress is isolated from other players and from shared keys',
+    JSON.parse((await privateLoad(other)).data) === null &&
+    (await privateSave(other, { level: 8 })).status === 200 &&
+    JSON.stringify(JSON.parse((await request(state, { grant, value: { op: 'list' } })).data)) === '{"score":4}')
   const embedded = await request('/api/session', { origin: discord, value: { entry: 'activity', code: 'embedded-alex' } })
   check('Activity opens the site linked on the correct Discord reply',
     embedded.status === 200 && JSON.parse(embedded.data).site === site && JSON.parse(embedded.data).accessToken === 'fixture-alex' &&
@@ -525,6 +544,14 @@ async function arcade(dispatch) {
   const shared = await request(state, { origin: 'null', grant: activityGrant, value: { op: 'get', key: 'score' } })
   check('both surfaces share state and expose the same imp.me for the same Discord account',
     shared.status === 200 && JSON.parse(shared.data) === 4 && activityGrant.split('.')[1] === grant.split('.')[1])
+  const resumed = await privateLoad(activityGrant)
+  check('reopening through Discord resumes the same saved progress without resetting the shared score',
+    resumed.status === 200 && isDeepStrictEqual(JSON.parse(resumed.data), progress))
+  check('clearing one save keeps everyone else’s progress and the shared score',
+    (await privateSave(activityGrant, null)).status === 200 &&
+    JSON.parse((await privateLoad(grant)).data) === null &&
+    JSON.parse((await privateLoad(other)).data).level === 8 &&
+    JSON.parse((await request(state, { grant, value: { op: 'get', key: 'score' } })).data) === 4)
   const noLaunch = await request('/api/session', { origin: discord, value: { entry: 'activity', code: 'embedded-sam' } })
   check('an Activity join without a game click cannot open another player’s game', noLaunch.status === 404)
   out({ done: true })

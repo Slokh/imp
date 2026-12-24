@@ -2,6 +2,7 @@ const button = document.getElementById('sign-in');
 const status = document.getElementById('status');
 const game = document.getElementById('game');
 const launcher = document.getElementById('launcher');
+const spinner = document.getElementById('spinner');
 let launch;
 window.addEventListener('message', event => {
   // The game has an opaque origin. Check its frame and grant before accepting a private port.
@@ -12,6 +13,7 @@ window.addEventListener('message', event => {
   port.close();
 });
 const embedded = /^\d+\.discordsays\.com$/.test(location.hostname);
+if (embedded) document.body.classList.add('discord-activity');
 const page = new URL(location.href);
 let config;
 let site = page.searchParams.get('site');
@@ -36,14 +38,31 @@ function openGame({ site: id, grant, profile }, revision) {
   if (validVersion(revision)) url.pathname += 'v/' + revision + '/';
   url.hash = new URLSearchParams({ imp: grant }).toString();
   launch = { grant, profile };
+  showLoading('Opening Imprint…');
+  game.dataset.loading = '';
+  game.addEventListener('load', () => {
+    delete game.dataset.loading;
+    launcher.hidden = true;
+  }, { once: true });
   game.src = url;
   game.hidden = false;
-  launcher.hidden = true;
+}
+
+function showLoading(message) {
+  status.textContent = message;
+  spinner.hidden = false;
+  button.hidden = true;
+}
+
+function showError(error) {
+  status.textContent = error.message;
+  spinner.hidden = true;
 }
 
 function requireSignIn() {
   if (!siteId(site)) throw new Error('Open an Imprint from Discord.');
   status.textContent = 'Sign in with Discord to open this Imprint.';
+  spinner.hidden = true;
   button.hidden = false;
 }
 
@@ -72,8 +91,7 @@ async function webGame() {
   if (params.get('state') !== pending.state || !params.get('code')) {
     throw new Error('Sign-in didn’t finish. Try again.');
   }
-  button.hidden = true;
-  status.textContent = 'Signing in…';
+  showLoading('Signing in…');
   try {
     const session = await api('session', { entry: 'web', code: params.get('code'), verifier: pending.verifier, site });
     openGame(session, version);
@@ -97,7 +115,7 @@ async function activityGame() {
 button.addEventListener('click', async () => {
   button.disabled = true;
   try { await signIn(); } catch (error) {
-    status.textContent = error.message;
+    showError(error);
     button.disabled = false;
   }
 });
@@ -106,5 +124,5 @@ try {
   config = await api('config');
   await (embedded ? activityGame() : webGame());
 } catch (error) {
-  status.textContent = error.message;
+  showError(error);
 }

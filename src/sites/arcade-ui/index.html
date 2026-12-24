@@ -8,8 +8,10 @@
 <body class="imp-ui">
 <main>
   <header id="launcher" class="imp-stack">
-    <strong class="imp-label">Imprint</strong>
+    <img src="/imprint-mark.svg" width="48" height="48" alt="">
+    <strong>Imprint</strong>
     <p id="status" class="imp-copy" role="status">Opening Imprint…</p>
+    <span id="spinner" aria-hidden="true"></span>
     <button id="sign-in" class="imp-button" type="button" aria-describedby="status" hidden>Continue</button>
   </header>
   <iframe id="game" title="Published Imprint" sandbox="allow-scripts allow-pointer-lock" hidden></iframe>

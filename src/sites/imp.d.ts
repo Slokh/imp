@@ -21,11 +21,16 @@ interface ImpSDK {
   set(key: string, value: ImpJson): Promise<true>;
   /** Returns an object mapping keys to values, or {} when empty. */
   list(): Promise<Record<string, ImpJson>>;
+  /** Loads this signed-in player's progress for this site, or null. */
+  loadProgress(): Promise<ImpJson>;
+  /** Replaces this player's save (up to 4096 UTF-8 JSON bytes); null clears it. */
+  saveProgress(value: ImpJson): Promise<true>;
 }
 
 // All state calls need a player grant and reject with Error on failure.
 // Keys: 1–64 ASCII letters, digits, dots, underscores or hyphens; no leading dot.
-// State is shared across signed-in players on the same site and is not a secret.
+// get/set/list are shared across signed-in players. Progress saves are per player,
+// separate from those 64 shared keys, with up to 64 player saves per site. Don't store secrets.
 declare global {
   const imp: ImpSDK;
   interface Window {

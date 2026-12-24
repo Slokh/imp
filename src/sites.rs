@@ -50,16 +50,17 @@ impl Sites {
         (player, format!("{claims}.{}", BASE64.encode(mac.as_ref())))
     }
 
-    fn authorized(&self, token: &str, site: &str, now: i64) -> bool {
+    fn authorized_player<'a>(&self, token: &'a str, site: &str, now: i64) -> Option<&'a str> {
         if token.len() > 160 {
-            return false;
+            return None;
         }
-        let Some((claims, signature)) = token.rsplit_once('.') else { return false };
-        let Some((got, rest)) = claims.split_once('.') else { return false };
-        let Some((_, until)) = rest.split_once('.') else { return false };
-        got == site
+        let (claims, signature) = token.rsplit_once('.')?;
+        let (got, rest) = claims.split_once('.')?;
+        let (player, until) = rest.split_once('.')?;
+        (got == site
             && until.parse::<i64>().is_ok_and(|until| until > now)
-            && BASE64.decode(signature).is_ok_and(|tag| self.mac("imp grant v1", claims).verify(&tag).is_ok())
+            && BASE64.decode(signature).is_ok_and(|tag| self.mac("imp grant v1", claims).verify(&tag).is_ok()))
+        .then_some(player)
     }
 
     pub fn player_url(&self, site: &db::Site, user: Id) -> String {
@@ -194,10 +195,10 @@ mod tests {
     fn grants_expire_and_belong_to_one_site_and_player() {
         let sites = Sites { key: vec![42; 32] };
         let (one, token) = sites.grant("site1", 1, 5);
-        assert!(sites.authorized(&token, "site1", 8));
-        assert!(!sites.authorized(&token, "site2", 8));
-        assert!(!sites.authorized(&token, "site1", 5 + GRANT_LIFETIME.as_secs() as i64));
-        assert!(!sites.authorized(&token.replace("site1", "site2"), "site2", 8));
+        assert_eq!(sites.authorized_player(&token, "site1", 8), Some(one.as_str()));
+        assert_eq!(sites.authorized_player(&token, "site2", 8), None);
+        assert_eq!(sites.authorized_player(&token, "site1", 5 + GRANT_LIFETIME.as_secs() as i64), None);
+        assert_eq!(sites.authorized_player(&token.replace("site1", "site2"), "site2", 8), None);
         assert_eq!(sites.grant("site1", 1, 7).0, one);
         assert_ne!(sites.grant("site2", 1, 5).0, one);
         assert_ne!(sites.grant("site1", 2, 5).0, one);

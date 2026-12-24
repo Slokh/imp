@@ -239,17 +239,15 @@ async fn serve_site(app: &App, request: Request, path: &str, route: Route<'_>, s
         }
         Route::State { slug } if request.method == Method::POST => {
             let Some((id, _)) = source.resolve(app, slug).await? else { return Ok(missing()) };
-            let valid = app.sites.get().is_some_and(|sites| {
-                request
-                    .headers
-                    .get("authorization")
-                    .and_then(|h| h.to_str().ok())
-                    .and_then(|h| h.strip_prefix("Bearer "))
-                    .is_some_and(|token| sites.authorized(token, &id, now() / 1000))
-            });
-            if !valid {
+            let player = request
+                .headers
+                .get("authorization")
+                .and_then(|h| h.to_str().ok())
+                .and_then(|h| h.strip_prefix("Bearer "))
+                .and_then(|token| app.sites.get()?.authorized_player(token, &id, now() / 1000));
+            let Some(player) = player else {
                 return Ok(failure(Status::UNAUTHORIZED, "Open from Discord to use site state"));
-            }
+            };
             let op: State = match read_json(request.body).await {
                 Ok(op) => op,
                 Err(status) => return Ok(failure(status, "Invalid state operation")),
@@ -260,6 +258,13 @@ async fn serve_site(app: &App, request: Request, path: &str, route: Route<'_>, s
                 State::Set { key, value } if state_key(&key) && value.to_string().len() <= 4096 => {
                     if !db.set_site_state(&id, &key, &value.to_string()).await? {
                         return Ok(failure(Status::CONFLICT, "This site has reached its 64-key state limit"));
+                    }
+                    json_reply(&json!(true))
+                }
+                State::LoadProgress => json_reply(&db.site_progress(&id, player).await?),
+                State::SaveProgress { value } if value.to_string().len() <= 4096 => {
+                    if !db.set_site_progress(&id, player, &value).await? {
+                        return Ok(failure(Status::CONFLICT, "This site has reached its 64-player save limit"));
                     }
                     json_reply(&json!(true))
                 }
@@ -335,11 +340,13 @@ fn design_asset(path: &str) -> Option<Reply> {
 }
 
 #[derive(Deserialize)]
-#[serde(tag = "op", rename_all = "lowercase")]
+#[serde(tag = "op", rename_all = "snake_case")]
 enum State {
     Get { key: String },
     Set { key: String, value: Value },
     List,
+    LoadProgress,
+    SaveProgress { value: Value },
 }
 
 #[derive(Deserialize)]
