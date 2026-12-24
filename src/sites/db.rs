@@ -11,6 +11,7 @@ pub const SCHEMA: &[&str] = &[
         id TEXT PRIMARY KEY, guild TEXT NOT NULL REFERENCES site_guilds(guild), channel TEXT NOT NULL, chain TEXT NOT NULL, slug TEXT NOT NULL,
         UNIQUE (guild, slug), UNIQUE (guild, channel, chain)
     )",
+    "ALTER TABLE sites ADD COLUMN IF NOT EXISTS activity BOOLEAN NOT NULL DEFAULT FALSE",
     "CREATE TABLE IF NOT EXISTS site_versions (
         site TEXT NOT NULL REFERENCES sites(id) ON DELETE CASCADE, version INTEGER NOT NULL, request TEXT NOT NULL UNIQUE,
         bytes INTEGER NOT NULL, files JSONB NOT NULL, last_error TEXT, error_at TIMESTAMPTZ,
@@ -26,6 +27,7 @@ pub struct Site {
     pub id: String,
     pub subdomain: String,
     pub slug: String,
+    pub activity: bool,
 }
 
 pub struct Draft<'a> {
@@ -36,6 +38,7 @@ pub struct Draft<'a> {
     pub request: &'a str,
     pub files: &'a str,
     pub bytes: usize,
+    pub activity: Option<bool>,
 }
 
 fn entry(row: &SqlRow, column: usize) -> &str {
@@ -43,7 +46,7 @@ fn entry(row: &SqlRow, column: usize) -> &str {
 }
 
 fn site(row: &SqlRow) -> Site {
-    Site { id: entry(row, 0).into(), subdomain: entry(row, 1).into(), slug: entry(row, 2).into() }
+    Site { id: entry(row, 0).into(), subdomain: entry(row, 1).into(), slug: entry(row, 2).into(), activity: entry(row, 3) == "true" }
 }
 
 impl Db {
@@ -64,6 +67,7 @@ impl Db {
         // Serialize a server's quota checks with its other publishes, before taking the next
         // statement's READ COMMITTED snapshot. Deletion cannot restore its daily quota.
         let bytes = d.bytes.to_string();
+        let activity = d.activity.map(|v| if v { "true" } else { "false" }).unwrap_or_default();
         let saved = self
             .transaction(
                 "sites.publish",
@@ -88,18 +92,22 @@ impl Db {
                                         JOIN site_versions v ON v.site=s.id WHERE s.guild=$1) <= 67108864
                                   RETURNING g.guild
                               ), created AS (
-                                  INSERT INTO sites (id, guild, channel, chain, slug)
-                                  SELECT $5, guild, $2, $3, $4 FROM budget WHERE NOT EXISTS (SELECT FROM existing) RETURNING id
+                                  INSERT INTO sites (id, guild, channel, chain, slug, activity)
+                                  SELECT $5, guild, $2, $3, $4, COALESCE(NULLIF($9, '')::boolean, false)
+                                  FROM budget WHERE NOT EXISTS (SELECT FROM existing) RETURNING id
+                              ), updated AS (
+                                  UPDATE sites s SET activity = NULLIF($9, '')::boolean FROM existing e, budget
+                                  WHERE s.id=e.id AND $9 <> '' AND s.activity IS DISTINCT FROM NULLIF($9, '')::boolean
                               ), picked AS (
                                   SELECT id FROM created UNION ALL SELECT id FROM existing
                               )
                               INSERT INTO site_versions (site, version, request, files, bytes)
                               SELECT p.id, COALESCE((SELECT max(v.version) FROM site_versions v WHERE v.site=p.id),0)+1, $6, $7::jsonb, $8::integer
                               FROM picked p, budget",
-                        params: vec![d.guild, d.channel, d.chain, d.slug, id, d.request, d.files, &bytes],
+                        params: vec![d.guild, d.channel, d.chain, d.slug, id, d.request, d.files, &bytes, activity],
                     },
                     SqlStatement {
-                        sql: "SELECT s.id, g.subdomain, s.slug, v.version::text FROM site_versions v
+                        sql: "SELECT s.id, g.subdomain, s.slug, s.activity::text, v.version::text FROM site_versions v
                               JOIN sites s ON s.id=v.site JOIN site_guilds g ON g.guild=s.guild
                               WHERE v.request=$1 AND s.guild=$2 AND s.channel=$3 AND s.chain=$4",
                         params: vec![d.request, d.guild, d.channel, d.chain],
@@ -107,14 +115,14 @@ impl Db {
                 ],
             )
             .await?;
-        Ok(saved.last().and_then(|rows| rows.first()).and_then(|row| Some((site(row), entry(row, 3).parse().ok()?))))
+        Ok(saved.last().and_then(|rows| rows.first()).and_then(|row| Some((site(row), entry(row, 4).parse().ok()?))))
     }
 
     pub async fn site_open(&self, guild: &str, id: &str) -> Result<Option<Site>, String> {
         self.query(
             SqlAccess::Read,
             "sites.open",
-            "SELECT s.id, g.subdomain, s.slug FROM sites s JOIN site_guilds g ON g.guild=s.guild WHERE s.id=$1 AND s.guild=$2",
+            "SELECT s.id, g.subdomain, s.slug, s.activity::text FROM sites s JOIN site_guilds g ON g.guild=s.guild WHERE s.id=$1 AND s.guild=$2",
             &[id, guild],
         )
         .await
@@ -145,26 +153,27 @@ impl Db {
         .map(|rows| !rows.is_empty())
     }
 
-    pub async fn site_id(&self, subdomain: &str, slug: &str) -> Result<Option<String>, String> {
+    pub async fn site_route(&self, subdomain: &str, slug: &str) -> Result<Option<(String, bool)>, String> {
         self.query(
             SqlAccess::Read,
             "sites.resolve",
-            "SELECT s.id FROM sites s JOIN site_guilds g ON g.guild=s.guild WHERE g.subdomain=$1 AND s.slug=$2",
+            "SELECT s.id, s.activity::text FROM sites s JOIN site_guilds g ON g.guild=s.guild WHERE g.subdomain=$1 AND s.slug=$2",
             &[subdomain, slug],
         )
         .await
-        .map(|rows| rows.first().map(|row| entry(row, 0).to_owned()))
+        .map(|rows| rows.first().map(|row| (entry(row, 0).to_owned(), entry(row, 1) == "true")))
     }
 
-    pub async fn published_in(&self, request: &str, channel: &str) -> Result<Option<String>, String> {
+    pub async fn published_in(&self, request: &str, channel: &str) -> Result<Option<Site>, String> {
         self.query(
             SqlAccess::Read,
             "sites.published_in",
-            "SELECT s.id FROM sites s JOIN site_versions v ON v.site=s.id WHERE v.request=$1 AND s.channel=$2",
+            "SELECT s.id, g.subdomain, s.slug, s.activity::text FROM sites s
+             JOIN site_versions v ON v.site=s.id JOIN site_guilds g ON g.guild=s.guild WHERE v.request=$1 AND s.channel=$2",
             &[request, channel],
         )
         .await
-        .map(|rows| rows.first().map(|row| entry(row, 0).to_owned()))
+        .map(|rows| rows.first().map(site))
     }
 
     pub async fn site_file(&self, id: &str, version: Option<i32>, path: &str) -> Result<Option<(i32, String)>, String> {
@@ -254,7 +263,7 @@ pub async fn verify_quota(db: &Db) {
     let other = super::random::<12>().unwrap();
     let hostname = "synthetic-".to_owned() + &super::random::<9>().unwrap();
     fn draft<'a>(guild: &'a str, request: &'a str, bytes: usize) -> Draft<'a> {
-        Draft { guild, channel: "test", chain: "chain", slug: "toy", request, files: "{}", bytes }
+        Draft { guild, channel: "test", chain: "chain", slug: "toy", request, files: "{}", bytes, activity: None }
     }
 
     let order = format!("{guild}.first");

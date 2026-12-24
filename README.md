@@ -88,23 +88,23 @@ This starts Postgres and imp. CI also publishes an image from `main` (`ghcr.io/s
 
 ## Sites
 
-Ask imp in a Discord channel to make a public game, toy or page. It publishes a dedicated workspace folder with an `index.html`. The Discord reply has one **Open** button; Discord buttons with URLs are shared, so imp first responds privately with a player-specific link. Public URLs work without that link, but shared state requires it. No accounts or cookies. Don't publish anything you don't want on the public internet.
+Ask imp in a Discord channel to make a public game, toy or page. It publishes a dedicated workspace folder with an `index.html`. The Discord reply has one **Open** button that goes straight to the public page. Published pages don't use cookies. Don't publish anything you don't want on the public internet.
 
 Each reply chain gets one site. Replies in that chain can publish new versions without changing its URL. The latest lives at `https://<server>.imp.house/<site>/`; old versions live at `/<site>/v/<number>/`. Admins can choose their server's name with `/sites subdomain`; otherwise it is random. Renaming changes existing public URLs. `/sites delete` removes a site, its versions and state. `/sites delete-global` is available only to the explicitly configured imp maintainer.
 
-HTML runs in a sandbox with scripts, canvas, media, relative assets and CDN libraries, but no cookies, browser storage or service workers. `/imp.js` is loaded automatically on HTML pages. It provides a site-specific `imp.me` for Discord players and `await imp.get(key)`, `imp.set(key, value)` and `imp.list()` for that site's shared state. Player links expire after 12 hours; reopen from Discord to renew. These are collaborative values, not a place for secrets or authoritative scores. The helper keeps a bounded latest JS error per version, which imp can read when asked to fix a site. It doesn't start another model turn.
+HTML runs in a sandbox with scripts, canvas, media, relative assets and CDN libraries, but no cookies, browser storage or service workers. `/imp.js` is loaded automatically on HTML pages. It provides a site-specific `imp.me` for signed-in Arcade players and `await imp.get(key)`, `imp.set(key, value)` and `imp.list()` for that site's shared state. Player access expires after 12 hours; launch from Discord or sign in again to renew. These are collaborative values, not a place for secrets or authoritative scores. The helper keeps a bounded latest JS error per version, which imp can read when asked to fix a site. It doesn't start another model turn.
 
 A version is at most 4 MiB and 128 files and directories. A server gets 12 active sites, 20 versions per site, 15 publishes per UTC day, and 64 MiB total across version payloads. Site state holds up to 64 keys of at most 4096 bytes of JSON each. Builds use the usual requested Discord turns; serving, state and diagnostics make no model calls.
 
 ### Arcade pilot
 
-Ask imp to build and publish a game in the pilot server. Once publishing succeeds, its reply has **Play in Discord** and **Open**. Both open the same published files and use the same shared state. Public games can run without sign-in; shared state needs a player grant, issued after Discord OAuth on the web or by the Activity launcher. The generated game only gets its site-specific `imp.me` and grant, not Discord credentials. No cookies or model calls to play.
+Ask imp to publish as a Discord Activity in the pilot server. Activities have **Play** (inside Discord) and **Browser** (the public page). Both open the same published files and use the same shared state. On the web, Arcade opens the game after Discord sign-in; regular sites stay public. To add these controls to an existing game, ask imp to republish it as a Discord Activity. The web and embedded launchers give signed-in players access to shared state. The generated game only gets its site-specific `imp.me` and grant, not Discord credentials. No cookies or model calls to play.
 
-The Activity sandbox and Discord's proxy may block external CDNs or browser features that work on the normal site. Use relative assets and keep dependencies in the published folder for the most reliable results. The pilot only opens games from their original Discord Play buttons; joining a running generic Activity without choosing a game does not select one.
+The Activity sandbox and Discord's proxy may block external CDNs or browser features that work on the normal site. Use relative assets and keep dependencies in the published folder for the most reliable results. The pilot only opens games from their Discord **Play** buttons; joining a running generic Activity without choosing a game does not select one.
 
 To enable it, in the [Discord Developer Portal](https://discord.com/developers/applications) for the bot's application:
 
-1. Enable Activities and set the Activity URL mapping for `/` to `arcade.imp.house` (no separate service or DNS record).
+1. Enable Activities, select Web, iOS, and Android under Supported Platforms, and set the Activity URL mapping for `/` to `arcade.imp.house` (no separate service or DNS record).
 2. Under OAuth2, register `https://arcade.imp.house/oauth/callback` as a redirect URI.
 3. Set the repository variable `IMP_ARCADE_GUILD` to the pilot server's ID, and store the OAuth2 client secret as the Actions secret `IMP_DISCORD_CLIENT_SECRET` (not the bot token). Set both before a deploy to enable it; remove both and redeploy to turn it off. Keep the app unlisted for the pilot.
 

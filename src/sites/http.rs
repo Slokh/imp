@@ -190,10 +190,10 @@ enum Source<'a> {
 }
 
 impl Source<'_> {
-    async fn id(&self, app: &App, slug: &str) -> Result<Option<String>, String> {
+    async fn resolve(&self, app: &App, slug: &str) -> Result<Option<(String, bool)>, String> {
         match self {
-            Self::Server(subdomain) => app.db().site_id(subdomain, slug).await,
-            Self::Game(site) => Ok(Some((*site).to_owned())),
+            Self::Server(subdomain) => app.db().site_route(subdomain, slug).await,
+            Self::Game(site) => Ok(Some(((*site).to_owned(), false))),
         }
     }
 }
@@ -209,14 +209,26 @@ async fn serve_site(app: &App, request: Request, path: &str, route: Route<'_>, s
             reply
         }
         Route::Site { slug, version, file } if read => {
-            let Some(id) = source.id(app, slug).await? else { return Ok(missing()) };
+            let Some((id, activity)) = source.resolve(app, slug).await? else { return Ok(missing()) };
+            if activity && file == "index.html" {
+                if !arcade::enabled(app) || !arcade::site_id(&id) {
+                    return Ok(failure(Status::SERVICE_UNAVAILABLE, "Discord sign-in is unavailable right now"));
+                }
+                let mut url = format!("{}/?site={id}", arcade::WEB);
+                if let Some(version) = version {
+                    url.push_str(&format!("&v={version}"));
+                }
+                let mut response = failure(Status::TEMPORARY_REDIRECT, "Continue to Discord sign-in");
+                response.headers.insert("location", HeaderValue::from_str(&url).expect("validated Arcade URL"));
+                return Ok(response);
+            }
             let Some((version, encoded)) = db.site_file(&id, version, file).await? else { return Ok(missing()) };
             let bytes = BASE64.decode(encoded).map_err(|e| e.to_string())?;
             let mime = content_type(file);
             if mime.starts_with("text/html") { typed(Status::OK, mime, with_helper(bytes, version)) } else { reply(Status::OK, mime, bytes) }
         }
         Route::State { slug } if request.method == Method::OPTIONS => {
-            if source.id(app, slug).await?.is_none() {
+            if source.resolve(app, slug).await?.is_none() {
                 return Ok(missing());
             }
             let mut response = reply(Status::NO_CONTENT, "text/plain", Vec::new());
@@ -226,7 +238,7 @@ async fn serve_site(app: &App, request: Request, path: &str, route: Route<'_>, s
             response
         }
         Route::State { slug } if request.method == Method::POST => {
-            let Some(id) = source.id(app, slug).await? else { return Ok(missing()) };
+            let Some((id, _)) = source.resolve(app, slug).await? else { return Ok(missing()) };
             let valid = app.sites.get().is_some_and(|sites| {
                 request
                     .headers
@@ -255,7 +267,7 @@ async fn serve_site(app: &App, request: Request, path: &str, route: Route<'_>, s
             }
         }
         Route::Error { slug, version } if request.method == Method::POST => {
-            let Some(id) = source.id(app, slug).await? else { return Ok(missing()) };
+            let Some((id, _)) = source.resolve(app, slug).await? else { return Ok(missing()) };
             let report: BrowserError = match read_json(request.body).await {
                 Ok(report) => report,
                 Err(status) => return Ok(failure(status, "Invalid error report")),

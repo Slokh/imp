@@ -80,12 +80,10 @@ fn button(style: u8, label: &str, custom_id: String) -> Value {
     json!({ "type": 2, "style": style, "label": label, "custom_id": custom_id })
 }
 
-pub fn open_site_row(id: &str, activity: bool) -> Value {
-    if activity {
-        let url = format!("{}/?site={id}", crate::sites::arcade::WEB);
-        return row(&[button(1, "Play in Discord", format!("arcade:{id}")), json!({ "type": 2, "style": 5, "label": "Open", "url": url })]);
-    }
-    row(&[button(1, "Open", format!("site:{id}"))])
+pub fn open_site_row(site: &crate::sites::db::Site, activity_available: bool) -> Value {
+    let activity = site.activity && activity_available;
+    let link = json!({ "type": 2, "style": 5, "label": if activity { "Browser" } else { "Open" }, "url": crate::sites::url(site) });
+    if activity { row(&[button(1, "Play", format!("arcade:{}", site.id)), link]) } else { row(&[link]) }
 }
 
 fn row(buttons: &[Value]) -> Value {

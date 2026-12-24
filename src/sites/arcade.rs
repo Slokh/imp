@@ -93,7 +93,7 @@ async fn serve_inner(app: &App, request: Request) -> Result<Reply, String> {
                 return Ok(failure(Status::UNAUTHORIZED, "Discord sign-in didn't go through. Try again."));
             };
             if !matches!(timeout(TIMEOUT, app.rest.member(guild, identity.user)).await, Ok(Ok(_))) {
-                return Ok(failure(Status::FORBIDDEN, "Only members of the pilot server can vote."));
+                return Ok(failure(Status::FORBIDDEN, "Only members of the Discord server can play together."));
             }
             let Some(game) = requested.or_else(|| app.arcade_game(identity.user)) else {
                 return Ok(failure(Status::NOT_FOUND, "Use Play in Discord on a game published by imp."));
