@@ -70,7 +70,7 @@ impl Sites {
 }
 
 pub fn url(site: &db::Site) -> String {
-    format!("https://{}.{DOMAIN}/{}/", site.subdomain, site.slug)
+    format!("https://{}.{DOMAIN}/i/{}/", site.subdomain, site.slug)
 }
 
 fn random<const N: usize>() -> Result<String, String> {

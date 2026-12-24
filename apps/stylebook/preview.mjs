@@ -2,6 +2,10 @@ import { readFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 
 const assets = {
+  '/': ['../home/public/index.html', 'text/html; charset=utf-8'],
+  '/home.css': ['../home/public/home.css', 'text/css; charset=utf-8'],
+  '/home.mjs': ['../home/public/home.mjs', 'text/javascript; charset=utf-8'],
+  '/hex/': ['public/index.html', 'text/html; charset=utf-8'],
   '/design/': ['public/index.html', 'text/html; charset=utf-8'],
   '/design/viewer.css': ['public/viewer.css', 'text/css; charset=utf-8'],
   '/design/concepts.mjs': ['public/concepts.mjs', 'text/javascript; charset=utf-8'],
@@ -19,8 +23,8 @@ const assets = {
 const port = Number(process.env.PORT || 4173);
 createServer(async (request, response) => {
   const path = request.url.split('?')[0];
-  if (path === '/' || path === '/design') {
-    response.writeHead(302, { location: '/design/' }).end();
+  if (path === '/hex' || path === '/design') {
+    response.writeHead(308, { location: path + '/' }).end();
     return;
   }
   const asset = Object.hasOwn(assets, path) ? assets[path] : null;
@@ -37,4 +41,4 @@ createServer(async (request, response) => {
   } catch {
     response.writeHead(500).end('Viewer asset unavailable');
   }
-}).listen(port, '127.0.0.1', () => console.log('imp design viewer: http://localhost:' + port + '/design/'));
+}).listen(port, '127.0.0.1', () => console.log('imp homepage and Hex: http://localhost:' + port + '/'));

@@ -152,16 +152,17 @@ jobs:
           scripts/deploy-sites.sh
       - name: Check the public landing page and site hosts
         run: |
-          curl --fail --silent --show-error --max-time 10 --retry 12 --retry-all-errors --retry-delay 10             -D "$RUNNER_TEMP/sites-headers" -o "$RUNNER_TEMP/sites-landing" https://imp.house/
+          curl --fail --silent --show-error --max-time 10 --retry 12 --retry-all-errors --retry-delay 10 \
+            -D "$RUNNER_TEMP/sites-headers" -o "$RUNNER_TEMP/sites-landing" https://imp.house/
           grep -qi '^x-robots-tag: noindex' "$RUNNER_TEMP/sites-headers"
-          grep -Fq 'Tools, guides, games, and other things made with imp.' "$RUNNER_TEMP/sites-landing"
+          grep -Fq 'id="title">Make it in' "$RUNNER_TEMP/sites-landing"
           curl --fail --silent --show-error --max-time 10 --retry 12 --retry-all-errors --retry-delay 10 \
             -D "$RUNNER_TEMP/sites-wildcard-headers" -o "$RUNNER_TEMP/sites-helper" https://probe-sites.imp.house/imp.js
           grep -qi '^x-robots-tag: noindex' "$RUNNER_TEMP/sites-wildcard-headers"
           grep -Fq 'window.imp' "$RUNNER_TEMP/sites-helper"
       - name: Check the public design system viewer
         run: |
-          curl --fail --silent --show-error --max-time 10 https://imp.house/design/ \
+          curl --fail --silent --show-error --max-time 10 https://imp.house/hex/ \
             -D "$RUNNER_TEMP/design-headers" -o "$RUNNER_TEMP/design-viewer"
           grep -qi '^x-robots-tag: noindex' "$RUNNER_TEMP/design-headers"
           grep -Fq 'Threadlight · default' "$RUNNER_TEMP/design-viewer"
@@ -173,3 +174,7 @@ jobs:
             -D "$RUNNER_TEMP/arcade-headers" -o "$RUNNER_TEMP/arcade-landing" https://arcade.imp.house/
           grep -qi '^x-robots-tag: noindex' "$RUNNER_TEMP/arcade-headers"
           grep -Fq '<title>Imprint</title>' "$RUNNER_TEMP/arcade-landing"
+          curl --fail --silent --show-error --max-time 10 https://open.imp.house/api/config \
+            | jq -e '.redirect == "https://open.imp.house/oauth/callback"'
+          curl --fail --silent --show-error --max-time 10 https://open.imp.house/ -o "$RUNNER_TEMP/open-landing"
+          cmp "$RUNNER_TEMP/open-landing" "$RUNNER_TEMP/arcade-landing"

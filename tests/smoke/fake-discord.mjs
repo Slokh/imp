@@ -69,10 +69,11 @@ const server = http.createServer((request, response) => {
       const code = form.get('code')
       const web = code?.startsWith('web-')
       const redirect = form.get('redirect_uri')
+      const expected = code?.startsWith('web-legacy-') ? 'https://arcade.imp.house/oauth/callback' : 'https://open.imp.house/oauth/callback'
       const verifier = form.get('code_verifier')
       if (form.get('client_id') !== '900' || form.get('client_secret') !== 'arcade-fixture' ||
           form.get('grant_type') !== 'authorization_code' || !code ||
-          (web ? redirect !== 'https://arcade.imp.house/oauth/callback' || verifier !== 'a'.repeat(43) : redirect || verifier)) {
+          (web ? redirect !== expected || verifier !== 'a'.repeat(43) : redirect || verifier)) {
         response.writeHead(400)
         return response.end('{}')
       }
@@ -441,9 +442,9 @@ async function buttons(dispatch) {
 
 // MODE=hangout: canned replies too. imp joins a conversation nobody asked it into, answers without an @, and leaves.
 async function arcade(dispatch) {
-  const web = 'https://arcade.imp.house', discord = 'https://900.discordsays.com'
+  const web = 'https://open.imp.house', legacy = 'https://arcade.imp.house', discord = 'https://900.discordsays.com'
   const check = (what, held) => { out({ check: what, held }); if (!held) process.exit(1) }
-  const request = (path, { origin = web, grant, value, host = 'arcade.imp.house' } = {}) => new Promise((resolve, reject) => {
+  const request = (path, { origin = web, grant, value, host = 'open.imp.house' } = {}) => new Promise((resolve, reject) => {
     const req = http.request({
       hostname: '127.0.0.1', port: Number(process.env.IMP_SITES_PORT || 7980), path, method: value ? 'POST' : 'GET',
       headers: { host, origin, ...(grant ? { authorization: 'Bearer ' + grant } : {}), ...(value ? { 'content-type': 'application/json' } : {}) },
@@ -459,6 +460,11 @@ async function arcade(dispatch) {
   check('the trusted launcher is embeddable, but the ordinary landing page is not', open.status === 200 && open.data.includes('<title>Imprint</title>') &&
     open.headers['content-security-policy'].includes('frame-ancestors https://discord.com') &&
     (await request('/', { host: 'imp.house' })).headers['content-security-policy'].includes("frame-ancestors 'none'"))
+  const oldHost = new URL(legacy).hostname
+  const config = await request('/api/config')
+  const oldConfig = await request('/api/config', { host: oldHost, origin: legacy })
+  check('both launcher hosts have their own OAuth callback', config.status === 200 && oldConfig.status === 200 &&
+    JSON.parse(config.data).redirect === web + '/oauth/callback' && JSON.parse(oldConfig.data).redirect === legacy + '/oauth/callback')
   const mark = await request('/imprint-mark.svg')
   check('the launcher includes a status, loading indicator, and a bundled mark',
     open.data.includes('role="status"') && open.data.includes('id="spinner"') &&
@@ -483,7 +489,7 @@ async function arcade(dispatch) {
   const plain = new URL(openWeb.url)
   const plainPage = await request(plain.pathname, { host: plain.hostname })
   check('even in the pilot, a plain site has only a direct Open link',
-    openWeb.label === 'Open' && openWeb.style === 5 && extras.length === 0 && plain.pathname === '/toy/' &&
+    openWeb.label === 'Open' && openWeb.style === 5 && extras.length === 0 && plain.pathname === '/i/toy/' &&
     plainPage.status === 200 && plainPage.data.includes('<p>first</p>'))
   const reply = await publish('publish-revision as an activity', basic)
   const [play, webLink] = reply.components[0].components
@@ -493,8 +499,11 @@ async function arcade(dispatch) {
     play.label === 'Play' && play.custom_id.startsWith('arcade:') && /^[A-Za-z0-9_-]{22}$/.test(site) &&
     webLink.label === 'Browser' && webLink.style === 5 && url.href === plain.href && !url.hash)
   const canonical = await request(url.pathname, { host: url.hostname })
-  const archive = await request('/toy/v/1/', { host: url.hostname })
-  const index = await request('/toy/index.html', { host: url.hostname })
+  const archive = await request('/i/toy/v/1/', { host: url.hostname })
+  const index = await request('/i/toy/index.html', { host: url.hostname })
+  const oldArchive = await request('/toy/v/1?source=old', { host: url.hostname })
+  check('existing Activity links keep their requested revision', oldArchive.status === 308 &&
+    oldArchive.headers.location === '/i/toy/v/1/?source=old')
   const launch = web + '/?site=' + site
   check('Activity entry URLs go to Discord sign-in and keep the requested version',
     canonical.status === 307 && canonical.headers.location === launch &&
@@ -527,6 +536,10 @@ async function arcade(dispatch) {
   const browser = (name, target = site) => request('/api/session', { value: { entry: 'web', code: 'web-' + name, verifier: 'a'.repeat(43), site: target } })
   check('a non-member cannot sign in to the pilot', (await browser('visitor')).status === 403)
   check('an unknown site cannot get a player grant', (await browser('alex', 'a'.repeat(22))).status === 404)
+  const legacySignIn = { entry: 'web', code: 'web-legacy-alex', verifier: 'a'.repeat(43), site }
+  check('the old web launcher can still sign in, but not across origins',
+    (await request('/api/session', { host: oldHost, origin: legacy, value: legacySignIn })).status === 200 &&
+    (await request('/api/session', { origin: legacy, value: legacySignIn })).status === 404)
   const signed = await browser('alex')
   check('web gets a grant for the generated site but not a Discord token', signed.status === 200 && JSON.parse(signed.data).site === site && !('accessToken' in JSON.parse(signed.data)) && !('shareToken' in JSON.parse(signed.data)))
   const grant = JSON.parse(signed.data).grant
@@ -692,8 +705,15 @@ async function sites(dispatch) {
   }
 
   const landing = await req('imp.house', '/')
-  check('root landing and robots header', landing.status === 200 && landing.body.includes('imp.house') && landing.headers['x-robots-tag'].includes('noindex') && !landing.headers['set-cookie'])
-  const viewer = await req('imp.house', '/design/')
+  check('root landing and robots header', landing.status === 200 && landing.body.includes('id="title">Make it in') && landing.body.includes('href="/hex/"') && landing.headers['x-robots-tag'].includes('noindex') && !landing.headers['set-cookie'])
+  const hexRedirect = await req('imp.house', '/hex')
+  check('the homepage serves its CSS and demo, and /hex opens Hex',
+    (await req('imp.house', '/home.css')).headers['content-type'].startsWith('text/css') &&
+    (await req('imp.house', '/home.mjs')).headers['content-type'].startsWith('text/javascript') &&
+    hexRedirect.status === 308 && hexRedirect.headers.location === '/hex/' &&
+    (await req('example.imp.house', '/home.mjs')).status === 404)
+  const viewer = await req('imp.house', '/hex/')
+  check('the old design viewer URL still works', (await req('imp.house', '/design/')).body === viewer.body)
   check('the apex hosts the design system viewer', viewer.status === 200 && viewer.body.includes('imp design system') &&
     viewer.headers['x-robots-tag'].includes('noindex') && (await req('imp.house', '/design/viewer.mjs')).status === 200 &&
     ['Find a time', 'Sharing a link', 'Word scramble'].every((title) => viewer.body.includes(title)))
@@ -713,20 +733,26 @@ async function sites(dispatch) {
   const first = await say('publish-first')
   const buttons = first.components?.find(part => part.type === 1)?.components
   check('publish adds one direct Open link, without a token', buttons?.length === 1 && buttons[0].label === 'Open' && buttons[0].style === 5 &&
-    new URL(buttons[0].url).pathname === '/toy/' && !new URL(buttons[0].url).hash)
+    new URL(buttons[0].url).pathname === '/i/toy/' && !new URL(buttons[0].url).hash)
   const id = execFileSync('psql', [process.env.DATABASE_URL, '-Atc', "SELECT id FROM imp.sites WHERE slug='toy'"], { encoding: 'utf8' }).trim()
   const a = await legacyClick(first, alex, id)
   const b = await legacyClick(first, sam, id)
   const grant = new URLSearchParams(a.hash.slice(1)).get('imp')
   const otherGrant = new URLSearchParams(b.hash.slice(1)).get('imp')
-  check('both players get the same site and distinct grants', a.hostname === b.hostname && a.pathname === '/toy/' && grant !== otherGrant)
+  check('both players get the same site and distinct grants', a.hostname === b.hostname && a.pathname === '/i/toy/' && grant !== otherGrant)
   const served = await req(a.hostname, a.pathname)
   check('public HTML is sandboxed and loads the helper', served.status === 200 && served.body.includes('first') && served.body.includes('data-version="1"') && served.headers['content-security-policy'].includes('sandbox allow-scripts'))
-  check('a relative asset is served', (await req(a.hostname, '/toy/game.js')).body.includes('imp.me'))
-  check('public pages do not grant state access', (await req(a.hostname, '/toy/_imp/state', { op: 'list' })).status === 401)
-  check('a player can set shared state', (await req(a.hostname, '/toy/_imp/state', { op: 'set', key: 'n', value: 17 }, grant)).status === 200)
-  check('another player can read and list it', (await req(a.hostname, '/toy/_imp/state', { op: 'list' }, otherGrant)).body === '{"n":17}')
-  check('the helper can post an error', (await req(a.hostname, '/toy/_imp/error/1', { message: 'sample error' })).status === 204)
+  check('a relative asset is served', (await req(a.hostname, '/i/toy/game.js')).body.includes('imp.me'))
+  const oldLink = await req(a.hostname, '/toy/?source=old')
+  const oldJs = await req(a.hostname, '/toy/game.js')
+  check('existing links are redirected without losing the query or asset path',
+    oldLink.status === 308 && oldLink.headers.location === '/i/toy/?source=old' &&
+    oldJs.status === 308 && oldJs.headers.location === '/i/toy/game.js' &&
+    (await req(a.hostname, '/i/')).status === 404)
+  check('public pages do not grant state access', (await req(a.hostname, '/i/toy/_imp/state', { op: 'list' })).status === 401)
+  check('a player can set shared state from an older open tab', (await req(a.hostname, '/toy/_imp/state', { op: 'set', key: 'n', value: 17 }, grant)).status === 200)
+  check('another player can read and list it', (await req(a.hostname, '/i/toy/_imp/state', { op: 'list' }, otherGrant)).body === '{"n":17}')
+  check('the helper can post an error', (await req(a.hostname, '/i/toy/_imp/error/1', { message: 'sample error' })).status === 204)
   await say('site-errors', undefined, '12')
   check('a different channel can read the named Imprint’s errors', asks.some(ask => JSON.stringify(ask.messages).includes('sample error')))
   await say('site-checkout', undefined, '12')
@@ -737,20 +763,26 @@ async function sites(dispatch) {
   const updated = new URL(revision.components[0].components[0].url)
   check('a different channel updates the same site and receives its Open button',
     updated.href === buttons[0].url &&
-    (await req(a.hostname, '/toy/_imp/state', { op: 'list' }, otherGrant)).body === '{"n":17}' &&
-    (await req(a.hostname, '/toy/')).body.includes('revision') &&
-    (await req(a.hostname, '/toy/v/1/')).body.includes('first') &&
-    (await req(a.hostname, '/toy/v/2/')).body.includes('revision'))
+    (await req(a.hostname, '/i/toy/_imp/state', { op: 'list' }, otherGrant)).body === '{"n":17}' &&
+    (await req(a.hostname, '/i/toy/')).body.includes('revision') &&
+    (await req(a.hostname, '/i/toy/v/1/')).body.includes('first') &&
+    (await req(a.hostname, '/i/toy/v/2/')).body.includes('revision'))
   const other = new URL((await say('publish-other', first)).components[0].components[0].url)
-  check('a grant cannot reach a different site on the same subdomain', (await req(other.hostname, '/other/_imp/state', { op: 'list' }, grant)).status === 401)
+  check('a grant cannot reach a different site on the same subdomain', (await req(other.hostname, '/i/other/_imp/state', { op: 'list' }, grant)).status === 401)
 
   check('non-admin cannot delete or set a subdomain', (await slash(alex, 'delete', ['site', 'toy'])).includes('Only') &&
     (await slash(alex, 'subdomain', ['name', 'test-arcade'])).includes('Only'))
   check('administrator can set a subdomain', (await slash(sam, 'subdomain', ['name', 'test-arcade'])).includes('test-arcade.imp.house') &&
-    (await req('test-arcade.imp.house', '/toy/')).status === 200 && (await req(a.hostname, '/toy/')).status === 404)
+    (await req('test-arcade.imp.house', '/i/toy/')).status === 200)
+  const oldSubdomain = await req(a.hostname, '/toy/v/1/')
+  const oldCanonical = await req(a.hostname, '/i/toy/')
+  check('renaming preserves both old paths and old subdomains',
+    oldSubdomain.status === 308 && oldSubdomain.headers.location === 'https://test-arcade.imp.house/i/toy/v/1/' &&
+    oldCanonical.status === 308 && oldCanonical.headers.location === 'https://test-arcade.imp.house/i/toy/' &&
+    (await req(a.hostname, '/i/toy/_imp/state', { op: 'list' }, otherGrant)).body === '{"n":17}')
   check('administrator cannot act across servers', (await slash(sam, 'delete-global', ['server', 'test-arcade'], ['site', 'toy'])).includes('maintainer'))
   check('administrator can delete all versions of their site', (await slash(sam, 'delete', ['site', 'toy'])).includes('Deleted') &&
-    (await req('test-arcade.imp.house', '/toy/v/1/')).status === 404 && (await req('test-arcade.imp.house', '/other/')).status === 200)
+    (await req('test-arcade.imp.house', '/i/toy/v/1/')).status === 404 && (await req('test-arcade.imp.house', '/i/other/')).status === 200)
   out({ done: true })
   process.exit(0)
 }

@@ -381,7 +381,7 @@ async fn manage_sites(used: &Used<'_>, admin: bool, command: &CommandData) {
     let guild = used.guild.to_string();
     let said = match action.name.as_str() {
         "subdomain" => {
-            let Some(name) = get("name").filter(|name| !matches!(*name, "www" | "admin" | "api" | "mail" | "status" | "arcade")) else {
+            let Some(name) = get("name").filter(|name| !matches!(*name, "www" | "admin" | "api" | "mail" | "status" | "arcade" | "open")) else {
                 return used.say("Use an available name with lowercase letters, numbers or hyphens.").await;
             };
             match used.app.db().site_subdomain(&guild, name).await {
