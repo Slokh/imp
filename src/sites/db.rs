@@ -27,6 +27,13 @@ pub const SCHEMA: &[&str] = &[
         value JSONB NOT NULL,
         PRIMARY KEY (site, player)
     )",
+    "CREATE TABLE IF NOT EXISTS site_avatars (
+        site TEXT NOT NULL REFERENCES sites(id) ON DELETE CASCADE,
+        player TEXT NOT NULL,
+        avatar_hash TEXT NOT NULL,
+        image TEXT NOT NULL,
+        PRIMARY KEY (site, player)
+    )",
 ];
 
 pub struct Site {
@@ -229,6 +236,32 @@ impl Db {
                               AND ((SELECT count(*) FROM site_state WHERE site=$1) < 64 OR EXISTS (SELECT FROM site_state WHERE site=$1 AND key=$2))
                               ON CONFLICT (site, key) DO UPDATE SET value=EXCLUDED.value RETURNING key",
                         params: vec![id, key, value],
+                    },
+                ],
+            )
+            .await?;
+        Ok(rows.last().is_some_and(|rows| !rows.is_empty()))
+    }
+
+    pub async fn site_avatar(&self, site: &str, player: &str) -> Result<Option<(String, String)>, String> {
+        let rows =
+            self.query(SqlAccess::Read, "sites.avatar", "SELECT avatar_hash, image FROM site_avatars WHERE site=$1 AND player=$2", &[site, player]).await?;
+        Ok(rows.first().map(|row| (entry(row, 0).to_owned(), entry(row, 1).to_owned())))
+    }
+
+    pub async fn set_site_avatar(&self, site: &str, player: &str, hash: &str, image: &str) -> Result<bool, String> {
+        let rows = self
+            .transaction(
+                "sites.set_avatar",
+                &[
+                    SqlStatement { sql: "SELECT pg_advisory_xact_lock(hashtextextended($1, 1754))", params: vec![site] },
+                    SqlStatement {
+                        sql: "INSERT INTO site_avatars (site, player, avatar_hash, image)
+                              SELECT id, $2, $3, $4 FROM sites WHERE id=$1
+                              AND ((SELECT count(*) FROM site_avatars WHERE site=$1) < 64
+                                   OR EXISTS (SELECT FROM site_avatars WHERE site=$1 AND player=$2))
+                              ON CONFLICT (site, player) DO UPDATE SET avatar_hash=EXCLUDED.avatar_hash, image=EXCLUDED.image RETURNING player",
+                        params: vec![site, player, hash, image],
                     },
                 ],
             )

@@ -4,13 +4,34 @@ const game = document.getElementById('game');
 const launcher = document.getElementById('launcher');
 const spinner = document.getElementById('spinner');
 let launch;
-window.addEventListener('message', event => {
+let sharing = false;
+window.addEventListener('message', async event => {
   // The game has an opaque origin. Check its frame and grant before accepting a private port.
   if (!launch || event.source !== game.contentWindow || event.origin !== 'null' ||
-      event.data?.type !== 'imp:profile' || event.data.grant !== launch.grant || event.ports.length !== 1) return;
+      !['imp:profile', 'imp:share'].includes(event.data?.type) || event.data.grant !== launch.grant || event.ports.length !== 1) return;
   const port = event.ports[0];
-  port.postMessage(launch.profile ?? null);
-  port.close();
+  try {
+    if (event.data.type === 'imp:profile') {
+      port.postMessage(launch.profile ?? null);
+      return;
+    }
+    const message = typeof event.data.message === 'string' ? event.data.message.trim() : '';
+    if (!launch.sdk) throw new Error('Open this Imprint as a Discord Activity to share it.');
+    if (!message || message.length > 400) throw new Error('Use a message between 1 and 400 characters.');
+    if (navigator.userActivation && !navigator.userActivation.isActive) throw new Error('Use the Share button to open Discord’s composer.');
+    if (sharing) throw new Error('Discord’s composer is already open.');
+    sharing = true;
+    try {
+      const result = await launch.sdk.commands.shareLink({ message, custom_id: launch.id });
+      port.postMessage({ shared: result?.success === true });
+    } finally {
+      sharing = false;
+    }
+  } catch (error) {
+    port.postMessage({ error: error.message || 'Could not open Discord’s composer.' });
+  } finally {
+    port.close();
+  }
 });
 const embedded = /^\d+\.discordsays\.com$/.test(location.hostname);
 if (embedded) document.body.classList.add('discord-activity');
@@ -32,12 +53,12 @@ async function api(path, body) {
   return result.json();
 }
 
-function openGame({ site: id, grant, profile }, revision) {
+function openGame({ site: id, grant, profile }, revision, sdk) {
   if (!siteId(id) || !grant) throw new Error('This Imprint couldn’t be opened. Try again from Discord.');
   const url = new URL('/_game/' + id + '/', location.origin);
   if (validVersion(revision)) url.pathname += 'v/' + revision + '/';
   url.hash = new URLSearchParams({ imp: grant }).toString();
-  launch = { grant, profile };
+  launch = { id, grant, profile, sdk };
   showLoading('Opening Imprint…');
   game.dataset.loading = '';
   game.addEventListener('load', () => {
@@ -107,9 +128,10 @@ async function activityGame() {
   await sdk.ready();
   const { code } = await sdk.commands.authorize({ client_id: config.application, response_type: 'code', scope: ['identify'], prompt: 'none' });
   if (!code) throw new Error('Discord didn’t authorize the Activity.');
-  const session = await api('session', { entry: 'activity', code });
+  const sharedSite = siteId(sdk.customId) ? sdk.customId : undefined;
+  const session = await api('session', { entry: 'activity', code, site: sharedSite });
   await sdk.commands.authenticate({ access_token: session.accessToken });
-  openGame(session);
+  openGame(session, undefined, sdk);
 }
 
 button.addEventListener('click', async () => {
