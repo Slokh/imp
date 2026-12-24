@@ -817,13 +817,16 @@ impl Agents {
             let buttons = match (&failed, &offer, site) {
                 (_, _, Some(site)) => {
                     let guild = self.app.cache().guild_of(channel).map(|guild| guild.id);
-                    Buttons::Row(actions::open_site_row(&site, guild.is_some_and(|guild| crate::sites::arcade::available(&self.app, guild))))
+                    let activity = guild.is_some_and(|guild| crate::sites::arcade::available(&self.app, guild)) && site.activity;
+                    let row = actions::open_site_row(&site, activity);
+                    if activity { Buttons::Arcade(row) } else { Buttons::Row(row) }
                 }
                 (Some(_), _, None) => Buttons::Failed,
                 (None, Some(offer), None) => Buttons::Row(actions::offer_row(offer)),
                 (None, None, None) => Buttons::None,
             };
-            let text = if matches!(&buttons, Buttons::Row(_)) && text.trim().is_empty() && files.is_empty() { "Done.".to_owned() } else { text };
+            let text =
+                if matches!(&buttons, Buttons::Row(_) | Buttons::Arcade(_)) && text.trim().is_empty() && files.is_empty() { "Done.".to_owned() } else { text };
             let posted = self.deliver(channel, &turn.request_id, &text, files, buttons).await;
             if failed.is_none() && posted.as_ref().is_ok_and(|posted| !posted.is_empty()) {
                 menu::remove(&self.app, channel, menu::replaces(&turn.request_id)).await;
@@ -1661,16 +1664,20 @@ enum Buttons {
     /// The reply only says the turn failed: Try again and Delete, which name its messages.
     Failed,
     Row(Value),
+    /// The Play button and its disclosure must be on the same message.
+    Arcade(Value),
 }
 
 impl Poster for Reply<'_> {
     async fn send(&self, post: Post<'_>) -> Result<Vec<Id>, String> {
+        let notice = (post.last && matches!(&self.buttons, Buttons::Arcade(_))).then_some(crate::sites::arcade::PROFILE_NOTICE);
         let buttons = match &self.buttons {
             Buttons::Failed if post.last => menu::row(self.request, post.earlier),
-            Buttons::Row(row) if post.last => Some(row.clone()),
+            Buttons::Row(row) | Buttons::Arcade(row) if post.last => Some(row.clone()),
             _ => None,
         };
-        if let Some(components) = components::rich(post.content, post.files, buttons.as_ref()) {
+        let rich_text = notice.map(|notice| format!("{}\n\n-# {notice}", post.content));
+        if let Some(components) = components::rich(rich_text.as_deref().unwrap_or(post.content), post.files, buttons.as_ref()) {
             let body = json!({ "components": components, "flags": components::FLAG });
             match self.agents.post(self.channel, self.request, body, &post, post.files, &post.nonce).await {
                 Ok(posted) => return Ok(posted.into_iter().collect()),
@@ -1678,9 +1685,13 @@ impl Poster for Reply<'_> {
                 Err(error) => crate::log(json!({ "event": "components.refused", "request": self.request, "files": post.files.len(), "error": error })),
             }
         }
-        let mut pieces = text::split(&components::flat(post.content), text::REPLY_LIMIT);
+        let footer = notice.map(|notice| format!("\n\n-# {notice}")).unwrap_or_default();
+        let mut pieces = text::split(&components::flat(post.content), text::REPLY_LIMIT - footer.len());
         if pieces.is_empty() {
             pieces.push(String::new());
+        }
+        if let Some(last) = pieces.last_mut() {
+            last.push_str(&footer);
         }
         let mut posted = Vec::new();
         for (index, piece) in pieces.iter().enumerate() {

@@ -1,22 +1,17 @@
 const button = document.getElementById('sign-in');
 const status = document.getElementById('status');
 const game = document.getElementById('game');
-const share = document.getElementById('share');
-const shareProfile = document.getElementById('share-profile');
+const launcher = document.getElementById('launcher');
+const notice = document.getElementById('profile-notice');
 let launch;
-let profilePort;
-
-function sendProfile() {
-  profilePort?.postMessage(shareProfile.checked ? launch?.profile ?? null : null);
-}
-shareProfile.addEventListener('change', sendProfile);
+let awaitingPlay;
 window.addEventListener('message', event => {
   // The game has an opaque origin. Check its frame and grant before accepting a private port.
   if (!launch || event.source !== game.contentWindow || event.origin !== 'null' ||
       event.data?.type !== 'imp:profile' || event.data.grant !== launch.grant || event.ports.length !== 1) return;
-  profilePort?.close();
-  profilePort = event.ports[0];
-  sendProfile();
+  const port = event.ports[0];
+  port.postMessage(launch.profile ?? null);
+  port.close();
 });
 const embedded = /^\d+\.discordsays\.com$/.test(location.hostname);
 const page = new URL(location.href);
@@ -42,20 +37,16 @@ function openGame({ site: id, grant, profile }, revision) {
   const url = new URL('/_game/' + id + '/', location.origin);
   if (validVersion(revision)) url.pathname += 'v/' + revision + '/';
   url.hash = new URLSearchParams({ imp: grant }).toString();
-  profilePort?.close();
-  profilePort = undefined;
   launch = { grant, profile };
-  shareProfile.checked = false;
-  share.hidden = !profile;
   game.src = url;
   game.hidden = false;
-  button.hidden = true;
-  status.textContent = '';
+  launcher.hidden = true;
 }
 
 function requireSignIn() {
   if (!siteId(site)) throw new Error('Open a published game from Discord.');
   status.textContent = 'Sign in with Discord to play.';
+  notice.hidden = false;
   button.hidden = false;
 }
 
@@ -103,12 +94,21 @@ async function activityGame() {
   if (!code) throw new Error('Discord didn’t authorize the Activity.');
   const session = await api('session', { entry: 'activity', code });
   await sdk.commands.authenticate({ access_token: session.accessToken });
-  openGame(session);
+  if (session.disclosed) return openGame(session);
+  // A card posted before the disclosure still works, but explains sharing before opening.
+  awaitingPlay = session;
+  status.textContent = '';
+  notice.hidden = false;
+  button.textContent = 'Play';
+  button.hidden = false;
 }
 
 button.addEventListener('click', async () => {
   button.disabled = true;
-  try { await signIn(); } catch (error) {
+  try {
+    if (awaitingPlay) openGame(awaitingPlay);
+    else await signIn();
+  } catch (error) {
     status.textContent = error.message;
     button.disabled = false;
   }

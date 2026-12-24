@@ -7,14 +7,11 @@
 <link rel="stylesheet" href="/arcade.css">
 <body class="imp-ui">
 <main>
-  <header class="imp-row">
+  <header id="launcher" class="imp-stack">
     <strong class="imp-label">imp Arcade</strong>
-    <button id="sign-in" class="imp-button" type="button" aria-describedby="status" hidden>Continue</button>
     <p id="status" class="imp-copy" role="status">Opening game…</p>
-    <label id="share" class="imp-copy share-profile" hidden>
-      <input id="share-profile" type="checkbox" autocomplete="off">
-      Share my Discord name and avatar with this game
-    </label>
+    <p id="profile-notice" class="imp-copy" hidden>Playing shares your Discord display name, username, and avatar with this game.</p>
+    <button id="sign-in" class="imp-button" type="button" aria-describedby="status profile-notice" hidden>Continue</button>
   </header>
   <iframe id="game" title="Published game" sandbox="allow-scripts allow-pointer-lock" hidden></iframe>
 </main>
