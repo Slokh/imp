@@ -12,14 +12,16 @@
     <strong>Imprint</strong>
     <p id="status" class="imp-copy" role="status">Opening Imprint…</p>
     <span id="spinner" aria-hidden="true"></span>
-    <button id="sign-in" class="imp-button" type="button" aria-describedby="status" hidden>Continue</button>
+    <a id="sign-in" class="imp-button" href="/login" aria-describedby="status" hidden>Continue</a>
   </header>
   <iframe id="game" title="Published Imprint" sandbox="allow-scripts allow-pointer-lock" hidden></iframe>
 </main>
 <dialog id="share-preview" aria-labelledby="share-title" aria-describedby="share-channel">
   <div class="imp-stack">
     <strong id="share-title"></strong>
-    <p id="share-message"></p>
+    <p id="share-headline" class="imp-title" hidden></p>
+    <p id="share-message" hidden></p>
+    <img id="share-image" alt="" hidden>
     <p id="share-channel" class="imp-copy"></p>
     <div class="share-actions">
       <button id="share-cancel" class="imp-button" type="button" data-variant="secondary" autofocus>Cancel</button>

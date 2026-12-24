@@ -153,7 +153,10 @@ for (const [key, config] of Object.entries(concepts)) {
   selector.add(new Option(config.name, key));
 }
 const requested = new URLSearchParams(location.search).get('direction');
-if (requested && Object.hasOwn(concepts, requested)) selector.value = requested;
+if (requested && Object.hasOwn(concepts, requested)) {
+  selector.value = requested;
+  document.getElementById('comparison').open = true;
+}
 selector.addEventListener('change', () => showConcept(selector.value));
 copyChart.addEventListener('click', () => copy(activeChart, {
   message: 'SVG copied.',

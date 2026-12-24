@@ -152,6 +152,8 @@ code { font-family: var(--imp-font-mono); }
 /* The comparison controls and the alternatives are local to the stylebook. */
 .comparison { padding-block: var(--imp-space-4); border-block-end: 1px solid var(--imp-color-line); }
 .comparison h2 { margin: 0 0 var(--imp-space-1); font-size: .98rem; }
+.comparison > summary { color: var(--imp-color-muted); cursor: pointer; }
+.comparison[open] > summary { margin-block-end: var(--imp-space-4); }
 .comparison-head { align-items: end; }
 .comparison-summary { min-width: 0; max-width: 57ch; }
 .comparison-field { min-inline-size: min(100%, 13rem); }

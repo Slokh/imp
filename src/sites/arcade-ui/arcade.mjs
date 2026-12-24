@@ -16,16 +16,15 @@ window.addEventListener('message', async event => {
       port.postMessage(launch.profile ?? null);
       return;
     }
-    const message = typeof event.data.message === 'string' ? event.data.message.trim() : '';
+    const message = event.data.message;
     if (!launch.shareToken) throw new Error('Open this Imprint as a Discord Activity to share it.');
-    if (!message || message.length > 400) throw new Error('Use a message between 1 and 400 characters.');
-    if (navigator.userActivation && !navigator.userActivation.isActive) throw new Error('Use the Share button to open Discord’s composer.');
+    if (navigator.userActivation && !navigator.userActivation.isActive) throw new Error('Use the Share button to open the preview.');
     if (sharing) throw new Error('A share is already open.');
     sharing = true;
     try {
       const token = launch.shareToken;
-      const card = await api('discord-share', { action: 'preview', token });
-      if (!await confirmShare(card, message)) {
+      const card = await api('discord-share', { action: 'preview', token, message });
+      if (!await confirmShare(card)) {
         port.postMessage({ shared: false });
         return;
       }
@@ -55,17 +54,33 @@ const b64 = (bytes) => btoa(String.fromCharCode(...bytes)).replaceAll('+', '-').
 const fresh = () => b64(crypto.getRandomValues(new Uint8Array(32)));
 
 async function api(path, body) {
+  const credentials = embedded ? 'omit' : 'same-origin';
   const result = await fetch('/api/' + path, body ? {
-    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body), credentials: 'omit',
-  } : { credentials: 'omit' });
-  if (!result.ok) throw new Error(await result.text());
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body), credentials,
+  } : { credentials });
+  if (!result.ok) {
+    const error = new Error(await result.text());
+    error.status = result.status;
+    throw error;
+  }
   return result.json();
 }
 
-function confirmShare({ title, channelName }, message) {
+function confirmShare({ title, channelName, headline, detail, image }) {
   document.getElementById('share-title').textContent = title;
   document.getElementById('share-channel').textContent = 'Post to #' + channelName;
-  document.getElementById('share-message').textContent = message;
+  for (const [id, value] of [['share-headline', headline], ['share-message', detail]]) {
+    const element = document.getElementById(id);
+    element.textContent = value ?? '';
+    element.hidden = !value;
+  }
+  const artwork = document.getElementById('share-image');
+  artwork.removeAttribute('src');
+  artwork.hidden = !image;
+  if (image) {
+    artwork.alt = image.alt;
+    artwork.src = image.path;
+  }
   return new Promise(resolve => {
     const cancel = document.getElementById('share-cancel');
     const post = document.getElementById('share-post');
@@ -112,6 +127,8 @@ function requireSignIn() {
   if (!siteId(site)) throw new Error('Open an Imprint from Discord.');
   status.textContent = 'Sign in with Discord to open this Imprint.';
   spinner.hidden = true;
+  button.href = '/login?' + new URLSearchParams({ site, ...(validVersion(version) ? { v: version } : {}) });
+  button.target = '_top';
   button.hidden = false;
 }
 
@@ -129,21 +146,42 @@ async function signIn() {
 }
 
 async function webGame() {
+  if (page.pathname === '/embed') {
+    if (!siteId(site)) throw new Error('Open an Imprint from Discord.');
+    try {
+      openGame(await api('resume', { site }), version);
+    } catch (error) {
+      if (error.status !== 401) throw error;
+      requireSignIn();
+    }
+    return;
+  }
+  if (page.pathname === '/login') {
+    if (!siteId(site) || window.top !== window) throw new Error('Open an Imprint from Discord.');
+    showLoading('Connecting to Discord…');
+    await signIn();
+    return;
+  }
   if (page.pathname !== '/oauth/callback') return requireSignIn();
   const params = page.searchParams;
   const pending = JSON.parse(sessionStorage.getItem('arcade.oauth') || 'null');
   sessionStorage.removeItem('arcade.oauth');
   site = siteId(pending?.site) ? pending.site : null;
   version = validVersion(pending?.version) ? pending.version : null;
-  history.replaceState(null, '', site ? '/?site=' + site + (version ? '&v=' + version : '') : '/');
+  history.replaceState(null, '', site ? '/login?' + new URLSearchParams({ site, ...(version ? { v: version } : {}) }) : '/');
   requireSignIn();
-  if (params.get('state') !== pending.state || !params.get('code')) {
+  if (!pending || params.get('state') !== pending.state || !params.get('code')) {
     throw new Error('Sign-in didn’t finish. Try again.');
   }
   showLoading('Signing in…');
   try {
     const session = await api('session', { entry: 'web', code: params.get('code'), verifier: pending.verifier, site });
-    openGame(session, version);
+    if (!session.canonical) {
+      // A callback that was already in flight on the older browser hostname.
+      openGame(session, version);
+      return;
+    }
+    location.replace(session.canonical + (version ? 'v/' + version + '/' : ''));
   } catch (error) {
     button.hidden = false;
     throw error;
@@ -162,13 +200,6 @@ async function activityGame() {
   openGame(session);
 }
 
-button.addEventListener('click', async () => {
-  button.disabled = true;
-  try { await signIn(); } catch (error) {
-    showError(error);
-    button.disabled = false;
-  }
-});
 
 try {
   config = await api('config');

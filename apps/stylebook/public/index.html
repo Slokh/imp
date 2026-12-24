@@ -5,6 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
 
   <title>Hex — imp design system</title>
+  <meta name="robots" content="noindex, nofollow">
   <link rel="stylesheet" href="/imp.css">
   <link rel="stylesheet" href="/design/viewer.css">
   <script type="module" src="/design/viewer.mjs"></script>
@@ -33,31 +34,11 @@
   </header>
 
   <main class="imp-page" id="main">
-    <section class="comparison" id="comparison" aria-labelledby="comparison-title" hidden>
-      <div class="comparison-head imp-row" data-align="between">
-        <div class="comparison-summary">
-          <h2 id="comparison-title">Compare design directions</h2>
-          <p id="direction-summary" class="imp-copy"></p>
-        </div>
-        <div class="imp-field comparison-field">
-          <label for="direction">Direction</label>
-          <select class="imp-input" id="direction" aria-describedby="direction-summary">
-            <option value="merged">Threadlight · default</option>
-          </select>
-        </div>
-      </div>
-      <details class="comparison-notes" id="direction-notes" hidden>
-        <summary>Design notes</summary>
-        <div class="imp-prose">
-          <ul id="direction-review"></ul>
-        </div>
-      </details>
-    </section>
     <section class="hero" aria-labelledby="hero-title">
       <div class="hero-copy">
-        <p class="imp-label hero-label">Hex · the imp design system</p>
-        <h1 class="imp-display" id="hero-title">Made to share.<br><em>Still yours.</em></h1>
-        <p class="hero-description">A familiar starting point for the things friends make together. Give tools, guides, and games their own shape.</p>
+        <p class="imp-label hero-label">imp design system</p>
+        <h1 class="imp-display" id="hero-title">Hex</h1>
+        <p class="hero-description">Tokens, components, and patterns for the sites, Activities, and artifacts imp makes.</p>
         <div class="imp-row hero-actions">
           <a class="imp-button" href="#components">Browse components <span aria-hidden="true">↓</span></a>
           <a class="imp-link" href="#use">Get started</a>
@@ -122,6 +103,27 @@
       </div>
     </section>
 
+    <details class="comparison" id="comparison" hidden>
+      <summary>Design explorations</summary>
+      <div class="comparison-head imp-row" data-align="between">
+        <div class="comparison-summary">
+          <h2 id="comparison-title">Compare design directions</h2>
+          <p id="direction-summary" class="imp-copy"></p>
+        </div>
+        <div class="imp-field comparison-field">
+          <label for="direction">Direction</label>
+          <select class="imp-input" id="direction" aria-describedby="direction-summary">
+            <option value="merged">Threadlight · default</option>
+          </select>
+        </div>
+      </div>
+      <details class="comparison-notes" id="direction-notes" hidden>
+        <summary>Design notes</summary>
+        <div class="imp-prose">
+          <ul id="direction-review"></ul>
+        </div>
+      </details>
+    </details>
     <section id="foundations" class="chapter" aria-labelledby="foundations-title">
       <div class="chapter-heading">
         <div><p class="imp-label index">01 / Foundations</p><h2 class="imp-title" id="foundations-title">Color, type, and spacing</h2></div>
