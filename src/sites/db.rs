@@ -193,7 +193,7 @@ impl Db {
         self.query(
             SqlAccess::Read,
             "sites.snapshot",
-            "SELECT site_versions.version::text, site_versions.files::text FROM sites s JOIN site_versions ON site_versions.site=s.id
+            "SELECT version::text, files::text FROM sites s JOIN site_versions ON site_versions.site=s.id
              WHERE s.guild=$1 AND s.slug=$2 ORDER BY site_versions.version DESC LIMIT 1",
             &[guild, slug],
         )
