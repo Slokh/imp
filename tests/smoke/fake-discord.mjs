@@ -287,8 +287,10 @@ function claude(response, request) {
   const asked = JSON.stringify(request.messages.filter((entry) => entry.role === 'user').at(-1))
   const siteJob = (mode === 'sites' || mode === 'arcade') && !asked.includes('tool_result') && /publish-(first|revision|other)/.exec(asked.slice(asked.lastIndexOf('<message ')))
   const siteErrors = mode === 'sites' && !asked.includes('tool_result') && asked.slice(asked.lastIndexOf('<message ')).includes('site-errors')
+  const siteCheckout = mode === 'sites' && !asked.includes('tool_result') && asked.slice(asked.lastIndexOf('<message ')).includes('site-checkout')
   const { reply, tool } = mode === 'hangout' ? { reply: hangoutReply(asked) }
-    : siteErrors ? { tool: ['site_errors', {}] }
+    : siteErrors ? { tool: ['site_errors', { name: 'toy' }] }
+    : siteCheckout ? { tool: ['site_checkout', { name: 'toy' }] }
     : siteJob ? { tool: ['publish', { folder: 'toy', name: siteJob[1] === 'other' ? 'other' : 'toy', ...(asked.slice(asked.lastIndexOf('<message ')).includes('as an activity') ? { activity: true } : {}) }] }
     : acts(asked)
   if (mode === 'buttons' && !asked.includes('Try again') && /\bfail\b/.test(asked.slice(asked.lastIndexOf('<message ')))) return (response.writeHead(400), response.end('{"type":"error","error":{"type":"invalid_request_error","message":"no"}}'))
@@ -297,7 +299,8 @@ function claude(response, request) {
   const fixtureHtml = '<!doctype html><p>' + (siteJob?.[1] ?? '') + '</p><script type="module" src="./game.js"></script>'
   const fixtureJs = 'document.body.dataset.player = imp.me ?? "anonymous"; imp.list().then(() => document.body.dataset.state = "ok"); setTimeout(() => { throw new Error("sample error") }, 50)'
   const build = siteJob && 'mkdir -p toy && printf %s ' + "'" + fixtureHtml + "'" + ' >toy/index.html && printf %s ' + "'" + fixtureJs + "'" + ' >toy/game.js'
-  const code = build ? 'text(await tools.Bash(' + JSON.stringify({ command: build }) + '));' + call : call
+  const inspected = siteCheckout && 'text(await tools.Bash({command: "cat toy-*/game.js"}));'
+  const code = inspected ? call + ';' + inspected : build ? 'text(await tools.Bash(' + JSON.stringify({ command: build }) + '));' + call : call
   const delta = tool ? { type: 'input_json_delta', partial_json: JSON.stringify({ code }) } : { type: 'text_delta', text: reply }
   if (tool) out({ calls: tool[0], from: request.tools?.map((known) => known.name).join() })
   if (asked.includes('tool_result')) out({ result: asked.slice(0, 400) })
@@ -601,9 +604,9 @@ async function sites(dispatch) {
     check('personal link sent only to the clicker', answer.data?.flags === 64 && answer.data.components[0].components[0].style === 5)
     return new URL(answer.data.components[0].components[0].url)
   }
-  const say = async (content, parent) => {
-    const msg = message(nextId(), '10', alex, '<@900> ' + content, parent ? {
-      type: 19, message_reference: { channel_id: '10', guild_id: '1', message_id: parent.id }
+  const say = async (content, parent, channel = '10') => {
+    const msg = message(nextId(), channel, alex, '<@900> ' + content, parent ? {
+      type: 19, message_reference: { channel_id: channel, guild_id: '1', message_id: parent.id }
     } : {})
     dispatch('MESSAGE_CREATE', msg)
     await until(() => sent.some(p => p.message_reference?.message_id === msg.id), 25_000)
@@ -670,17 +673,21 @@ async function sites(dispatch) {
   check('a player can set shared state', (await req(a.hostname, '/toy/_imp/state', { op: 'set', key: 'n', value: 17 }, grant)).status === 200)
   check('another player can read and list it', (await req(a.hostname, '/toy/_imp/state', { op: 'list' }, otherGrant)).body === '{"n":17}')
   check('the helper can post an error', (await req(a.hostname, '/toy/_imp/error/1', { message: 'sample error' })).status === 204)
-  await say('site-errors', first)
-  check('the current chain gets the error in its tool result', asks.some(ask => JSON.stringify(ask.messages).includes('sample error')))
+  await say('site-errors', undefined, '12')
+  check('a different channel can read the named Imprint’s errors', asks.some(ask => JSON.stringify(ask.messages).includes('sample error')))
+  await say('site-checkout', undefined, '12')
+  const checkout = asks.flatMap(ask => ask.messages).map(message => JSON.stringify(message)).find(message => /toy-[A-Za-z0-9_-]{12}/.test(message))
+  check('a different channel can copy the current version for editing', checkout?.includes('version') && asks.some(ask => JSON.stringify(ask.messages).includes('document.body.dataset.player')))
 
-  const revision = await say('publish-revision', first)
+  const revision = await say('publish-revision', undefined, '12')
   const updated = new URL(revision.components[0].components[0].url)
-  check('a reply updates the same site, with old HTML still available',
-    updated.pathname === a.pathname &&
+  check('a different channel updates the same site and receives its Open button',
+    updated.href === buttons[0].url &&
+    (await req(a.hostname, '/toy/_imp/state', { op: 'list' }, otherGrant)).body === '{"n":17}' &&
     (await req(a.hostname, '/toy/')).body.includes('revision') &&
     (await req(a.hostname, '/toy/v/1/')).body.includes('first') &&
     (await req(a.hostname, '/toy/v/2/')).body.includes('revision'))
-  const other = new URL((await say('publish-other')).components[0].components[0].url)
+  const other = new URL((await say('publish-other', first)).components[0].components[0].url)
   check('a grant cannot reach a different site on the same subdomain', (await req(other.hostname, '/other/_imp/state', { op: 'list' }, grant)).status === 401)
 
   check('non-admin cannot delete or set a subdomain', (await slash(alex, 'delete', ['site', 'toy'])).includes('Only') &&
