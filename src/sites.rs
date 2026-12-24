@@ -1,4 +1,4 @@
-//! Public static snapshots of a reply chain's workspace. Discord is the only issuer of player grants.
+//! Public static snapshots from a server's conversations. Discord is the only issuer of player grants.
 
 pub mod arcade;
 pub mod db;
@@ -91,18 +91,21 @@ fn path_part(s: &str) -> bool {
     (1..=96).contains(&s.len()) && !s.starts_with('.') && s.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_'))
 }
 
-fn site_place(app: &App, turn: &Turn) -> Option<(String, String, String)> {
-    let channel = turn.channel.to_string();
-    let guild = app.cache().guild_of(turn.channel)?.id.to_string();
-    let chain = turn.root.file_name()?.to_str()?.to_owned();
-    Some((guild, channel, chain))
+fn site_guild(app: &App, turn: &Turn) -> Result<String, String> {
+    app.cache().guild_of(turn.channel).map(|guild| guild.id.to_string()).ok_or_else(|| "Use this tool in a server conversation".into())
+}
+
+fn site_slug(input: &Value) -> Result<&str, String> {
+    input["name"].as_str().filter(|s| label(s)).ok_or_else(|| "Use a lowercase URL name with letters, digits or hyphens (up to 40)".into())
 }
 
 pub async fn publish(app: &App, turn: &Turn, input: &Value) -> Result<Value, String> {
     if app.sites.get().is_none() || app.config.dry {
         return Err("Site publishing is off".into());
     }
-    let (guild, channel, chain) = site_place(app, turn).ok_or("Publish from a server conversation")?;
+    let guild = site_guild(app, turn)?;
+    let channel = turn.channel.to_string();
+    let chain = turn.root.file_name().and_then(|path| path.to_str()).ok_or("Invalid workspace path")?;
     let activity = input["activity"].as_bool();
     if activity == Some(true) && !guild.parse().is_ok_and(|guild| arcade::available(app, guild)) {
         return Err("Discord Activities aren't available in this server. Publish as a website instead.".into());
@@ -112,25 +115,38 @@ pub async fn publish(app: &App, turn: &Turn, input: &Value) -> Result<Value, Str
     if turn.asker.is_some() || turn.unprompted || author.is_none() {
         return Err("Only publish a public site when asked directly in a server conversation".into());
     }
-    let slug = input["name"].as_str().filter(|s| label(s)).ok_or("Use a lowercase URL name with letters, digits or hyphens (up to 40)")?;
+    let slug = site_slug(input)?;
     let folder = input["folder"].as_str().ok_or("Give a folder relative to your workspace")?;
     let (files, bytes) = snapshot(&turn.workspace, turn.root.to_str().ok_or("Invalid workspace path")?, folder).await?;
     let files = serde_json::to_string(&files).map_err(|e| e.to_string())?;
     let id = random::<16>()?;
     // Use a random DNS label, independent of the server's name or ID.
     let default = format!("s-{}", random::<12>()?.replace('_', "0").replace('-', "1").to_ascii_lowercase());
-    let draft = db::Draft { guild: &guild, channel: &channel, chain: &chain, slug, request: &request, files: &files, bytes, activity };
-    let (site, version) = app
-        .db()
-        .publish_site(draft, &id, &default)
-        .await?
-        .ok_or("That name is used in another chain, or the server hit a site, version, storage or daily publish limit")?;
+    let draft = db::Draft { guild: &guild, channel: &channel, chain, slug, request: &request, files: &files, bytes, activity };
+    let (site, version) = app.db().publish_site(draft, &id, &default).await?.ok_or("The server hit a site, version, storage or daily publish limit")?;
     Ok(json!({ "url": url(&site), "version": version, "activity": site.activity }))
 }
 
-pub async fn errors(app: &App, turn: &Turn) -> Result<Value, String> {
-    let (guild, channel, chain) = site_place(app, turn).ok_or("Open the conversation that published this site")?;
-    Ok(json!({ "browser_errors": app.db().site_errors(&guild, &channel, &chain).await? }))
+pub async fn checkout(app: &App, turn: &Turn, input: &Value) -> Result<Value, String> {
+    let guild = site_guild(app, turn)?;
+    let slug = site_slug(input)?;
+    let (version, files) = app.db().site_snapshot(&guild, slug).await?.ok_or("No Imprint with that name in this server")?;
+    let files: BTreeMap<String, String> = serde_json::from_str(&files).map_err(|e| e.to_string())?;
+    let folder = format!("{slug}-{}", random::<9>()?);
+    let root = turn.root.to_str().ok_or("Invalid workspace path")?;
+    for (path, data) in files {
+        if !path.split('/').all(path_part) {
+            return Err("Invalid path in published Imprint".into());
+        }
+        let bytes = BASE64.decode(data).map_err(|_| "Invalid file in published Imprint")?;
+        turn.workspace.write(format!("{root}/{folder}/{path}").as_bytes(), &bytes).await?;
+    }
+    Ok(json!({ "folder": folder, "version": version }))
+}
+
+pub async fn errors(app: &App, turn: &Turn, input: &Value) -> Result<Value, String> {
+    let guild = site_guild(app, turn)?;
+    Ok(json!({ "browser_errors": app.db().site_errors(&guild, site_slug(input)?).await? }))
 }
 
 async fn snapshot(workspace: &nanocode_workspace::Workspace, root: &str, folder: &str) -> Result<(BTreeMap<String, String>, usize), String> {

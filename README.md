@@ -47,7 +47,7 @@ Discord gateway event
 | Archive | `discord_search`, `discord_read`, `discord_ask`, `discord_sql` (one read-only SELECT as a restricted Postgres role that sees only filtered views), `discord_attachment`, `discord_avatar` |
 | Acting in the server | `discord_react`, `discord_poll`, `discord_event`, `discord_message` (edit or delete its own messages, forward anyone's), `discord_emoji`, `discord_profile` |
 | Files and images | `attach_file` (SVG is rendered to PNG; files can be spoilers), `crop_image`, `fetch_url`, `generate_image` (Gemini image models, through Gemini's API or OpenRouter) |
-| Sites | `publish` (publish or update the current conversation's site) and `site_errors` (browser diagnostics) |
+| Sites | `publish` (publish or update a server's site), `site_checkout` (copy published files for editing), and `site_errors` (browser diagnostics) |
 | Web | `web_search`, `read_page`, `mercator` |
 | Time | `schedule`: one-off and recurring turns or plain posts, turns before a poll closes or an event starts, `watch` (checks a public URL on an interval without the model and starts a turn only when a condition holds or the watch expires) and `on_message` (fires on a matching message). `time_zone` keeps each person's zone |
 | Memory and upkeep | `server_store` (small values kept by key, such as scores and lists), `server_memory` (memories people ask imp to keep, the nicknames people give themselves, and boundaries people set about themselves), `ambient` (where imp acts on its own initiative, by channel or for the whole server, which only the maintainer sets, and a pause anyone can ask for), `imp_debug` (imp reads its own turn record and transcript to explain what it did), `report_issue` (files or follows up on feedback; the maintainer can close a report explicitly), `switch_model` |
@@ -90,7 +90,7 @@ This starts Postgres and imp. CI also publishes an image from `main` (`ghcr.io/s
 
 Ask imp in a Discord channel to make a public game, toy or page. It publishes a dedicated workspace folder with an `index.html`. The Discord reply has one **Open** button that goes straight to the public page. Published pages don't use cookies. Don't publish anything you don't want on the public internet.
 
-Each reply chain gets one site. Replies in that chain can publish new versions without changing its URL. The latest lives at `https://<server>.imp.house/<site>/`; old versions live at `/<site>/v/<number>/`. Admins can choose their server's name with `/sites subdomain`; otherwise it is random. Renaming changes existing public URLs. `/sites delete` removes a site, its versions and state. `/sites delete-global` is available only to the explicitly configured imp maintainer.
+Each server owns its Imprints. Publishing the same URL name from any conversation in that server updates the existing Imprint, keeping its URL, history, and state. Another name creates a separate Imprint. The latest lives at `https://<server>.imp.house/<site>/`; old versions live at `/<site>/v/<number>/`. Admins can choose their server's name with `/sites subdomain`; otherwise it is random. Renaming changes existing public URLs. `/sites delete` removes a site, its versions and state. `/sites delete-global` is available only to the explicitly configured imp maintainer.
 
 HTML runs in a sandbox with scripts, canvas, media, relative assets and CDN libraries, but no cookies, browser storage or service workers. `/imp.js` is loaded automatically on HTML pages. The [Imprint SDK declarations](https://imp.house/imp.d.ts) are also served as plain text.
 

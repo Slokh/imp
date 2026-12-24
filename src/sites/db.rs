@@ -9,8 +9,9 @@ pub const SCHEMA: &[&str] = &[
     )",
     "CREATE TABLE IF NOT EXISTS sites (
         id TEXT PRIMARY KEY, guild TEXT NOT NULL REFERENCES site_guilds(guild), channel TEXT NOT NULL, chain TEXT NOT NULL, slug TEXT NOT NULL,
-        UNIQUE (guild, slug), UNIQUE (guild, channel, chain)
+        UNIQUE (guild, slug)
     )",
+    "ALTER TABLE sites DROP CONSTRAINT IF EXISTS sites_guild_channel_chain_key",
     "ALTER TABLE sites ADD COLUMN IF NOT EXISTS activity BOOLEAN NOT NULL DEFAULT FALSE",
     "CREATE TABLE IF NOT EXISTS site_versions (
         site TEXT NOT NULL REFERENCES sites(id) ON DELETE CASCADE, version INTEGER NOT NULL, request TEXT NOT NULL UNIQUE,
@@ -92,14 +93,13 @@ impl Db {
                     },
                     SqlStatement {
                         sql: "WITH existing AS (
-                                  SELECT id FROM sites WHERE guild=$1 AND channel=$2 AND chain=$3
+                                  SELECT id FROM sites WHERE guild=$1 AND slug=$4
                               ), budget AS (
                                   UPDATE site_guilds g SET day = (now() AT TIME ZONE 'UTC')::date,
                                       published = CASE WHEN day = (now() AT TIME ZONE 'UTC')::date THEN published + 1 ELSE 1 END
                                   WHERE g.guild=$1 AND (day IS DISTINCT FROM (now() AT TIME ZONE 'UTC')::date OR published < 15)
                                     AND NOT EXISTS (SELECT FROM site_versions WHERE request=$6)
                                     AND ((SELECT count(*) FROM sites WHERE guild=$1) < 12 OR EXISTS (SELECT FROM existing))
-                                    AND NOT EXISTS (SELECT FROM sites WHERE guild=$1 AND slug=$4 AND NOT EXISTS (SELECT FROM existing))
                                     AND (SELECT count(*) FROM site_versions v JOIN existing e ON e.id=v.site) < 20
                                     AND $8::integer + (SELECT COALESCE(sum(v.bytes), 0) FROM sites s
                                         JOIN site_versions v ON v.site=s.id WHERE s.guild=$1) <= 67108864
@@ -122,8 +122,8 @@ impl Db {
                     SqlStatement {
                         sql: "SELECT s.id, g.subdomain, s.slug, s.activity::text, v.version::text FROM site_versions v
                               JOIN sites s ON s.id=v.site JOIN site_guilds g ON g.guild=s.guild
-                              WHERE v.request=$1 AND s.guild=$2 AND s.channel=$3 AND s.chain=$4",
-                        params: vec![d.request, d.guild, d.channel, d.chain],
+                              WHERE v.request=$1 AND s.guild=$2 AND s.slug=$3",
+                        params: vec![d.request, d.guild, d.slug],
                     },
                 ],
             )
@@ -177,16 +177,28 @@ impl Db {
         .map(|rows| rows.first().map(|row| (entry(row, 0).to_owned(), entry(row, 1) == "true")))
     }
 
-    pub async fn published_in(&self, request: &str, channel: &str) -> Result<Option<Site>, String> {
+    pub async fn published_in(&self, request: &str, guild: &str) -> Result<Option<Site>, String> {
         self.query(
             SqlAccess::Read,
             "sites.published_in",
             "SELECT s.id, g.subdomain, s.slug, s.activity::text FROM sites s
-             JOIN site_versions v ON v.site=s.id JOIN site_guilds g ON g.guild=s.guild WHERE v.request=$1 AND s.channel=$2",
-            &[request, channel],
+             JOIN site_versions v ON v.site=s.id JOIN site_guilds g ON g.guild=s.guild WHERE v.request=$1 AND s.guild=$2",
+            &[request, guild],
         )
         .await
         .map(|rows| rows.first().map(site))
+    }
+
+    pub async fn site_snapshot(&self, guild: &str, slug: &str) -> Result<Option<(i32, String)>, String> {
+        self.query(
+            SqlAccess::Read,
+            "sites.snapshot",
+            "SELECT version::text, files::text FROM sites s JOIN site_versions ON site_versions.site=s.id
+             WHERE s.guild=$1 AND s.slug=$2 ORDER BY site_versions.version DESC LIMIT 1",
+            &[guild, slug],
+        )
+        .await
+        .map(|rows| rows.first().and_then(|row| Some((entry(row, 0).parse().ok()?, entry(row, 1).to_owned()))))
     }
 
     pub async fn site_file(&self, id: &str, version: Option<i32>, path: &str) -> Result<Option<(i32, String)>, String> {
@@ -313,13 +325,13 @@ impl Db {
         .map(drop)
     }
 
-    pub async fn site_errors(&self, guild: &str, channel: &str, chain: &str) -> Result<Vec<Value>, String> {
+    pub async fn site_errors(&self, guild: &str, slug: &str) -> Result<Vec<Value>, String> {
         self.query(
             SqlAccess::Read,
             "sites.errors",
             "SELECT version::text, v.last_error FROM sites s JOIN site_versions v ON s.id=v.site
-             WHERE s.guild=$1 AND s.channel=$2 AND s.chain=$3 AND v.last_error IS NOT NULL ORDER BY v.version DESC LIMIT 5",
-            &[guild, channel, chain],
+             WHERE s.guild=$1 AND s.slug=$2 AND v.last_error IS NOT NULL ORDER BY v.version DESC LIMIT 5",
+            &[guild, slug],
         )
         .await
         .map(|rows| rows.iter().map(|row| serde_json::json!({ "version": entry(row, 0), "error": entry(row, 1) })).collect())
@@ -344,7 +356,12 @@ pub async fn verify_quota(db: &Db) {
 
     for index in 1..15 {
         let request = format!("{guild}.{index}");
-        let (site, version) = db.publish_site(draft(&guild, &request, 4 * 1024 * 1024), &other, &hostname).await.unwrap().unwrap();
+        let from_another_thread = Draft { channel: "another", chain: "new", ..draft(&guild, &request, 4 * 1024 * 1024) };
+        let (site, version) = db.publish_site(from_another_thread, &other, &hostname).await.unwrap().unwrap();
+        assert_eq!(site.id, other);
+        assert_eq!(db.published_in(&request, &guild).await.unwrap().unwrap().id, site.id);
+        assert!(db.published_in(&request, &hostname).await.unwrap().is_none());
+        assert!(db.site_snapshot(&hostname, "toy").await.unwrap().is_none());
         assert_ne!(site.id, first.id);
         assert_eq!(version, index);
     }
