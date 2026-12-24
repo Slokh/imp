@@ -1,6 +1,7 @@
 //! A first-party Activity pilot. Published pages still run under their separate sandbox policy.
 
 mod card;
+mod catalog;
 mod share;
 pub(super) mod web;
 
@@ -81,6 +82,14 @@ pub(super) async fn serve(app: &App, request: Request, web_origin: &'static str)
         }
         ancestors = web::frame_origin(&site);
     }
+    if matches!(request.method, Method::GET | Method::HEAD) && path == "/catalog" {
+        let Some(server) = web::query(&request.target, "server") else { return Ok(missing()) };
+        let Some((_, hostname)) = catalog::lookup(app, server).await? else { return Ok(missing()) };
+        if web_origin != WEB || server != hostname {
+            return Ok(missing());
+        }
+        ancestors = crate::sites::server_url(&hostname).trim_end_matches('/').to_owned();
+    }
     serve_inner(app, request, web_origin).await.map(|r| first_party(r, &ancestors))
 }
 
@@ -88,7 +97,7 @@ async fn serve_inner(app: &App, request: Request, web_origin: &'static str) -> R
     let path = request.target.split('?').next().unwrap_or_default();
     if matches!(request.method, Method::GET | Method::HEAD) {
         let asset = match path {
-            "/" | "/embed" | "/login" | "/oauth/callback" => Some(("text/html; charset=utf-8", include_str!("arcade-ui/index.html"))),
+            "/" | "/embed" | "/catalog" | "/login" | "/oauth/callback" => Some(("text/html; charset=utf-8", include_str!("arcade-ui/index.html"))),
             "/arcade.css" => Some(("text/css; charset=utf-8", include_str!("arcade-ui/arcade.css"))),
             "/imprint-mark.svg" => Some(("image/svg+xml", include_str!("../../apps/stylebook/public/imp-mark.svg"))),
             "/arcade.mjs" => Some(("text/javascript; charset=utf-8", include_str!("arcade-ui/arcade.mjs"))),
@@ -111,6 +120,16 @@ async fn serve_inner(app: &App, request: Request, web_origin: &'static str) -> R
     let activity = origin == Some(format!("https://{application}.discordsays.com").as_str());
     Ok(match (request.method, path) {
         (Method::GET, "/api/config") => json_reply(&json!({ "application": application.to_string(), "redirect": format!("{web_origin}/oauth/callback") })),
+        (Method::POST, "/api/catalog") if web && web_origin == WEB => {
+            let Some(user) = web::player(request.headers.get("cookie").and_then(|h| h.to_str().ok()), sites, now() / 1000) else {
+                return Ok(failure(Status::UNAUTHORIZED, "Sign in with Discord to see this server's Imprints."));
+            };
+            let input: catalog::Input = match read_json(request.body).await {
+                Ok(input) => input,
+                Err(status) => return Ok(failure(status, "Invalid Imprint catalog.")),
+            };
+            catalog::list(app, &input.server, user).await?
+        }
         (Method::POST, "/api/resume") if web && web_origin == WEB => {
             let Some(user) = web::player(request.headers.get("cookie").and_then(|header| header.to_str().ok()), sites, now() / 1000) else {
                 return Ok(failure(Status::UNAUTHORIZED, "Sign in with Discord to open this Imprint."));
@@ -137,10 +156,26 @@ async fn serve_inner(app: &App, request: Request, web_origin: &'static str) -> R
                 Ok(entry) => entry,
                 Err(status) => return Ok(failure(status, "Invalid Discord sign-in")),
             };
-            let (code, verifier, requested, instance) = match entry {
-                Entry::Web { code, verifier, site } if web && verifier.len() == 43 && opaque(&verifier) && site_id(&site) => {
-                    (code, Some(verifier), Some(site), None)
+            let entry = match entry {
+                Entry::Catalog { code, verifier, server } if web && web_origin == WEB => {
+                    if !valid_web_code(&code, &verifier) {
+                        return Ok(failure(Status::BAD_REQUEST, "Invalid Discord sign-in"));
+                    }
+                    let Some((guild, hostname)) = catalog::lookup(app, &server).await? else { return Ok(missing()) };
+                    let Ok(identity) = exchange(app, application, secret, &code, Some(&verifier), WEB).await else {
+                        return Ok(failure(Status::UNAUTHORIZED, "Discord sign-in didn't go through. Try again."));
+                    };
+                    if catalog::member(app, guild, identity.user).await.is_none() {
+                        return Ok(failure(Status::FORBIDDEN, "Only members of this Discord server can see its Imprints."));
+                    }
+                    let mut reply = json_reply(&json!({ "canonical": crate::sites::server_url(&hostname) }));
+                    web::remember(&mut reply, sites, identity.user, now() / 1000);
+                    return Ok(reply);
                 }
+                entry => entry,
+            };
+            let (code, verifier, requested, instance) = match entry {
+                Entry::Web { code, verifier, site } if web && valid_web_code(&code, &verifier) && site_id(&site) => (code, Some(verifier), Some(site), None),
                 Entry::Activity { code, site, instance } if activity && site.as_deref().is_none_or(site_id) => (code, None, site, instance),
                 _ => return Ok(failure(Status::BAD_REQUEST, "Invalid Discord sign-in")),
             };
@@ -189,6 +224,7 @@ async fn serve_inner(app: &App, request: Request, web_origin: &'static str) -> R
 enum Entry {
     Web { code: String, verifier: String, site: String },
     Activity { code: String, site: Option<String>, instance: Option<String> },
+    Catalog { code: String, verifier: String, server: String },
 }
 
 struct Identity {
@@ -301,6 +337,10 @@ async fn player_avatar(user: Id, hash: &str) -> Option<String> {
         bytes.extend_from_slice(&chunk);
     }
     bytes.starts_with(b"\x89PNG\r\n\x1a\n").then(|| super::BASE64.encode(bytes))
+}
+
+fn valid_web_code(code: &str, verifier: &str) -> bool {
+    !code.is_empty() && code.len() <= 512 && opaque(code) && verifier.len() == 43 && opaque(verifier)
 }
 
 fn opaque(value: &str) -> bool {

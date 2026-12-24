@@ -28,7 +28,7 @@ pub fn all(app: &Arc<App>) -> Vec<HostTool> {
         .into_iter()
         .filter(|(name, _, _)| *name != "generate_image" || app.images.is_some())
         .filter(|(name, _, _)| *name != "mercator" || app.mercator.get().is_some())
-        .filter(|(name, _, _)| !matches!(*name, "publish" | "site_checkout" | "site_errors") || app.sites.get().is_some())
+        .filter(|(name, _, _)| !matches!(*name, "publish" | "site_list" | "site_checkout" | "site_errors") || app.sites.get().is_some())
         .map(|(name, description, parameters)| HostTool {
             app: Arc::clone(app),
             definition: serde_json::from_value(json!({
@@ -134,6 +134,12 @@ fn output_schema(name: &str) -> Value {
         "publish" => json!({ "type": "object", "properties": {
             "url": { "type": "string" }, "version": { "type": "integer" }, "activity": { "type": "boolean" }
         } }),
+        "site_list" => json!({ "type": "object", "properties": {
+            "catalog": { "type": ["string","null"] },
+            "imprints": { "type": "array", "items": { "type": "object", "properties": {
+                "name": { "type":"string" }, "url": { "type":"string" }, "activity": { "type":"boolean" }, "version": { "type":"integer" }
+            } } }
+        } }),
         "site_checkout" => json!({ "type": "object", "properties": {
             "folder": { "type": "string" }, "version": { "type": "integer" }
         } }),
@@ -205,6 +211,11 @@ fn definitions() -> Vec<(&'static str, &'static str, Value)> {
                 "name": { "type": "string", "description": "Lowercase URL name; letters, digits and hyphens, up to 40 characters. Use the existing name to update an Imprint." },
                 "activity": { "type": "boolean", "description": "Set true when asked for a Discord Activity. A new site opens in the browser by default; updates keep the existing choice unless set." }
             } }),
+        ),
+        (
+            "site_list",
+            "Look up actual Imprints and their current URLs in this server, including the Discord-sign-in catalog link. Use this when asked what is published or for a link; do not guess URLs from chat. Only lists Imprints from channels everyone in this reply can read.",
+            json!({ "type": "object", "properties": {} }),
         ),
         (
             "site_checkout",
@@ -715,6 +726,7 @@ pub async fn call(app: &App, turn: &Turn, name: &str, input: &Value) -> Result<V
 async fn dispatch(app: &App, turn: &Turn, name: &str, input: &Value) -> Result<Value, String> {
     match name {
         "publish" => crate::sites::publish(app, turn, input).await,
+        "site_list" => crate::sites::list(app, turn).await,
         "site_checkout" => crate::sites::checkout(app, turn, input).await,
         "site_errors" => crate::sites::errors(app, turn, input).await,
         "discord_search" => search(app, turn, input).await,

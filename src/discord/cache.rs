@@ -349,13 +349,31 @@ impl Cache {
     }
 
     fn allows(&self, guild: &Guild, channel_id: Id, user_id: Id, wanted: Permissions) -> bool {
-        let Some(channel) = guild.channels.get(&channel_id) else { return false };
         let Some(person) = guild.members.get(&user_id) else { return false };
+        Self::with_roles(guild, channel_id, user_id, &person.roles, wanted)
+    }
+
+    /// Catalogs cannot infer private thread membership from parent permissions.
+    pub fn can_discover(&self, guild: &Guild, channel_id: Id, user: Id, live_roles: Option<&[Id]>) -> bool {
+        let Some(channel) = guild.channels.get(&channel_id) else { return false };
+        if channel.kind == ChannelType::PrivateThread
+            || (is_thread(channel.kind) && !channel.parent_id.is_some_and(|id| guild.channels.contains_key(&id.get())))
+        {
+            return false;
+        }
+        match live_roles {
+            Some(roles) => Self::with_roles(guild, channel_id, user, roles, READABLE),
+            None => self.can_read(guild, channel_id, user),
+        }
+    }
+
+    fn with_roles(guild: &Guild, channel_id: Id, user_id: Id, user_roles: &[Id], wanted: Permissions) -> bool {
+        let Some(channel) = guild.channels.get(&channel_id) else { return false };
         let base = channel.parent_id.filter(|_| is_thread(channel.kind)).and_then(|parent| guild.channels.get(&parent.get())).unwrap_or(channel);
 
         let everyone = guild.roles.get(&guild.id).map_or(Permissions::empty(), |role| role.permissions);
         let roles: Vec<(TwilightId<RoleMarker>, Permissions)> =
-            person.roles.iter().filter_map(|role| guild.roles.get(role)).map(|role| (role.id, role.permissions)).collect();
+            user_roles.iter().filter_map(|role| guild.roles.get(role)).map(|role| (role.id, role.permissions)).collect();
         let overwrites: &[PermissionOverwrite] = base.permission_overwrites.as_deref().unwrap_or(&[]);
         PermissionCalculator::new(TwilightId::<GuildMarker>::new(guild.id), TwilightId::<UserMarker>::new(user_id), everyone, &roles)
             .owner_id(TwilightId::new(guild.owner))

@@ -181,6 +181,13 @@ async fn serve(app: &App, request: Request) -> Result<Reply, String> {
     let Host::Server(subdomain) = host else {
         return Ok(if read && path == "/" { typed(Status::OK, "text/html; charset=utf-8", LANDING) } else { missing() });
     };
+    if read && path == "/" && arcade::enabled(app) {
+        let Some((_, hostname)) = app.db().site_host(subdomain).await? else { return Ok(missing()) };
+        if hostname != subdomain {
+            return Ok(server_redirect(&request, &path, subdomain, &hostname, false, false));
+        }
+        return Ok(arcade::web::catalog_shell(&hostname));
+    }
     let (relative, legacy) = match path.strip_prefix("/i").filter(|rest| rest.starts_with('/') && *rest != "/") {
         Some(relative) => (relative, false),
         None => (path.as_str(), true),
