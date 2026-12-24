@@ -244,13 +244,7 @@ async fn serve_site(app: &App, request: Request, path: &str, route: Route<'_>, s
                 if !arcade::enabled(app) || !arcade::site_id(&id) {
                     return Ok(failure(Status::SERVICE_UNAVAILABLE, "Discord sign-in is unavailable right now"));
                 }
-                let mut url = format!("{}/?site={id}", arcade::WEB);
-                if let Some(version) = version {
-                    url.push_str(&format!("&v={version}"));
-                }
-                let mut response = failure(Status::TEMPORARY_REDIRECT, "Continue to Discord sign-in");
-                response.headers.insert("location", HeaderValue::from_str(&url).expect("validated Arcade URL"));
-                return Ok(response);
+                return Ok(arcade::web::shell(&id, version));
             }
             let Some((version, encoded)) = db.site_file(&id, version, file).await? else { return Ok(missing()) };
             let bytes = BASE64.decode(encoded).map_err(|e| e.to_string())?;
@@ -323,9 +317,10 @@ pub(super) async fn arcade_game(app: &App, request: Request, guild: crate::disco
         return Ok(typed(Status::OK, "text/javascript; charset=utf-8", SCRIPT));
     }
     let Some((site, rest)) = path.strip_prefix("/_game/").and_then(|path| path.split_once('/')) else { return Ok(missing()) };
-    if !arcade::site_id(site) || app.db().site_open(&guild.to_string(), site).await?.is_none() {
+    if !arcade::site_id(site) {
         return Ok(missing());
     }
+    let Some(imprint) = app.db().site_open(&guild.to_string(), site).await? else { return Ok(missing()) };
     if let Some(player) = rest.strip_prefix("_imp/avatar/") {
         if !matches!(request.method, Method::GET | Method::HEAD) || !arcade::player_id(player) {
             return Ok(missing());
@@ -340,9 +335,10 @@ pub(super) async fn arcade_game(app: &App, request: Request, guild: crate::disco
     let Some(route) = route(&relative) else { return Ok(missing()) };
     let mut response = serve_site(app, request, &path, route, Source::Game(site)).await?;
     // Only this mount supports framing. Generated code remains opaque and cannot access the launcher.
-    response.headers.insert("content-security-policy", HeaderValue::from_static(
-        "sandbox allow-scripts allow-pointer-lock; frame-ancestors https://open.imp.house https://arcade.imp.house https://discord.com https://*.discord.com https://*.discordsays.com; object-src 'none'; base-uri 'none'"
-    ));
+    let web_ancestor = arcade::web::frame_origin(&imprint);
+    response.headers.insert("content-security-policy", HeaderValue::from_str(&format!(
+        "sandbox allow-scripts allow-pointer-lock; frame-ancestors https://open.imp.house https://arcade.imp.house https://discord.com https://*.discord.com https://*.discordsays.com {web_ancestor}; object-src 'none'; base-uri 'none'"
+    )).expect("validated Imprint origin"));
     Ok(response)
 }
 

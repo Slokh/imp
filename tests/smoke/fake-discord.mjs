@@ -59,12 +59,15 @@ const deferred = []
 const commands = []
 const events = new Map()
 let fixtureAvatar = null
+let fixtureBlockedMember = false
+let fixtureExchanges = 0
 const server = http.createServer((request, response) => {
   let body = ''
   request.on('data', (chunk) => (body += chunk))
   request.on('end', () => {
     const url = request.url ?? ''
     if (mode === 'arcade' && request.method === 'POST' && url === '/oauth2/token') {
+      fixtureExchanges++
       const form = new URLSearchParams(body)
       const code = form.get('code')
       const web = code?.startsWith('web-')
@@ -98,7 +101,7 @@ const server = http.createServer((request, response) => {
     }
     if (mode === 'arcade' && /^\/guilds\/1\/members\/(101|102|777)$/.test(url)) {
       const user = url.endsWith('101') ? sam : url.endsWith('102') ? alex : null
-      if (user) return json(response, { ...member(user), nick: 'Arcade Player' })
+      if (user && !fixtureBlockedMember) return json(response, { ...member(user), user: { ...user, username: 'player', avatar: user.id === '102' ? fixtureAvatar : null }, nick: 'Arcade Player' })
       response.writeHead(404)
       return response.end('{}')
     }
@@ -309,7 +312,7 @@ function claude(response, request) {
   if (mode === 'buttons' && !asked.includes('Try again') && /\bfail\b/.test(asked.slice(asked.lastIndexOf('<message ')))) return (response.writeHead(400), response.end('{"type":"error","error":{"type":"invalid_request_error","message":"no"}}'))
   const block = tool ? { type: 'tool_use', id: 'toolu_' + asks.length, name: 'exec', input: {} } : { type: 'text', text: '' }
   const call = tool && 'text(await tools.' + tool[0] + '(' + JSON.stringify(tool[1]) + '))'
-  const fixtureHtml = '<!doctype html><p>' + (siteJob?.[1] ?? '') + '</p><script type="module" src="./game.js"></script>'
+  const fixtureHtml = '<!doctype html><title>TOY Box</title><p>' + (siteJob?.[1] ?? '') + '</p><script type="module" src="./game.js"></script>'
   const fixtureJs = 'document.body.dataset.player = imp.me ?? "anonymous"; imp.list().then(() => document.body.dataset.state = "ok"); setTimeout(() => { throw new Error("sample error") }, 50)'
   const build = siteJob && 'mkdir -p toy && printf %s ' + "'" + fixtureHtml + "'" + ' >toy/index.html && printf %s ' + "'" + fixtureJs + "'" + ' >toy/game.js'
   const inspected = siteCheckout && 'text(await tools.Bash({command: "cat toy-*/game.js"}));'
@@ -444,10 +447,10 @@ async function buttons(dispatch) {
 async function arcade(dispatch) {
   const web = 'https://open.imp.house', legacy = 'https://arcade.imp.house', discord = 'https://900.discordsays.com'
   const check = (what, held) => { out({ check: what, held }); if (!held) process.exit(1) }
-  const request = (path, { origin = web, grant, value, host = 'open.imp.house' } = {}) => new Promise((resolve, reject) => {
+  const request = (path, { origin = web, grant, value, cookie, host = 'open.imp.house' } = {}) => new Promise((resolve, reject) => {
     const req = http.request({
       hostname: '127.0.0.1', port: Number(process.env.IMP_SITES_PORT || 7980), path, method: value ? 'POST' : 'GET',
-      headers: { host, origin, ...(grant ? { authorization: 'Bearer ' + grant } : {}), ...(value ? { 'content-type': 'application/json' } : {}) },
+      headers: { host, origin, ...(cookie ? { cookie } : {}), ...(grant ? { authorization: 'Bearer ' + grant } : {}), ...(value ? { 'content-type': 'application/json' } : {}) },
     }, (res) => {
       let data = ''
       res.on('data', chunk => data += chunk)
@@ -457,10 +460,12 @@ async function arcade(dispatch) {
     req.end(value ? JSON.stringify(value) : undefined)
   })
   const open = await request('/')
-  check('the trusted launcher is embeddable, but the ordinary landing page is not', open.status === 200 && open.data.includes('<title>Imprint</title>') &&
-    open.headers['content-security-policy'].includes('frame-ancestors https://discord.com') &&
-    (await request('/', { host: 'imp.house' })).headers['content-security-policy'].includes("frame-ancestors 'none'"))
   const oldHost = new URL(legacy).hostname
+  const discordShell = await request('/', { host: oldHost, origin: discord })
+  check('the Discord launcher is embeddable by Discord and the exposed web and apex roots are not', open.status === 200 &&
+    open.data.includes('<title>Imprint</title>') && open.headers['content-security-policy'].includes("frame-ancestors 'none'") &&
+    discordShell.headers['content-security-policy'].includes('frame-ancestors https://discord.com') &&
+    (await request('/', { host: 'imp.house' })).headers['content-security-policy'].includes("frame-ancestors 'none'"))
   const config = await request('/api/config')
   const oldConfig = await request('/api/config', { host: oldHost, origin: legacy })
   check('both launcher hosts have their own OAuth callback', config.status === 200 && oldConfig.status === 200 &&
@@ -504,15 +509,19 @@ async function arcade(dispatch) {
   const oldArchive = await request('/toy/v/1?source=old', { host: url.hostname })
   check('existing Activity links keep their requested revision', oldArchive.status === 308 &&
     oldArchive.headers.location === '/i/toy/v/1/?source=old')
-  const launch = web + '/?site=' + site
-  check('Activity entry URLs go to Discord sign-in and keep the requested version',
-    canonical.status === 307 && canonical.headers.location === launch &&
-    index.status === 307 && index.headers.location === launch &&
-    archive.status === 307 && archive.headers.location === launch + '&v=1' &&
-    !canonical.data.includes('<p>revision</p>'))
-  const login = await request('/?site=' + site)
-  check('the browser launcher starts without loading a game frame',
-    login.status === 200 && login.data.includes('>Continue</button>') && !login.data.includes('type="checkbox"') &&
+  const embed = '/embed?site=' + site
+  check('Activity entry URLs keep the canonical host and requested version',
+    canonical.status === 200 && canonical.data.includes(web + embed + '"') &&
+    index.status === 200 && index.data === canonical.data && !canonical.data.includes('<p>revision</p>') &&
+    archive.status === 200 && archive.data.includes(web + embed + '&amp;v=1"') &&
+    canonical.headers['content-security-policy'].includes('frame-src ' + web))
+  const oldEntry = await request('/?site=' + site + '&v=1')
+  check('old browser launcher links resolve to the canonical revision',
+    oldEntry.status === 307 && oldEntry.headers.location === url.href + 'v/1/')
+  const login = await request(embed)
+  check('the browser launcher starts without loading a game frame and only allows the right site to frame it',
+    login.status === 200 && login.data.includes('>Continue</a>') && !login.data.includes('type="checkbox"') &&
+    login.headers['content-security-policy'].endsWith('frame-ancestors ' + url.origin) &&
     /<iframe [^>]* hidden><\/iframe>/.test(login.data) && !/<iframe [^>]*src=/.test(login.data))
   const updated = await publish('publish-revision', reply)
   check('republishing keeps the Activity choice and Browser URL',
@@ -521,7 +530,7 @@ async function arcade(dispatch) {
   const root = '/_game/' + site + '/'
   const shell = await request(root)
   check('the Activity mount reuses generated files and keeps them sandboxed', shell.status === 200 && shell.data.includes('<p>revision</p>') &&
-    shell.headers['content-security-policy'].includes('sandbox allow-scripts') && !shell.headers['content-security-policy'].includes('allow-same-origin') &&
+    shell.headers['content-security-policy'].includes('sandbox allow-scripts') && !shell.headers['content-security-policy'].includes('allow-same-origin') && shell.headers['content-security-policy'].includes(url.origin) &&
     (await request(root + 'game.js')).status === 200)
   dispatch('INTERACTION_CREATE', {
     id: nextId(), application_id: '900', token: 'token', version: 1, guild_id: '1', channel_id: '10', type: 3,
@@ -542,6 +551,26 @@ async function arcade(dispatch) {
     (await request('/api/session', { origin: legacy, value: legacySignIn })).status === 404)
   const signed = await browser('alex')
   check('web gets a grant for the generated site but not a Discord token', signed.status === 200 && JSON.parse(signed.data).site === site && !('accessToken' in JSON.parse(signed.data)) && !('shareToken' in JSON.parse(signed.data)))
+  const [cookieHeader] = signed.headers['set-cookie'] || []
+  const cookie = cookieHeader?.split(';')[0]
+  check('sign-in returns the canonical page and remembers this browser only on the trusted host',
+    JSON.parse(signed.data).canonical === url.href && cookie?.startsWith('__Host-imp_browser=') &&
+    cookieHeader.includes('Max-Age=2592000') && cookieHeader.includes('Secure') && cookieHeader.includes('HttpOnly') &&
+    cookieHeader.includes('SameSite=Lax') && !cookieHeader.includes('Domain='))
+  const resume = (opts = {}) => request('/api/resume', { cookie, value: { site }, ...opts })
+  const exchanges = fixtureExchanges
+  const returning = await resume()
+  check('a returning browser resumes with the same player without another OAuth exchange',
+    returning.status === 200 && JSON.parse(returning.data).grant.split('.')[1] === JSON.parse(signed.data).grant.split('.')[1] &&
+    JSON.parse(returning.data).profile.displayName === 'Arcade Player' && fixtureExchanges === exchanges)
+  check('anonymous, altered, and wrong-origin browser requests cannot resume',
+    (await resume({ cookie: undefined })).status === 401 &&
+    (await resume({ cookie: cookie + 'x' })).status === 401 &&
+    (await resume({ origin: url.origin })).status === 404 &&
+    (await resume({ host: oldHost, origin: legacy })).status === 404)
+  fixtureBlockedMember = true
+  check('the browser session still requires current server membership', (await resume()).status === 403)
+  fixtureBlockedMember = false
   const grant = JSON.parse(signed.data).grant
   check('trusted launcher can offer a profile without sending an account ID or credentials',
     JSON.stringify(JSON.parse(signed.data).profile) === JSON.stringify({ avatarUrl: null, displayName: 'Arcade Player', username: 'player' }))
@@ -550,6 +579,8 @@ async function arcade(dispatch) {
   check('site and player IDs can identify a cached avatar', /^[A-Za-z0-9_-]{43}$/.test(player))
   fixtureAvatar = 'a'.repeat(32)
   const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aMioAAAAASUVORK5CYII=', 'base64').toString('base64url')
+  execFileSync('psql', [process.env.DATABASE_URL, '-v', 'ON_ERROR_STOP=1', '-qc',
+    "UPDATE imp.site_versions SET files = files || jsonb_build_object('art.png', '" + png + "'::text) WHERE site='" + site + "' AND version=1"])
   execFileSync('psql', [process.env.DATABASE_URL, '-v', 'ON_ERROR_STOP=1', '-qc',
     `INSERT INTO imp.site_avatars (site, player, avatar_hash, image) VALUES ('${site}', '${player}', '${fixtureAvatar}', '${png}')`])
   const avatarProfile = JSON.parse((await browser('alex')).data).profile
@@ -562,7 +593,7 @@ async function arcade(dispatch) {
   const declarations = await request('/imp.d.ts')
   check('SDK declarations are fetchable as plain text',
     declarations.status === 200 && declarations.headers['content-type'].startsWith('text/plain') &&
-    declarations.data.includes('readonly me: string | null') && declarations.data.includes('share(message: string): Promise<boolean>'))
+    declarations.data.includes('readonly me: string | null') && declarations.data.includes('share(message?: string | ImpShareCard): Promise<boolean>'))
   const webWrite = await request(state, { grant, value: { op: 'set', key: 'score', value: 4 } })
   check('web player can write shared game state', webWrite.status === 200)
   const progress = { revision: 1, level: 2, remaining: 3 }
@@ -610,11 +641,19 @@ async function arcade(dispatch) {
     origin: discord, value: { entry: 'activity', code: 'embedded-alex', site, instance },
   })).data).shareToken
   const shareToken = await joined('i-current')
-  const previewShare = (token, origin = discord) => request('/api/discord-share', { origin, value: { action: 'preview', token } })
-  const previewCard = await previewShare(shareToken)
+  const proposal = { title: 'TOY Box', headline: '16 moves', detail: '6 moves to spare', action: 'open',
+    image: { path: './art.png', alt: 'A synthetic picture' }, version: 1 }
+  const previewShare = (token, origin = discord, message) => request('/api/discord-share', { origin, value: { action: 'preview', token, message } })
+  const previewCard = await previewShare(shareToken, discord, proposal)
   const beforeShare = sent.length
   check('share previews the Imprint title and verified Discord destination without posting',
-    previewCard.status === 200 && isDeepStrictEqual(JSON.parse(previewCard.data), { title: 'Toy', channel: '10', channelName: 'general' }))
+    previewCard.status === 200 && isDeepStrictEqual(JSON.parse(previewCard.data), { title: 'TOY Box', headline: '16 moves', detail: '6 moves to spare',
+      image: { path: root + 'v/1/art.png', alt: 'A synthetic picture' }, channel: '10', channelName: 'general' }) &&
+    (await request(root + 'v/1/art.png')).headers['content-type'] === 'image/png')
+  check('empty and legacy shares are still usable; remote artwork is not fetched',
+    JSON.parse((await previewShare(shareToken, discord, {})).data).title === 'Toy' &&
+    JSON.parse((await previewShare(shareToken, discord, 'Legacy detail')).data).detail === 'Legacy detail' &&
+    (await previewShare(shareToken, discord, { ...proposal, image: { path: 'https://example.com/remote.png', alt: 'Remote' } })).status === 400)
   check('only the Activity launcher can preview: not a browser, game grant, or another player’s instance',
     (await previewShare(shareToken, web)).status === 404 &&
     (await previewShare(shareToken, 'null')).status === 404 &&
@@ -627,14 +666,17 @@ async function arcade(dispatch) {
   })
   check('a caller cannot redirect the share or post an oversized recap',
     (await postShare('12', 'A score')).status === 403 && (await postShare('10', 'x'.repeat(401))).status === 400 && sent.length === beforeShare)
-  const posted = await postShare('10', 'Scored 4')
+  const posted = await postShare('10', proposal)
   const card = sent.at(-1)
-  const [sharedPlay, sharedBrowser] = card.components?.[0]?.components || []
-  check('one confirmed share posts the game-specific card to the current channel without pings',
+  const [title, headline, detail, gallery, byline, buttons] = card.components?.[0]?.components || []
+  const [sharedPlay, sharedBrowser] = buttons?.components || []
+  check('one confirmed share posts a native result card to the current channel without pings',
     posted.status === 200 && JSON.parse(posted.data).shared && sent.length === beforeShare + 1 &&
-    byId.get(card.id)?.channel_id === '10' && card.content === '**Toy**\nScored 4\n-# Shared by <@102>' &&
+    byId.get(card.id)?.channel_id === '10' && (card.flags & 32768) === 32768 && card.components[0].type === 17 && !card.content &&
+    title?.content === '**TOY Box**' && headline?.content === '# 16 moves' && detail?.content === '6 moves to spare' &&
+    gallery?.items[0].media.url === web + root + 'v/1/art.png' && byline?.content === '-# Shared by <@102>' &&
     card.allowed_mentions.parse.length === 0 && card.enforce_nonce === true &&
-    sharedPlay?.label === 'Play' && sharedPlay.custom_id === play.custom_id && sharedBrowser?.label === 'Browser' && sharedBrowser.url === url.href)
+    sharedPlay?.label === 'Open' && sharedPlay.custom_id === play.custom_id && sharedBrowser?.label === 'Browser' && sharedBrowser.url === url.href)
   check('repeat taps are rate limited', (await postShare('10', 'Repeat')).status === 429 && sent.length === beforeShare + 1)
   const beforePress = answers.length
   dispatch('INTERACTION_CREATE', {
@@ -705,7 +747,7 @@ async function sites(dispatch) {
   }
 
   const landing = await req('imp.house', '/')
-  check('root landing and robots header', landing.status === 200 && landing.body.includes('id="title">Make it in') && landing.body.includes('href="/hex/"') && landing.headers['x-robots-tag'].includes('noindex') && !landing.headers['set-cookie'])
+  check('the homepage does not link to the Hex viewer', landing.status === 200 && landing.body.includes('id="title">Make it in') && !/href="\/(hex|design)\/?"/.test(landing.body) && landing.headers['x-robots-tag'].includes('noindex') && !landing.headers['set-cookie'])
   const hexRedirect = await req('imp.house', '/hex')
   check('the homepage serves its CSS and demo, and /hex opens Hex',
     (await req('imp.house', '/home.css')).headers['content-type'].startsWith('text/css') &&
@@ -721,7 +763,7 @@ async function sites(dispatch) {
   const tokens = await req('example.imp.house', '/imp-tokens.json')
   check('published sites can use the shared CSS and portable tokens', css.status === 200 && css.headers['content-type'].startsWith('text/css') &&
     css.body.includes('.imp-ui') && tokens.status === 200 && JSON.parse(tokens.body).themes.dark.ink && !tokens.headers['set-cookie'])
-  check('the design comparison assets load', viewer.body.includes('Compare design directions') &&
+  check('the design comparison assets load', viewer.body.includes('<summary>Design explorations</summary>') &&
     (await req('imp.house', '/design/concepts.mjs')).headers['content-type'].includes('javascript') &&
     (await req('imp.house', '/design/chart.mjs')).headers['content-type'].includes('javascript') &&
     viewer.body.includes('Threadlight · default'))

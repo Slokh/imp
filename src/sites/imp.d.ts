@@ -10,6 +10,17 @@ interface ImpProfile {
   readonly avatarUrl: string | null;
 }
 
+interface ImpShareCard {
+  /** Optional result or invitation (at most 100 characters). */
+  headline?: string;
+  /** Optional context (at most 400 characters). */
+  detail?: string;
+  /** Optional PNG, JPEG, or WebP from this published version, up to 512 KiB, with alt text. */
+  image?: { path: string; alt: string };
+  /** Open works for non-games; either label opens the same Activity. Defaults to Play. */
+  action?: 'open' | 'play';
+}
+
 interface ImpSDK {
   /** Site-specific player ID. Null without a player grant. Not a Discord ID. */
   readonly me: string | null;
@@ -27,8 +38,8 @@ interface ImpSDK {
   saveProgress(value: ImpJson): Promise<true>;
   /** True inside a signed-in Discord Activity, not in the standalone browser view. */
   readonly canShare: boolean;
-  /** From a click/tap, preview a game card with a message (1–400 chars). Confirm to post it in the current Discord channel. Returns whether it was posted. */
-  share(message: string): Promise<boolean>;
+  /** From a click/tap, preview an Imprint card and confirm to post to this Discord channel. Returns whether it was posted. A string becomes the detail. */
+  share(message?: string | ImpShareCard): Promise<boolean>;
 }
 
 // All state calls need a player grant and reject with Error on failure.

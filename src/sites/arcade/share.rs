@@ -9,7 +9,11 @@ use nanocode_http::{
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use super::{TIMEOUT, failure, json_reply, opaque, read_json, site_id};
+use super::{
+    TIMEOUT,
+    card::{Card, Input},
+    failure, json_reply, opaque, read_json, site_id,
+};
 use crate::{
     agent::now,
     app::App,
@@ -47,12 +51,8 @@ fn verify<'a>(sites: &Sites, value: &'a str, now: i64) -> Option<(&'a str, Id, &
 #[derive(Deserialize)]
 #[serde(tag = "action", rename_all = "lowercase", deny_unknown_fields)]
 enum Share {
-    Preview { token: String },
-    Post { token: String, channel: String, message: String, nonce: String },
-}
-
-fn title(slug: &str) -> String {
-    slug.split('-').filter(|part| !part.is_empty()).map(|part| format!("{}{}", part[..1].to_ascii_uppercase(), &part[1..])).collect::<Vec<_>>().join(" ")
+    Preview { token: String, message: Option<Input> },
+    Post { token: String, channel: String, message: Input, nonce: String },
 }
 
 /// Resolve the destination from Discord, never from a channel selected by a published page.
@@ -75,7 +75,7 @@ pub(super) async fn request(app: &App, sites: &Sites, application: Id, guild: Id
         Err(status) => return Ok(failure(status, "Invalid share request.")),
     };
     let token = match &share {
-        Share::Preview { token } | Share::Post { token, .. } => token,
+        Share::Preview { token, .. } | Share::Post { token, .. } => token,
     };
     let at = now();
     let Some((game, user, instance)) = verify(sites, token, at / 1000) else {
@@ -100,17 +100,29 @@ pub(super) async fn request(app: &App, sites: &Sites, application: Id, guild: Id
     let Some(site) = app.db().site_open(&guild.to_string(), game).await?.filter(|site| site.activity) else {
         return Ok(failure(Status::NOT_FOUND, "That Imprint isn't available."));
     };
-    let title = title(&site.slug);
-    let Share::Post { channel: confirmed, message, nonce, .. } = share else {
-        return Ok(json_reply(&json!({ "title": title, "channel": channel.to_string(), "channelName": channel_name })));
+    let (confirmed, nonce, message) = match share {
+        Share::Preview { message, .. } => {
+            let card = match Card::read(app.db(), &site, message).await {
+                Ok(card) => card,
+                Err(status) => return Ok(failure(status, "Use a short headline, detail, and an optional published image.")),
+            };
+            let mut preview = serde_json::to_value(card).map_err(|e| e.to_string())?;
+            preview["channel"] = json!(channel.to_string());
+            preview["channelName"] = json!(channel_name);
+            return Ok(json_reply(&preview));
+        }
+        Share::Post { channel, nonce, message, .. } => (channel, nonce, message),
     };
-    let message = message.trim();
     if confirmed.parse::<Id>().ok() != Some(channel) {
         return Ok(failure(Status::FORBIDDEN, "The Activity channel changed. Preview the share again."));
     }
-    if message.is_empty() || message.encode_utf16().count() > 400 || nonce.len() != 22 || !opaque(&nonce) {
-        return Ok(failure(Status::BAD_REQUEST, "Use a message between 1 and 400 characters."));
+    if nonce.len() != 22 || !opaque(&nonce) {
+        return Ok(failure(Status::BAD_REQUEST, "Preview the share again."));
     }
+    let card = match Card::read(app.db(), &site, Some(message)).await {
+        Ok(card) => card,
+        Err(status) => return Ok(failure(status, "Use a short headline, detail, and an optional published image.")),
+    };
     let Ok(Ok(member)) = timeout(TIMEOUT, app.rest.member(guild, user)).await else {
         return Ok(failure(Status::FORBIDDEN, "Can't post for this player."));
     };
@@ -120,13 +132,7 @@ pub(super) async fn request(app: &App, sites: &Sites, application: Id, guild: Id
     if !app.allow_arcade_share(user, at) {
         return Ok(failure(Status::TOO_MANY_REQUESTS, "Wait a moment before sharing again."));
     }
-    let payload = json!({
-        "content": format!("**{title}**\n{message}\n-# Shared by <@{user}>"),
-        "components": [crate::actions::open_site_row(&site, true)],
-        "allowed_mentions": { "parse": [] },
-        "nonce": format!("is{nonce}"),
-        "enforce_nonce": true
-    });
+    let payload = card.discord(&site, Some(user), &nonce);
     if !matches!(timeout(TIMEOUT, app.rest.send(channel, &payload, &[])).await, Ok(Ok(_))) {
         return Ok(failure(Status::BAD_GATEWAY, "Couldn't confirm that Discord posted the card. Check the channel before trying again."));
     }

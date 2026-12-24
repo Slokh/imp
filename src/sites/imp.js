@@ -43,12 +43,17 @@
     return reply.json();
   }
 
-  async function share(message) {
+  async function share(message = {}) {
     if (!canShare) throw new Error('Open this Imprint as a Discord Activity to share it.');
-    if (typeof message !== 'string' || !message.trim() || message.trim().length > 400) {
-      throw new Error('Use a message between 1 and 400 characters.');
-    }
-    if (navigator.userActivation && !navigator.userActivation.isActive) throw new Error('Use the Share button to open Discord’s composer.');
+    if (navigator.userActivation && !navigator.userActivation.isActive) throw new Error('Use the Share button to open the preview.');
+    const fields = typeof message === 'string' ? { detail: message } : message;
+    if (!fields || typeof fields !== 'object' || Array.isArray(fields) ||
+        Object.keys(fields).some(key => !['headline', 'detail', 'image', 'action'].includes(key))) throw new Error('Use a short share card.');
+    const card = {
+      title: document.title.trim().replace(/\s+/g, ' ').slice(0, 100),
+      ...fields,
+      ...(fields.image ? { version: Number(version) } : {}),
+    };
     return new Promise((resolve, reject) => {
       const channel = new MessageChannel();
       const close = () => { clearTimeout(timer); channel.port1.close(); };
@@ -58,7 +63,7 @@
         if (typeof data?.error === 'string') reject(new Error(data.error));
         else resolve(data?.shared === true);
       };
-      window.parent.postMessage({ type: 'imp:share', grant, message: message.trim() }, page.origin, [channel.port2]);
+      window.parent.postMessage({ type: 'imp:share', grant, message: card }, page.origin, [channel.port2]);
     });
   }
 

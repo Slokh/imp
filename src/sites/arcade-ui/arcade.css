@@ -65,5 +65,6 @@ main > * { grid-area: 1 / 1; }
 
 #share-preview::backdrop { background: rgb(0 0 0 / 55%); }
 #share-preview p { margin: 0; }
-#share-message { white-space: pre-wrap; overflow-wrap: anywhere; }
+#share-headline, #share-message { white-space: pre-wrap; overflow-wrap: anywhere; }
+#share-image { max-inline-size: 100%; max-block-size: 180px; object-fit: contain; border-radius: 0.5rem; }
 .share-actions { display: flex; justify-content: end; flex-wrap: wrap; gap: var(--imp-space-2); }
