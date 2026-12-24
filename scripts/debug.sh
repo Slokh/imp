@@ -175,15 +175,13 @@ $(session_sql "$req" 40 "$req")" | run
     sql "$(session_sql "$target" "$n" "")" | run
     ;;
   feedback)
-    # Open reports by default; "all" includes resolved ones and how each was resolved.
+    # Most recently updated open reports; "all" includes the resolved ones.
     n=${2:-20} where="WHERE resolved IS NULL"
     [ "$n" = all ] && { n=${3:-50}; where=""; }
     [[ "$n" =~ ^[0-9]+$ ]] || exit 64
-    sql "SELECT id, to_timestamp(created_at / 1000.0) AS at, channel_id, author_id, request_id, text, resolved,
-      (SELECT jsonb_agg(jsonb_build_object('at', to_timestamp(n.created_at / 1000.0), 'author_id', n.author_id, 'request_id', n.request_id, 'text', n.text)
-                        ORDER BY n.created_at, n.request_id)
-       FROM imp.feedback_followups n WHERE n.feedback_id = f.id) AS followups
-      FROM imp.feedback f $where ORDER BY id DESC LIMIT $n" | run
+    sql "SELECT id, to_timestamp(created_at / 1000.0) AS at, to_timestamp(updated_at / 1000.0) AS updated,
+      channel_id, author_id, request_id, text, resolved, related_to, followups
+      FROM imp.feedback_activity f $where ORDER BY f.updated_at DESC, f.id DESC LIMIT $n" | run
     ;;
   credits)
     # The key's balance and spend from OpenRouter; the key is read on the host and never printed.

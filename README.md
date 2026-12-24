@@ -50,7 +50,7 @@ Discord gateway event
 | Sites | `publish` (publish or update the current conversation's site) and `site_errors` (browser diagnostics) |
 | Web | `web_search`, `read_page`, `mercator` |
 | Time | `schedule`: one-off and recurring turns or plain posts, turns before a poll closes or an event starts, `watch` (checks a public URL on an interval without the model and starts a turn only when a condition holds or the watch expires) and `on_message` (fires on a matching message). `time_zone` keeps each person's zone |
-| Memory and upkeep | `server_store` (small values kept by key, such as scores and lists), `server_memory` (memories people ask imp to keep, the nicknames people give themselves, and boundaries people set about themselves), `ambient` (where imp acts on its own initiative, by channel or for the whole server, which only the maintainer sets, and a pause anyone can ask for), `imp_debug` (imp reads its own turn record and transcript to explain what it did), `report_issue` (passes a bug or wish to the maintainer), `switch_model` |
+| Memory and upkeep | `server_store` (small values kept by key, such as scores and lists), `server_memory` (memories people ask imp to keep, the nicknames people give themselves, and boundaries people set about themselves), `ambient` (where imp acts on its own initiative, by channel or for the whole server, which only the maintainer sets, and a pause anyone can ask for), `imp_debug` (imp reads its own turn record and transcript to explain what it did), `report_issue` (files or follows up on feedback; the maintainer can close a report explicitly), `switch_model` |
 
 `generate_image` appears only when an image key is set, and `mercator` only when Mercator is connected.
 

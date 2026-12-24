@@ -119,7 +119,12 @@ fn output_schema(name: &str) -> Value {
         "discord_emoji" => {
             json!({ "type": "object", "properties": { "emoji": { "type": "string", "description": "Write this in replies, or give it to discord_react." } } })
         }
-        "report_issue" => json!({ "type": "object", "properties": { "id": { "type": "string" }, "follow_up": { "type": "boolean" } } }),
+        "report_issue" => json!({ "type": "object", "properties": {
+            "id": { "type": "string" },
+            "follow_up": { "type": "boolean" },
+            "related_to": { "type": "string", "description": "The closed report this new report relates to, if any." },
+            "resolved": { "type": "boolean" },
+        } }),
         "switch_model" => json!({ "type": "object", "properties": { "model": { "type": "string" }, "switched": { "type": "boolean" } } }),
         "ambient" => json!({ "type": "object", "properties": {
             "server": { "type": "string", "description": "The mode of every channel not listed in channels." },
@@ -425,12 +430,14 @@ fn definitions() -> Vec<(&'static str, &'static str, Value)> {
         (
             "report_issue",
             "Pass a problem or wish about you to your maintainer: something you got wrong or could not do, a bug, or a change someone wants in how you work \
-             (\"fix yourself\", \"you should be able to...\"). They read these and change your code. Write what happened, what was expected, and the message or request it came from. If given an existing report number for the same issue, append with id instead of filing again.",
+             (\"fix yourself\", \"you should be able to...\"). They read these and change your code. Write what happened, what was expected, and the message or request it came from. Use id for follow-up; if that report is already closed, this files a new related report and returns its new number. \
+             Use resolve only when the maintainer explicitly asks to close a numbered report, not when you merely pass it on or try a fix.",
             json!({
                 "type": "object",
                 "properties": {
-                    "id": { "type": "string", "description": "An existing open report number from this channel. Omit for a new report." },
-                    "text": { "type": "string", "maxLength": 4000 },
+                    "id": { "type": "string", "description": "An existing report number from this channel. Omit for a new report." },
+                    "text": { "type": "string", "maxLength": 4000, "description": "Feedback, or the resolution when closing a report." },
+                    "resolve": { "type": "boolean", "description": "Close this numbered report instead of adding feedback." },
                 },
                 "required": ["text"],
             }),
@@ -1967,16 +1974,32 @@ async fn report_issue(app: &App, turn: &Turn, input: &Value) -> Result<Value, St
         .transpose()?;
     let author = requester(app, turn).await.map(|message| message.author_id).unwrap_or_default();
     let channel = turn.channel.to_string();
-    let request = turn.request.to_string();
     let now = crate::agent::now();
-    let id = if let Some(id) = existing {
-        app.db().append_feedback(id, &channel, &author, &request, report, now).await?.ok_or("No open report with that number in this channel")?
+    if input["resolve"].as_bool() == Some(true) {
+        let guild = app.cache().guild_of(turn.channel).map(|guild| app.maintainer_of(guild).to_string());
+        if guild.as_deref() != Some(author.as_str()) {
+            return Err("Only the maintainer can resolve feedback".into());
+        }
+        let id = existing.ok_or("id is required to resolve feedback")?;
+        if !app.db().resolve_feedback(id, &channel, report, now).await? {
+            return Err("No open report with that number in this channel".into());
+        }
+        crate::log(json!({ "event": "feedback.resolved", "id": id, "request": turn.request }));
+        return Ok(json!({ "id": id.to_string(), "resolved": true }));
+    }
+    let request = turn.request.to_string();
+    let (id, follow_up) = if let Some(id) = existing {
+        app.db().follow_up_feedback(id, &channel, &author, &request, report, now).await?.ok_or("No report with that number in this channel")?
     } else {
-        app.db().save_feedback(&channel, &author, &request, report, now).await?
+        (app.db().save_feedback(&channel, &author, &request, report, now).await?, false)
     };
-    let follow_up = existing.is_some();
-    crate::log(json!({ "event": "feedback.saved", "id": id, "request": turn.request, "follow_up": follow_up }));
-    Ok(json!({ "id": id, "follow_up": follow_up }))
+    let related_to = existing.filter(|_| !follow_up).map(|id| id.to_string());
+    crate::log(json!({ "event": "feedback.saved", "id": id, "request": turn.request, "follow_up": follow_up, "related_to": related_to }));
+    let mut result = json!({ "id": id, "follow_up": follow_up });
+    if let Some(related) = related_to {
+        result["related_to"] = json!(related);
+    }
+    Ok(result)
 }
 
 async fn fetch_url(turn: &Turn, input: &Value) -> Result<Value, String> {
