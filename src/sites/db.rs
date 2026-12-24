@@ -7,6 +7,9 @@ pub const SCHEMA: &[&str] = &[
     "CREATE TABLE IF NOT EXISTS site_guilds (
         guild TEXT PRIMARY KEY, subdomain TEXT NOT NULL UNIQUE, day DATE, published INTEGER NOT NULL DEFAULT 0
     )",
+    "CREATE TABLE IF NOT EXISTS site_aliases (
+        subdomain TEXT PRIMARY KEY, guild TEXT NOT NULL REFERENCES site_guilds(guild) ON DELETE CASCADE
+    )",
     "CREATE TABLE IF NOT EXISTS sites (
         id TEXT PRIMARY KEY, guild TEXT NOT NULL REFERENCES site_guilds(guild), channel TEXT NOT NULL, chain TEXT NOT NULL, slug TEXT NOT NULL,
         UNIQUE (guild, slug)
@@ -87,8 +90,11 @@ impl Db {
                 "sites.publish",
                 &[
                     SqlStatement { sql: "SELECT pg_advisory_xact_lock(hashtextextended($1, 1753))", params: vec![d.guild] },
+                    SqlStatement { sql: "SELECT pg_advisory_xact_lock(1754) WHERE NOT EXISTS (SELECT FROM site_guilds WHERE guild=$1)", params: vec![d.guild] },
                     SqlStatement {
-                        sql: "INSERT INTO site_guilds (guild, subdomain) VALUES ($1, $2) ON CONFLICT (guild) DO NOTHING",
+                        sql: "INSERT INTO site_guilds (guild, subdomain)
+                              SELECT $1, $2 WHERE NOT EXISTS (SELECT FROM site_aliases WHERE subdomain=$2)
+                              ON CONFLICT (guild) DO NOTHING",
                         params: vec![d.guild, default],
                     },
                     SqlStatement {
@@ -143,15 +149,31 @@ impl Db {
     }
 
     pub async fn site_subdomain(&self, guild: &str, subdomain: &str) -> Result<(), String> {
-        self.query(
-            SqlAccess::Write,
-            "sites.subdomain",
-            "INSERT INTO site_guilds (guild, subdomain) VALUES ($1, $2)
-             ON CONFLICT (guild) DO UPDATE SET subdomain=EXCLUDED.subdomain",
-            &[guild, subdomain],
-        )
-        .await
-        .map(drop)
+        // Current names and aliases share a namespace. Lock in the same order as a first publish.
+        let rows = self
+            .transaction(
+                "sites.subdomain",
+                &[
+                    SqlStatement { sql: "SELECT pg_advisory_xact_lock(hashtextextended($1, 1753))", params: vec![guild] },
+                    SqlStatement { sql: "SELECT pg_advisory_xact_lock(1754)", params: vec![] },
+                    SqlStatement {
+                        sql: "WITH previous AS (
+                                  SELECT subdomain FROM site_guilds WHERE guild=$1 AND subdomain<>$2
+                              ), changed AS (
+                                  INSERT INTO site_guilds (guild, subdomain)
+                                  SELECT $1, $2 WHERE NOT EXISTS (SELECT FROM site_aliases WHERE subdomain=$2 AND guild<>$1)
+                                  ON CONFLICT (guild) DO UPDATE SET subdomain=EXCLUDED.subdomain RETURNING guild
+                              ), kept AS (
+                                  INSERT INTO site_aliases (subdomain, guild) SELECT previous.subdomain, changed.guild FROM previous, changed
+                                  ON CONFLICT (subdomain) DO NOTHING
+                              )
+                              SELECT guild FROM changed",
+                        params: vec![guild, subdomain],
+                    },
+                ],
+            )
+            .await?;
+        rows.last().and_then(|rows| rows.first()).map(|_| ()).ok_or_else(|| "That subdomain is already in use".into())
     }
 
     pub async fn site_delete(&self, label: Option<&str>, guild: &str, slug: &str) -> Result<bool, String> {
@@ -166,15 +188,16 @@ impl Db {
         .map(|rows| !rows.is_empty())
     }
 
-    pub async fn site_route(&self, subdomain: &str, slug: &str) -> Result<Option<(String, bool)>, String> {
+    pub async fn site_route(&self, subdomain: &str, slug: &str) -> Result<Option<Site>, String> {
         self.query(
             SqlAccess::Read,
             "sites.resolve",
-            "SELECT s.id, s.activity::text FROM sites s JOIN site_guilds g ON g.guild=s.guild WHERE g.subdomain=$1 AND s.slug=$2",
+            "SELECT s.id, g.subdomain, s.slug, s.activity::text FROM sites s JOIN site_guilds g ON g.guild=s.guild
+             WHERE s.slug=$2 AND (g.subdomain=$1 OR g.guild=(SELECT guild FROM site_aliases WHERE subdomain=$1))",
             &[subdomain, slug],
         )
         .await
-        .map(|rows| rows.first().map(|row| (entry(row, 0).to_owned(), entry(row, 1) == "true")))
+        .map(|rows| rows.first().map(site))
     }
 
     pub async fn published_in(&self, request: &str, guild: &str) -> Result<Option<Site>, String> {
@@ -350,6 +373,13 @@ pub async fn verify_quota(db: &Db) {
     let order = format!("{guild}.first");
     let (first, version) = db.publish_site(draft(&guild, &order, 4 * 1024 * 1024), &guild, &hostname).await.unwrap().unwrap();
     assert_eq!(version, 1);
+    let renamed = format!("{hostname}-renamed");
+    db.site_subdomain(&guild, &renamed).await.unwrap();
+    assert_eq!(db.site_route(&hostname, "toy").await.unwrap().unwrap().subdomain, renamed);
+    assert!(db.site_subdomain(&other, &hostname).await.is_err());
+    assert!(db.publish_site(draft(&other, &order, 1), &other, &hostname).await.unwrap().is_none());
+    db.site_subdomain(&guild, &hostname).await.unwrap();
+    assert_eq!(db.site_route(&renamed, "toy").await.unwrap().unwrap().subdomain, hostname);
     assert_eq!(db.publish_site(draft(&guild, &order, 1), &other, &hostname).await.unwrap().unwrap().1, 1);
     assert!(!db.site_delete(None, &other, "toy").await.unwrap());
     assert!(db.site_delete(None, &guild, "toy").await.unwrap());

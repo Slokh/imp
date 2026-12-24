@@ -1,0 +1,135 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="imp is a Discord bot that talks things through and makes shareable games, tools, and guides for your server.">
+  <title>imp — Make it in Discord</title>
+  <link rel="icon" type="image/svg+xml" href="/design/imp-mark.svg">
+  <link rel="stylesheet" href="/imp.css">
+  <link rel="stylesheet" href="/home.css">
+</head>
+<body class="imp-ui">
+  <a class="skip imp-button" href="#main">Skip to content</a>
+  <header class="top">
+    <div class="imp-page top-inner">
+      <a class="wordmark" href="/" aria-label="imp.house home">
+        <img width="34" height="34" alt="" src="/design/imp-mark.svg">
+        <span>imp<span class="wordmark-dot">.house</span></span>
+      </a>
+      <nav aria-label="Main">
+        <a href="#imprints">Imprints</a>
+        <a href="#how">How it works</a>
+        <a href="/hex/">Hex <span aria-hidden="true">↗</span></a>
+      </nav>
+    </div>
+  </header>
+
+  <main id="main">
+    <section class="imp-page hero" aria-labelledby="title">
+      <div class="hero-copy">
+        <p class="eyebrow">A bot for your Discord server</p>
+        <h1 class="imp-display" id="title">Make it in<br><em>Discord.</em></h1>
+        <p class="intro">Ask imp for a hand, or ask it to make something. A game, a tool, or a guide you can share without leaving the conversation.</p>
+        <div class="imp-row hero-actions">
+          <a class="imp-button" href="#demo">Try the demo <span aria-hidden="true">↓</span></a>
+          <a class="text-link" href="#how">How it works <span aria-hidden="true">→</span></a>
+        </div>
+      </div>
+
+      <figure class="example" id="demo">
+        <figcaption class="example-header">
+          <span class="example-label"><span class="example-dot" aria-hidden="true"></span> Example Imprint</span>
+          <span class="imp-label">Play here</span>
+        </figcaption>
+        <div class="prompt">
+          <span class="prompt-label">The ask</span>
+          <q><span>@imp</span> make us a little color puzzle</q>
+        </div>
+        <div class="game" aria-labelledby="game-title">
+          <div class="game-heading">
+            <div class="imp-stack" data-gap="tight">
+              <h2 id="game-title">Shade Shift</h2>
+              <p class="imp-copy">Pick the color that matches.</p>
+            </div>
+            <span class="round" id="round">01 / 03</span>
+          </div>
+          <div class="target-row">
+            <span class="target-swatch" id="target" role="img" aria-label="Target color: lilac"></span>
+            <span class="imp-label">Target</span>
+          </div>
+          <div class="choices" aria-label="Color choices" role="group">
+            <button type="button" class="swatch swatch-one" data-choice="0" aria-label="Amber" disabled></button>
+            <button type="button" class="swatch swatch-two" data-choice="1" aria-label="Lilac" disabled></button>
+            <button type="button" class="swatch swatch-three" data-choice="2" aria-label="Mint" disabled></button>
+          </div>
+          <div class="game-foot">
+            <p class="game-status imp-copy" id="game-status" role="status">Three rounds. No sign-in.</p>
+            <button type="button" class="imp-button" id="game-reset" data-variant="secondary" hidden>Restart</button>
+          </div>
+          <noscript><p class="imp-copy">Turn on JavaScript to try the puzzle.</p></noscript>
+        </div>
+      </figure>
+    </section>
+
+    <section class="band" id="imprints" aria-labelledby="imprints-title">
+      <div class="imp-page band-inner">
+        <div class="section-heading imp-stack" data-gap="tight">
+          <p class="eyebrow">Imprints</p>
+          <h2 class="imp-title" id="imprints-title">A chat can turn into something you keep.</h2>
+          <p class="imp-copy">Imprints are the games, tools, and pages imp makes for your server. Share the link, come back later, or ask imp to update it.</p>
+        </div>
+        <div class="examples-grid">
+          <article class="imp-card use-case">
+            <div class="mini mini-game" aria-hidden="true">
+              <span class="mini-game-tile"></span><span class="mini-game-tile"></span><span class="mini-game-tile"></span>
+              <span class="mini-game-tile"></span><span class="mini-game-tile"></span><span class="mini-game-tile"></span>
+            </div>
+            <h3>Play a quick game</h3>
+            <p class="imp-copy">Give the chat a puzzle to beat or a leaderboard to chase, even if everyone drops in at different times.</p>
+          </article>
+          <article class="imp-card use-case">
+            <div class="mini mini-poll" aria-hidden="true">
+              <span>Friday</span><span class="mini-bar"></span>
+              <span>Saturday</span><span class="mini-bar"></span>
+            </div>
+            <h3>Build a useful tool</h3>
+            <p class="imp-copy">Turn a messy plan into a picker, a scoreboard, or a little page for everyone to use.</p>
+          </article>
+          <article class="imp-card use-case">
+            <div class="mini mini-guide" aria-hidden="true">
+              <span></span><span></span><span></span>
+            </div>
+            <h3>Keep a good answer</h3>
+            <p class="imp-copy">Make a guide, recap, or chart you can link to instead of explaining the whole thing again.</p>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <section class="imp-page how" id="how" aria-labelledby="how-title">
+      <div class="section-heading imp-stack" data-gap="tight">
+        <p class="eyebrow">How it works</p>
+        <h2 class="imp-title" id="how-title">Start with an <span class="at">@imp</span>.</h2>
+      </div>
+      <ol class="steps">
+        <li><h3>Ask in Discord.</h3><p class="imp-copy">Mention imp or reply to it. Describe what you want in your own words.</p></li>
+        <li><h3>Open what it makes.</h3><p class="imp-copy">imp replies with a link. Some games can launch right inside Discord.</p></li>
+        <li><h3>Keep going.</h3><p class="imp-copy">Ask for a tweak from anywhere in the same server. The same link still works.</p></li>
+      </ol>
+    </section>
+  </main>
+
+  <footer class="imp-page footer">
+    <a class="wordmark" href="/" aria-label="imp.house home">
+      <img width="28" height="28" alt="" src="/design/imp-mark.svg">
+      <span>imp<span class="wordmark-dot">.house</span></span>
+    </a>
+    <nav aria-label="Project">
+      <a href="/hex/">Hex design system <span aria-hidden="true">↗</span></a>
+      <a href="https://github.com/Slokh/imp">Source <span aria-hidden="true">↗</span></a>
+    </nav>
+  </footer>
+  <script type="module" src="/home.mjs"></script>
+</body>
+</html>

@@ -18,8 +18,16 @@ use serde_json::{Value, json};
 use super::http::{failure, json_reply, missing, read_json, typed};
 use crate::{agent::now, app::App, db::Db, discord::Id};
 
-pub const HOST: &str = "arcade.imp.house";
-pub const WEB: &str = "https://arcade.imp.house";
+pub const WEB: &str = "https://open.imp.house";
+const LEGACY_WEB: &str = "https://arcade.imp.house";
+
+pub fn web_origin(host: &str) -> Option<&'static str> {
+    match host {
+        "open.imp.house" => Some(WEB),
+        "arcade.imp.house" => Some(LEGACY_WEB),
+        _ => None,
+    }
+}
 const TIMEOUT: Duration = Duration::from_secs(5);
 
 pub fn enabled(app: &App) -> bool {
@@ -49,16 +57,16 @@ fn first_party(mut reply: Reply) -> Reply {
     reply
 }
 
-pub(super) async fn serve(app: &App, request: Request) -> Result<Reply, String> {
+pub(super) async fn serve(app: &App, request: Request, web_origin: &'static str) -> Result<Reply, String> {
     let path = request.target.split('?').next().unwrap_or_default();
     if path.starts_with("/_game/") || path == "/imp.js" {
         let Some(guild) = app.config.arcade_guild else { return Ok(missing()) };
         return super::http::arcade_game(app, request, guild).await;
     }
-    serve_inner(app, request).await.map(first_party)
+    serve_inner(app, request, web_origin).await.map(first_party)
 }
 
-async fn serve_inner(app: &App, request: Request) -> Result<Reply, String> {
+async fn serve_inner(app: &App, request: Request, web_origin: &'static str) -> Result<Reply, String> {
     let path = request.target.split('?').next().unwrap_or_default();
     if matches!(request.method, Method::GET | Method::HEAD) {
         let asset = match path {
@@ -81,10 +89,10 @@ async fn serve_inner(app: &App, request: Request) -> Result<Reply, String> {
         return Ok(failure(Status::SERVICE_UNAVAILABLE, "Discord is still connecting"));
     };
     let origin = request.headers.get("origin").and_then(|h| h.to_str().ok());
-    let web = origin == Some(WEB);
+    let web = origin == Some(web_origin);
     let activity = origin == Some(format!("https://{application}.discordsays.com").as_str());
     Ok(match (request.method, path) {
-        (Method::GET, "/api/config") => json_reply(&json!({ "application": application.to_string(), "redirect": format!("{WEB}/oauth/callback") })),
+        (Method::GET, "/api/config") => json_reply(&json!({ "application": application.to_string(), "redirect": format!("{web_origin}/oauth/callback") })),
         (Method::POST, "/api/session") if web || activity => {
             let entry: Entry = match read_json(request.body).await {
                 Ok(entry) => entry,
@@ -100,7 +108,7 @@ async fn serve_inner(app: &App, request: Request) -> Result<Reply, String> {
             if code.is_empty() || code.len() > 512 || !opaque(&code) {
                 return Ok(failure(Status::BAD_REQUEST, "Invalid Discord code"));
             }
-            let Ok(identity) = exchange(app, application, secret, &code, verifier.as_deref()).await else {
+            let Ok(identity) = exchange(app, application, secret, &code, verifier.as_deref(), web_origin).await else {
                 return Ok(failure(Status::UNAUTHORIZED, "Discord sign-in didn't go through. Try again."));
             };
             let Ok(Ok(member)) = timeout(TIMEOUT, app.rest.member(guild, identity.user)).await else {
@@ -155,11 +163,11 @@ struct User {
     avatar: Option<String>,
 }
 
-async fn exchange(app: &App, application: Id, secret: &str, code: &str, verifier: Option<&str>) -> Result<Identity, ()> {
+async fn exchange(app: &App, application: Id, secret: &str, code: &str, verifier: Option<&str>, web_origin: &str) -> Result<Identity, ()> {
     let api = &app.config.discord_api;
     let mut form = format!("grant_type=authorization_code&client_id={application}&client_secret={}&code={}", encode(secret), encode(code));
     if let Some(verifier) = verifier {
-        form.push_str(&format!("&redirect_uri={}&code_verifier={verifier}", encode(&format!("{WEB}/oauth/callback"))));
+        form.push_str(&format!("&redirect_uri={}&code_verifier={verifier}", encode(&format!("{web_origin}/oauth/callback"))));
     }
     let client = Client::builder().build().map_err(|_| ())?;
     let token = timeout(TIMEOUT, async {

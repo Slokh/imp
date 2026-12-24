@@ -4,7 +4,7 @@
   const version = document.currentScript?.dataset.version;
   const page = new URL(location.href);
   const parts = page.pathname.split('/');
-  const base = parts[1] === '_game' ? '/_game/' + parts[2] : '/' + parts[1];
+  const base = parts[1] === '_game' || parts[1] === 'i' ? parts.slice(0, 3).join('/') : '/' + parts[1];
   const api = new URL(base + '/_imp/', page);
   const fragment = new URLSearchParams(page.hash.slice(1));
   const grant = fragment.get('imp');

@@ -14,7 +14,7 @@ use serde_json::{Value, json};
 use super::{BASE64, DOMAIN, arcade, label, path_part};
 use crate::{agent::now, app::App};
 
-const LANDING: &str = include_str!("landing.html");
+const LANDING: &str = include_str!("../../apps/home/public/index.html");
 const SCRIPT: &str = include_str!("imp.js");
 const UI_CSS: &str = include_str!("../../packages/ui/imp.css");
 const UI_TOKENS: &str = include_str!("../../packages/ui/tokens.json");
@@ -159,41 +159,70 @@ async fn serve(app: &App, request: Request) -> Result<Reply, String> {
             return Ok(asset);
         }
         if matches!(host, Host::Root) {
-            if path == "/design" {
+            if matches!(path.as_str(), "/design" | "/hex") {
                 let mut response = failure(Status::PERMANENT_REDIRECT, "Continue to the design system");
-                response.headers.insert("location", HeaderValue::from_static("/design/"));
+                response.headers.insert("location", HeaderValue::from_static(if path == "/hex" { "/hex/" } else { "/design/" }));
                 return Ok(response);
             }
-            if let Some(asset) = design_asset(&path) {
+            if let Some(asset) = home_asset(&path).or_else(|| design_asset(&path)) {
                 return Ok(asset);
             }
         }
     }
-    if name == arcade::HOST && arcade::enabled(app) {
-        return arcade::serve(app, request).await;
+    if arcade::enabled(app)
+        && let Some(origin) = arcade::web_origin(&name)
+    {
+        return arcade::serve(app, request, origin).await;
     }
-    let Some(route) = route(&path) else { return Ok(missing()) };
-    if let (true, Route::Robots) = (read, &route) {
+    if read && path == "/robots.txt" {
         // Allow crawlers to fetch the noindex header, rather than making them index URL-only entries.
         return Ok(typed(Status::OK, "text/plain", "User-agent: *\nDisallow:\n"));
     }
-    if let Host::Root = host {
-        return Ok(if read && route == Route::Index { typed(Status::OK, "text/html; charset=utf-8", LANDING) } else { missing() });
+    let Host::Server(subdomain) = host else {
+        return Ok(if read && path == "/" { typed(Status::OK, "text/html; charset=utf-8", LANDING) } else { missing() });
+    };
+    let (relative, legacy) = match path.strip_prefix("/i").filter(|rest| rest.starts_with('/') && *rest != "/") {
+        Some(relative) => (relative, false),
+        None => (path.as_str(), true),
+    };
+    let Some(route) = route(relative) else { return Ok(missing()) };
+    let source = Source::Server { subdomain, legacy };
+    if read && legacy && matches!(route, Route::Redirect | Route::Site { .. }) {
+        let slug = path[1..].split('/').next().expect("route has a validated slug");
+        let Some(site) = app.db().site_route(subdomain, slug).await? else { return Ok(missing()) };
+        return Ok(server_redirect(&request, &path, subdomain, &site.subdomain, true, route == Route::Redirect));
     }
-    let Host::Server(subdomain) = host else { unreachable!() };
-    serve_site(app, request, &path, route, Source::Server(subdomain)).await
+    serve_site(app, request, &path, route, source).await
+}
+
+fn redirect(request: &Request, location: &str) -> Reply {
+    let target = match request.target.split_once('?') {
+        Some((_, query)) => format!("{location}?{query}"),
+        None => location.to_owned(),
+    };
+    let Ok(location) = HeaderValue::from_str(&target) else { return failure(Status::BAD_REQUEST, "Invalid address") };
+    let mut reply = failure(Status::PERMANENT_REDIRECT, "Continue to the Imprint");
+    reply.headers.insert("location", location);
+    reply
+}
+
+fn server_redirect(request: &Request, path: &str, subdomain: &str, canonical: &str, add_prefix: bool, add_slash: bool) -> Reply {
+    let host = if subdomain == canonical { String::new() } else { format!("https://{canonical}.{DOMAIN}") };
+    let prefix = if add_prefix { "/i" } else { "" };
+    let slash = if add_slash { "/" } else { "" };
+    redirect(request, &format!("{host}{prefix}{path}{slash}"))
 }
 
 enum Source<'a> {
-    Server(&'a str),
+    Server { subdomain: &'a str, legacy: bool },
     Game(&'a str),
 }
 
 impl Source<'_> {
-    async fn resolve(&self, app: &App, slug: &str) -> Result<Option<(String, bool)>, String> {
+    async fn resolve(&self, app: &App, slug: &str) -> Result<Option<(String, bool, String)>, String> {
         match self {
-            Self::Server(subdomain) => app.db().site_route(subdomain, slug).await,
-            Self::Game(site) => Ok(Some(((*site).to_owned(), false))),
+            Self::Server { subdomain, .. } => Ok(app.db().site_route(subdomain, slug).await?.map(|site| (site.id, site.activity, site.subdomain))),
+            Self::Game(site) => Ok(Some(((*site).to_owned(), false, String::new()))),
         }
     }
 }
@@ -203,13 +232,14 @@ async fn serve_site(app: &App, request: Request, path: &str, route: Route<'_>, s
     let read = request.method == Method::GET || request.method == Method::HEAD;
     Ok(match route {
         Route::Script if read => typed(Status::OK, "text/javascript; charset=utf-8", SCRIPT),
-        Route::Redirect if read => {
-            let mut reply = failure(Status::PERMANENT_REDIRECT, "Continue to the site");
-            reply.headers.insert("location", HeaderValue::from_str(&format!("{path}/")).expect("validated path"));
-            reply
-        }
+        Route::Redirect if read => redirect(&request, &format!("{path}/")),
         Route::Site { slug, version, file } if read => {
-            let Some((id, activity)) = source.resolve(app, slug).await? else { return Ok(missing()) };
+            let Some((id, activity, canonical)) = source.resolve(app, slug).await? else { return Ok(missing()) };
+            if let Source::Server { subdomain, legacy: false } = source
+                && canonical != subdomain
+            {
+                return Ok(server_redirect(&request, path, subdomain, &canonical, false, false));
+            }
             if activity && file == "index.html" {
                 if !arcade::enabled(app) || !arcade::site_id(&id) {
                     return Ok(failure(Status::SERVICE_UNAVAILABLE, "Discord sign-in is unavailable right now"));
@@ -238,7 +268,7 @@ async fn serve_site(app: &App, request: Request, path: &str, route: Route<'_>, s
             response
         }
         Route::State { slug } if request.method == Method::POST => {
-            let Some((id, _)) = source.resolve(app, slug).await? else { return Ok(missing()) };
+            let Some((id, ..)) = source.resolve(app, slug).await? else { return Ok(missing()) };
             let player = request
                 .headers
                 .get("authorization")
@@ -272,7 +302,7 @@ async fn serve_site(app: &App, request: Request, path: &str, route: Route<'_>, s
             }
         }
         Route::Error { slug, version } if request.method == Method::POST => {
-            let Some((id, _)) = source.resolve(app, slug).await? else { return Ok(missing()) };
+            let Some((id, ..)) = source.resolve(app, slug).await? else { return Ok(missing()) };
             let report: BrowserError = match read_json(request.body).await {
                 Ok(report) => report,
                 Err(status) => return Ok(failure(status, "Invalid error report")),
@@ -311,7 +341,7 @@ pub(super) async fn arcade_game(app: &App, request: Request, guild: crate::disco
     let mut response = serve_site(app, request, &path, route, Source::Game(site)).await?;
     // Only this mount supports framing. Generated code remains opaque and cannot access the launcher.
     response.headers.insert("content-security-policy", HeaderValue::from_static(
-        "sandbox allow-scripts allow-pointer-lock; frame-ancestors https://arcade.imp.house https://discord.com https://*.discord.com https://*.discordsays.com; object-src 'none'; base-uri 'none'"
+        "sandbox allow-scripts allow-pointer-lock; frame-ancestors https://open.imp.house https://arcade.imp.house https://discord.com https://*.discord.com https://*.discordsays.com; object-src 'none'; base-uri 'none'"
     ));
     Ok(response)
 }
@@ -326,6 +356,15 @@ fn ui_asset(path: &str) -> Option<Reply> {
     })
 }
 
+fn home_asset(path: &str) -> Option<Reply> {
+    let (mime, body) = match path {
+        "/home.css" => ("text/css; charset=utf-8", include_str!("../../apps/home/public/home.css")),
+        "/home.mjs" => ("text/javascript; charset=utf-8", include_str!("../../apps/home/public/home.mjs")),
+        _ => return None,
+    };
+    Some(typed(Status::OK, mime, body))
+}
+
 fn design_asset(path: &str) -> Option<Reply> {
     let font = match path {
         "/design/barlow-condensed-latin-700.woff2" => Some(include_bytes!("../../apps/stylebook/public/barlow-condensed-latin-700.woff2").as_slice()),
@@ -336,7 +375,7 @@ fn design_asset(path: &str) -> Option<Reply> {
         return Some(typed(Status::OK, "font/woff2", font));
     }
     let (mime, body) = match path {
-        "/design/" => ("text/html; charset=utf-8", include_str!("../../apps/stylebook/public/index.html")),
+        "/hex/" | "/design/" => ("text/html; charset=utf-8", include_str!("../../apps/stylebook/public/index.html")),
         "/design/viewer.css" => ("text/css; charset=utf-8", include_str!("../../apps/stylebook/public/viewer.css")),
         "/design/concepts.mjs" => ("text/javascript; charset=utf-8", include_str!("../../apps/stylebook/public/concepts.mjs")),
         "/design/chart.mjs" => ("text/javascript; charset=utf-8", include_str!("../../apps/stylebook/public/chart.mjs")),
