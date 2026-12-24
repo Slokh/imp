@@ -1,6 +1,23 @@
 const button = document.getElementById('sign-in');
 const status = document.getElementById('status');
 const game = document.getElementById('game');
+const share = document.getElementById('share');
+const shareProfile = document.getElementById('share-profile');
+let launch;
+let profilePort;
+
+function sendProfile() {
+  profilePort?.postMessage(shareProfile.checked ? launch?.profile ?? null : null);
+}
+shareProfile.addEventListener('change', sendProfile);
+window.addEventListener('message', event => {
+  // The game has an opaque origin. Check its frame and grant before accepting a private port.
+  if (!launch || event.source !== game.contentWindow || event.origin !== 'null' ||
+      event.data?.type !== 'imp:profile' || event.data.grant !== launch.grant || event.ports.length !== 1) return;
+  profilePort?.close();
+  profilePort = event.ports[0];
+  sendProfile();
+});
 const embedded = /^\d+\.discordsays\.com$/.test(location.hostname);
 const page = new URL(location.href);
 let config;
@@ -20,11 +37,16 @@ async function api(path, body) {
   return result.json();
 }
 
-function openGame(id, grant, revision) {
+function openGame({ site: id, grant, profile }, revision) {
   if (!siteId(id) || !grant) throw new Error('This game couldn’t be opened. Try again from Discord.');
   const url = new URL('/_game/' + id + '/', location.origin);
   if (validVersion(revision)) url.pathname += 'v/' + revision + '/';
   url.hash = new URLSearchParams({ imp: grant }).toString();
+  profilePort?.close();
+  profilePort = undefined;
+  launch = { grant, profile };
+  shareProfile.checked = false;
+  share.hidden = !profile;
   game.src = url;
   game.hidden = false;
   button.hidden = true;
@@ -66,7 +88,7 @@ async function webGame() {
   status.textContent = 'Signing in…';
   try {
     const session = await api('session', { entry: 'web', code: params.get('code'), verifier: pending.verifier, site });
-    openGame(session.site, session.grant, version);
+    openGame(session, version);
   } catch (error) {
     button.hidden = false;
     throw error;
@@ -81,7 +103,7 @@ async function activityGame() {
   if (!code) throw new Error('Discord didn’t authorize the Activity.');
   const session = await api('session', { entry: 'activity', code });
   await sdk.commands.authenticate({ access_token: session.accessToken });
-  openGame(session.site, session.grant);
+  openGame(session);
 }
 
 button.addEventListener('click', async () => {

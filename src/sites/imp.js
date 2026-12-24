@@ -8,6 +8,25 @@
   const api = new URL(base + '/_imp/', page);
   const fragment = new URLSearchParams(page.hash.slice(1));
   const grant = fragment.get('imp');
+  let profile = null;
+
+  if (grant && parts[1] === '_game' && window.parent !== window) {
+    const channel = new MessageChannel();
+    channel.port1.onmessage = ({ data }) => {
+      const next = data && typeof data.displayName === 'string' && typeof data.username === 'string'
+        ? Object.freeze({
+          displayName: data.displayName,
+          username: data.username,
+          avatarUrl: typeof data.avatarUrl === 'string' && data.avatarUrl.startsWith('data:image/png;base64,') ? data.avatarUrl : null
+        })
+        : null;
+      if (!profile && !next) return;
+      profile = next;
+      window.dispatchEvent(new Event('imp:profile'));
+    };
+    // Use the document URL's origin (not the sandbox's opaque security origin).
+    window.parent.postMessage({ type: 'imp:profile', grant }, page.origin, [channel.port2]);
+  }
 
   async function state(op, key, value) {
     if (!grant) throw new Error('Open this site from Discord to use shared state');
@@ -23,6 +42,7 @@
 
   window.imp = Object.freeze({
     me: grant ? (grant.split('.')[1] || null) : null,
+    get profile() { return profile; },
     get: key => state('get', key),
     set: (key, value) => state('set', key, value),
     list: () => state('list')

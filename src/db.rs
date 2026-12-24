@@ -91,7 +91,7 @@ pub struct PendingTurn {
 
 pub type Result<T> = std::result::Result<T, String>;
 
-const SCHEMA: [&str; 68] = [
+const SCHEMA: &[&str] = &[
     "CREATE TABLE IF NOT EXISTS messages (
        id TEXT PRIMARY KEY,
        guild_id TEXT,
@@ -197,6 +197,14 @@ const SCHEMA: [&str; 68] = [
      )",
     // How a report was dealt with (a PR, or why nothing changed); open while null.
     "ALTER TABLE feedback ADD COLUMN IF NOT EXISTS resolved TEXT",
+    "CREATE TABLE IF NOT EXISTS feedback_followups (
+        feedback_id BIGINT NOT NULL REFERENCES feedback(id) ON DELETE CASCADE,
+        author_id TEXT NOT NULL,
+        request_id TEXT NOT NULL,
+        text TEXT NOT NULL,
+        created_at BIGINT NOT NULL,
+        PRIMARY KEY (feedback_id, request_id)
+    )",
     // A reply chain's session generation: bumped when its session can't go on (a model refusal
     // or a session that won't resume), so the chain's next turn starts a fresh session.
     "CREATE TABLE IF NOT EXISTS generations (thread TEXT PRIMARY KEY, generation BIGINT NOT NULL)",
@@ -1176,6 +1184,23 @@ impl Db {
         Ok(rows.first().map(|row| text(row, 0)).unwrap_or_default())
     }
 
+    /// Append to an open report in this channel. A replay of the same turn does not duplicate the note.
+    pub async fn append_feedback(&self, id: i64, channel: &str, author: &str, request: &str, report: &str, now: i64) -> Result<Option<String>> {
+        let report: String = report.chars().take(ROW_CHARS).collect();
+        let rows = self
+            .query(
+                SqlAccess::Write,
+                "imp.append_feedback",
+                "WITH target AS (SELECT id FROM feedback WHERE id = $1::bigint AND channel_id = $2 AND resolved IS NULL),
+                      added AS (INSERT INTO feedback_followups (feedback_id, author_id, request_id, text, created_at)
+                                SELECT id, $3, $4, $5, $6::bigint FROM target ON CONFLICT DO NOTHING)
+                 SELECT id::text FROM target",
+                &[&id.to_string(), channel, author, request, &report, &now.to_string()],
+            )
+            .await?;
+        Ok(rows.first().map(|row| text(row, 0)))
+    }
+
     /// Saves a schedule unless the server already has SCHEDULES; its id, or None when full.
     pub async fn add_schedule(&self, new: &NewSchedule<'_>, now: i64) -> Result<Option<String>> {
         let every = new.every_ms.map(|every| every.to_string()).unwrap_or_default();
@@ -2003,8 +2028,18 @@ mod tests {
             assert!(db.end_schedule(&id).await.unwrap());
             assert!(!db.end_schedule(&id).await.unwrap());
 
-            assert!(!db.save_feedback("1001", "u1", "r", "search misses threads", 1).await.unwrap().is_empty());
+            let report = db.save_feedback("1001", "u1", "r", "search misses threads", 1).await.unwrap();
+            let id = report.parse().unwrap();
+            assert_eq!(db.append_feedback(id, "1002", "u2", "s", "outside channel", 2).await.unwrap(), None);
+            assert_eq!(db.append_feedback(id, "1001", "u1", "s", "also on mobile", 2).await.unwrap().as_deref(), Some(report.as_str()));
+            db.append_feedback(id, "1001", "u1", "s", "duplicate request", 3).await.unwrap();
+            let notes = db.query(SqlAccess::Read, "test.notes", "SELECT text FROM feedback_followups WHERE feedback_id = $1::bigint", &[&report]).await.unwrap();
+            assert_eq!(notes.len(), 1);
+            assert_eq!(text(&notes[0], 0), "also on mobile");
+            db.query(SqlAccess::Write, "test.close", "UPDATE feedback SET resolved = 'fixed' WHERE id = $1::bigint", &[&report]).await.unwrap();
+            assert_eq!(db.append_feedback(id, "1001", "u1", "t", "closed", 4).await.unwrap(), None);
             assert!(db.read_only(&allowed, "SELECT count(*) FROM imp.feedback", None).await.is_err());
+            assert!(db.read_only(&allowed, "SELECT count(*) FROM imp.feedback_followups", None).await.is_err());
 
             // imp's uses of a memory, so "again?" in reply to one is about that memory.
             let aliases = ["the couch".to_owned()];

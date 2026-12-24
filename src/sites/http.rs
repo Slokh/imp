@@ -303,6 +303,7 @@ pub(super) async fn arcade_game(app: &App, request: Request, guild: crate::disco
 
 fn ui_asset(path: &str) -> Option<Reply> {
     Some(match path {
+        "/imp.d.ts" => typed(Status::OK, "text/plain; charset=utf-8", include_str!("imp.d.ts")),
         "/imp.css" => typed(Status::OK, "text/css; charset=utf-8", UI_CSS),
         "/imp-inter-latin.woff2" => typed(Status::OK, "font/woff2", include_bytes!("../../packages/ui/imp-inter-latin.woff2").as_slice()),
         "/imp-tokens.json" => typed(Status::OK, "application/json", UI_TOKENS),

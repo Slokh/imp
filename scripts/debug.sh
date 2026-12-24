@@ -179,7 +179,11 @@ $(session_sql "$req" 40 "$req")" | run
     n=${2:-20} where="WHERE resolved IS NULL"
     [ "$n" = all ] && { n=${3:-50}; where=""; }
     [[ "$n" =~ ^[0-9]+$ ]] || exit 64
-    sql "SELECT id, to_timestamp(created_at / 1000.0) AS at, channel_id, author_id, request_id, text, resolved FROM imp.feedback $where ORDER BY id DESC LIMIT $n" | run
+    sql "SELECT id, to_timestamp(created_at / 1000.0) AS at, channel_id, author_id, request_id, text, resolved,
+      (SELECT jsonb_agg(jsonb_build_object('at', to_timestamp(n.created_at / 1000.0), 'author_id', n.author_id, 'request_id', n.request_id, 'text', n.text)
+                        ORDER BY n.created_at, n.request_id)
+       FROM imp.feedback_followups n WHERE n.feedback_id = f.id) AS followups
+      FROM imp.feedback f $where ORDER BY id DESC LIMIT $n" | run
     ;;
   credits)
     # The key's balance and spend from OpenRouter; the key is read on the host and never printed.
