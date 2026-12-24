@@ -439,7 +439,7 @@ async function arcade(dispatch) {
     req.end(value ? JSON.stringify(value) : undefined)
   })
   const open = await request('/')
-  check('the trusted launcher is embeddable, but the ordinary landing page is not', open.status === 200 && open.data.includes('imp Arcade') &&
+  check('the trusted launcher is embeddable, but the ordinary landing page is not', open.status === 200 && open.data.includes('<title>Imprint</title>') &&
     open.headers['content-security-policy'].includes('frame-ancestors https://discord.com') &&
     (await request('/', { host: 'imp.house' })).headers['content-security-policy'].includes("frame-ancestors 'none'"))
   const arcadeCss = await request('/imp.css')

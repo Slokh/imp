@@ -13,7 +13,7 @@ interface ImpProfile {
 interface ImpSDK {
   /** Site-specific player ID. Null without a player grant. Not a Discord ID. */
   readonly me: string | null;
-  /** Signed-in Arcade profile; initially null. Listen for the imp:profile event. */
+  /** Signed-in Activity profile; initially null. Listen for the imp:profile event. */
   readonly profile: ImpProfile | null;
   /** Returns the stored value, or null for a missing key. */
   get(key: string): Promise<ImpJson>;

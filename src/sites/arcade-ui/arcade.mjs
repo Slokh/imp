@@ -31,7 +31,7 @@ async function api(path, body) {
 }
 
 function openGame({ site: id, grant, profile }, revision) {
-  if (!siteId(id) || !grant) throw new Error('This game couldn’t be opened. Try again from Discord.');
+  if (!siteId(id) || !grant) throw new Error('This Imprint couldn’t be opened. Try again from Discord.');
   const url = new URL('/_game/' + id + '/', location.origin);
   if (validVersion(revision)) url.pathname += 'v/' + revision + '/';
   url.hash = new URLSearchParams({ imp: grant }).toString();
@@ -42,8 +42,8 @@ function openGame({ site: id, grant, profile }, revision) {
 }
 
 function requireSignIn() {
-  if (!siteId(site)) throw new Error('Open a published game from Discord.');
-  status.textContent = 'Sign in with Discord to play.';
+  if (!siteId(site)) throw new Error('Open an Imprint from Discord.');
+  status.textContent = 'Sign in with Discord to open this Imprint.';
   button.hidden = false;
 }
 

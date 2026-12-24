@@ -98,10 +98,10 @@ async fn serve_inner(app: &App, request: Request) -> Result<Reply, String> {
                 return Ok(failure(Status::FORBIDDEN, "Only members of the Discord server can play together."));
             };
             let Some(game) = requested.or_else(|| app.arcade_game(identity.user)) else {
-                return Ok(failure(Status::NOT_FOUND, "Use Play in Discord on a game published by imp."));
+                return Ok(failure(Status::NOT_FOUND, "Use Play in Discord on an Imprint."));
             };
             let Some(site) = app.db().site_open(&guild.to_string(), &game).await? else {
-                return Ok(failure(Status::NOT_FOUND, "That game isn't available."));
+                return Ok(failure(Status::NOT_FOUND, "That Imprint isn't available."));
             };
             let (_, grant) = sites.grant(&game, identity.user, now() / 1000);
             let profile = if site.activity { player_profile(&identity, &member).await } else { None };
