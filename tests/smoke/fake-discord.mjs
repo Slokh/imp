@@ -77,13 +77,13 @@ const server = http.createServer((request, response) => {
     }
     if (mode === 'arcade' && url === '/users/@me') {
       const id = { 'Bearer fixture-alex': '102', 'Bearer fixture-sam': '101', 'Bearer fixture-visitor': '777' }[request.headers.authorization]
-      if (id) return json(response, { id })
+      if (id) return json(response, { id, username: 'player', global_name: 'Player', avatar: null })
       response.writeHead(401)
       return response.end('{}')
     }
     if (mode === 'arcade' && /^\/guilds\/1\/members\/(101|102|777)$/.test(url)) {
       const user = url.endsWith('101') ? sam : url.endsWith('102') ? alex : null
-      if (user) return json(response, member(user))
+      if (user) return json(response, { ...member(user), nick: 'Arcade Player' })
       response.writeHead(404)
       return response.end('{}')
     }
@@ -509,6 +509,12 @@ async function arcade(dispatch) {
   const signed = await browser('alex')
   check('web gets a grant for the generated site but not a Discord token', signed.status === 200 && JSON.parse(signed.data).site === site && !('accessToken' in JSON.parse(signed.data)))
   const grant = JSON.parse(signed.data).grant
+  check('trusted launcher can offer a profile without sending an account ID or credentials',
+    JSON.stringify(JSON.parse(signed.data).profile) === JSON.stringify({ avatarUrl: null, displayName: 'Arcade Player', username: 'player' }))
+  const declarations = await request('/imp.d.ts')
+  check('SDK declarations are fetchable as plain text',
+    declarations.status === 200 && declarations.headers['content-type'].startsWith('text/plain') &&
+    declarations.data.includes('readonly me: string | null') && declarations.data.includes('Promise<true>'))
   const webWrite = await request(state, { grant, value: { op: 'set', key: 'score', value: 4 } })
   check('web player can write shared game state', webWrite.status === 200)
   const embedded = await request('/api/session', { origin: discord, value: { entry: 'activity', code: 'embedded-alex' } })

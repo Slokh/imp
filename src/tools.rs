@@ -119,7 +119,7 @@ fn output_schema(name: &str) -> Value {
         "discord_emoji" => {
             json!({ "type": "object", "properties": { "emoji": { "type": "string", "description": "Write this in replies, or give it to discord_react." } } })
         }
-        "report_issue" => json!({ "type": "object", "properties": { "id": { "type": "string" } } }),
+        "report_issue" => json!({ "type": "object", "properties": { "id": { "type": "string" }, "follow_up": { "type": "boolean" } } }),
         "switch_model" => json!({ "type": "object", "properties": { "model": { "type": "string" }, "switched": { "type": "boolean" } } }),
         "ambient" => json!({ "type": "object", "properties": {
             "server": { "type": "string", "description": "The mode of every channel not listed in channels." },
@@ -191,7 +191,7 @@ fn definitions() -> Vec<(&'static str, &'static str, Value)> {
     vec![
         (
             "publish",
-            "When directly asked to make a public game, toy or microsite, build it with Bash in a new workspace folder with index.html and call publish once after finishing it.              Never include private conversation, files, identities or credentials. This adds a button to the published page; replies in this chain update the same site.              HTML automatically gets window.imp. Arcade games can use imp.me for a signed-in player and await imp.get(key), imp.set(key,value) and imp.list() for shared state. Arcade players sign in before playing on the web.              Use the built-in /imp.css and an imp-ui wrapper for imp-styled UI; https://imp.house/design/ shows examples. Use relative paths for game assets, and modules for external JS so errors reach site_errors. No accounts, cookies or browser storage on published pages.",
+            "When directly asked to make a public game, toy or microsite, build it with Bash in a new workspace folder with index.html and call publish once after finishing it.              Never include private conversation, files, identities or credentials. This adds a button to the published page; replies in this chain update the same site.              HTML automatically gets window.imp. imp.me is a site-specific string or null (not an object). imp.profile is null unless the Arcade player shares it; listen for the imp:profile window event to update. Shared state: await imp.get(key) returns the JSON value or null, imp.set(key,value) returns true, imp.list() returns a plain object. Keys are 1–64 ASCII letters/digits/._- and cannot start with a dot; 64 keys per site, 4096 JSON bytes per value. Failures reject with Error. Download the exact types from https://imp.house/imp.d.ts. Include a viewport meta tag and test narrow layouts.              Use the built-in /imp.css and an imp-ui wrapper for imp-styled UI; https://imp.house/design/ shows examples. Use relative paths for game assets, and modules for external JS so errors reach site_errors. No accounts, cookies or browser storage on published pages.",
             json!({ "type": "object", "required": ["folder", "name"], "properties": {
                 "folder": { "type": "string", "description": "Named folder relative to the workspace, containing index.html and only public site files." },
                 "name": { "type": "string", "description": "Lowercase URL name; letters, digits and hyphens, up to 40 characters. The first name in the chain is kept." },
@@ -425,10 +425,13 @@ fn definitions() -> Vec<(&'static str, &'static str, Value)> {
         (
             "report_issue",
             "Pass a problem or wish about you to your maintainer: something you got wrong or could not do, a bug, or a change someone wants in how you work \
-             (\"fix yourself\", \"you should be able to...\"). They read these and change your code. Write what happened, what was expected, and the message or request it came from.",
+             (\"fix yourself\", \"you should be able to...\"). They read these and change your code. Write what happened, what was expected, and the message or request it came from. If given an existing report number for the same issue, append with id instead of filing again.",
             json!({
                 "type": "object",
-                "properties": { "text": { "type": "string", "maxLength": 4000 } },
+                "properties": {
+                    "id": { "type": "string", "description": "An existing open report number from this channel. Omit for a new report." },
+                    "text": { "type": "string", "maxLength": 4000 },
+                },
                 "required": ["text"],
             }),
         ),
@@ -1958,10 +1961,22 @@ async fn debug(app: &App, turn: &Turn, input: &Value) -> Result<Value, String> {
 
 async fn report_issue(app: &App, turn: &Turn, input: &Value) -> Result<Value, String> {
     let report = string(input, "text").ok_or("text is required")?;
+    let existing = input
+        .get("id")
+        .map(|id| id.as_str().and_then(|id| id.parse::<i64>().ok()).filter(|id| *id > 0).ok_or("id must be a positive report number as a string"))
+        .transpose()?;
     let author = requester(app, turn).await.map(|message| message.author_id).unwrap_or_default();
-    let id = app.db().save_feedback(&turn.channel.to_string(), &author, &turn.request.to_string(), report, crate::agent::now()).await?;
-    crate::log(json!({ "event": "feedback.saved", "id": id, "request": turn.request }));
-    Ok(json!({ "id": id }))
+    let channel = turn.channel.to_string();
+    let request = turn.request.to_string();
+    let now = crate::agent::now();
+    let id = if let Some(id) = existing {
+        app.db().append_feedback(id, &channel, &author, &request, report, now).await?.ok_or("No open report with that number in this channel")?
+    } else {
+        app.db().save_feedback(&channel, &author, &request, report, now).await?
+    };
+    let follow_up = existing.is_some();
+    crate::log(json!({ "event": "feedback.saved", "id": id, "request": turn.request, "follow_up": follow_up }));
+    Ok(json!({ "id": id, "follow_up": follow_up }))
 }
 
 async fn fetch_url(turn: &Turn, input: &Value) -> Result<Value, String> {

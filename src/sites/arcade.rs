@@ -2,14 +2,16 @@
 
 use std::time::Duration;
 
+use base64::Engine as _;
 use nanocode_executor::timeout;
 use nanocode_http::{
     Client, Method, StatusCode as Status,
+    redirect::Policy,
     server::{Reply, Request},
     types::HeaderValue,
 };
 use serde::Deserialize;
-use serde_json::json;
+use serde_json::{Value, json};
 
 use super::http::{failure, json_reply, missing, read_json, typed};
 use crate::{agent::now, app::App, discord::Id};
@@ -92,9 +94,9 @@ async fn serve_inner(app: &App, request: Request) -> Result<Reply, String> {
             let Ok(identity) = exchange(app, application, secret, &code, verifier.as_deref()).await else {
                 return Ok(failure(Status::UNAUTHORIZED, "Discord sign-in didn't go through. Try again."));
             };
-            if !matches!(timeout(TIMEOUT, app.rest.member(guild, identity.user)).await, Ok(Ok(_))) {
+            let Ok(Ok(member)) = timeout(TIMEOUT, app.rest.member(guild, identity.user)).await else {
                 return Ok(failure(Status::FORBIDDEN, "Only members of the Discord server can play together."));
-            }
+            };
             let Some(game) = requested.or_else(|| app.arcade_game(identity.user)) else {
                 return Ok(failure(Status::NOT_FOUND, "Use Play in Discord on a game published by imp."));
             };
@@ -102,12 +104,13 @@ async fn serve_inner(app: &App, request: Request) -> Result<Reply, String> {
                 return Ok(failure(Status::NOT_FOUND, "That game isn't available."));
             }
             let (_, grant) = sites.grant(&game, identity.user, now() / 1000);
+            let profile = player_profile(&identity, &member).await;
+            let mut session = json!({ "site": game, "grant": grant, "profile": profile });
             if activity {
                 // Only the trusted launcher receives this; it passes it to Discord's SDK in memory.
-                json_reply(&json!({ "site": game, "grant": grant, "accessToken": identity.token }))
-            } else {
-                json_reply(&json!({ "site": game, "grant": grant }))
+                session["accessToken"] = json!(identity.token);
             }
+            json_reply(&session)
         }
         _ => missing(),
     })
@@ -123,6 +126,7 @@ enum Entry {
 struct Identity {
     user: Id,
     token: String,
+    profile: User,
 }
 
 #[derive(Deserialize)]
@@ -133,6 +137,9 @@ struct Token {
 #[derive(Deserialize)]
 struct User {
     id: String,
+    username: Option<String>,
+    global_name: Option<String>,
+    avatar: Option<String>,
 }
 
 async fn exchange(app: &App, application: Id, secret: &str, code: &str, verifier: Option<&str>) -> Result<Identity, ()> {
@@ -169,8 +176,47 @@ async fn exchange(app: &App, application: Id, secret: &str, code: &str, verifier
     .await
     .map_err(|_| ())?
     .map_err(|_| ())?;
-    let user = user.id.parse().ok().filter(|id| *id > 0).ok_or(())?;
-    Ok(Identity { user, token: token.access_token })
+    let id = user.id.parse().ok().filter(|id| *id > 0).ok_or(())?;
+    Ok(Identity { user: id, token: token.access_token, profile: user })
+}
+
+async fn player_profile(identity: &Identity, member: &Value) -> Option<Value> {
+    let user = &identity.profile;
+    let username = user.username.as_deref().filter(|name| !name.is_empty())?;
+    let display = member
+        .get("nick")
+        .and_then(Value::as_str)
+        .filter(|name| !name.is_empty())
+        .or_else(|| user.global_name.as_deref().filter(|name| !name.is_empty()))
+        .unwrap_or(username);
+    let avatar =
+        if let Some(hash) = user.avatar.as_deref() { timeout(Duration::from_secs(1), player_avatar(identity.user, hash)).await.ok().flatten() } else { None };
+    Some(json!({ "displayName": display, "username": username, "avatarUrl": avatar }))
+}
+
+async fn player_avatar(user: Id, hash: &str) -> Option<String> {
+    const MAX_BYTES: usize = 8 * 1024;
+    let digest = hash.strip_prefix("a_").unwrap_or(hash);
+    if digest.len() != 32 || !digest.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    // Discord's normal avatar URLs include the account ID. Send only the image.
+    let client = Client::builder().redirect(Policy::none()).build().ok()?;
+    let mut reply = client.get(format!("https://cdn.discordapp.com/avatars/{user}/{hash}.png?size=32")).send().await.ok()?;
+    if !reply.status().is_success()
+        || reply.headers().get("content-type")?.to_str().ok()? != "image/png"
+        || reply.content_length().is_some_and(|len| len > MAX_BYTES as u64)
+    {
+        return None;
+    }
+    let mut bytes = Vec::new();
+    while let Some(chunk) = reply.chunk().await.ok()? {
+        if chunk.len() > MAX_BYTES - bytes.len() {
+            return None;
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    bytes.starts_with(b"\x89PNG\r\n\x1a\n").then(|| format!("data:image/png;base64,{}", base64::engine::general_purpose::STANDARD.encode(bytes)))
 }
 
 fn opaque(value: &str) -> bool {
