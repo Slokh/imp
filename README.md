@@ -98,7 +98,7 @@ A version is at most 4 MiB and 128 files and directories. A server gets 12 activ
 
 ### Arcade pilot
 
-Ask imp to publish as a Discord Activity in the pilot server. Activities have **Play** (inside Discord) and **Browser** (the public page). Both open the same published files and use the same shared state. Public games can run without sign-in; **Multiplayer** opens Discord sign-in on the web. To add these controls to an existing game, ask imp to republish it as a Discord Activity. Shared state needs a player grant, issued after Discord OAuth on the web or by the Activity launcher. The generated game only gets its site-specific `imp.me` and grant, not Discord credentials. No cookies or model calls to play.
+Ask imp to publish as a Discord Activity in the pilot server. Activities have **Play** (inside Discord) and **Browser** (the public page). Both open the same published files and use the same shared state. On the web, Arcade opens the game after Discord sign-in; regular sites stay public. To add these controls to an existing game, ask imp to republish it as a Discord Activity. The web and embedded launchers give signed-in players access to shared state. The generated game only gets its site-specific `imp.me` and grant, not Discord credentials. No cookies or model calls to play.
 
 The Activity sandbox and Discord's proxy may block external CDNs or browser features that work on the normal site. Use relative assets and keep dependencies in the published folder for the most reliable results. The pilot only opens games from their Discord **Play** buttons; joining a running generic Activity without choosing a game does not select one.
 

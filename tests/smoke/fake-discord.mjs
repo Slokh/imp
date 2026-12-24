@@ -463,7 +463,7 @@ async function arcade(dispatch) {
   const plainPage = await request(plain.pathname, { host: plain.hostname })
   check('even in the pilot, a plain site has only a direct Open link',
     openWeb.label === 'Open' && openWeb.style === 5 && extras.length === 0 && plain.pathname === '/toy/' &&
-    plainPage.status === 200 && !plainPage.data.includes('data-arcade-site'))
+    plainPage.status === 200 && plainPage.data.includes('<p>first</p>'))
   const reply = await publish('publish-revision as an activity', basic)
   const [play, webLink] = reply.components[0].components
   const url = new URL(webLink.url)
@@ -473,16 +473,24 @@ async function arcade(dispatch) {
     webLink.label === 'Browser' && webLink.style === 5 && url.href === plain.href && !url.hash)
   const canonical = await request(url.pathname, { host: url.hostname })
   const archive = await request('/toy/v/1/', { host: url.hostname })
-  check('the current public game offers Discord sign-in, but archives stay unchanged',
-    canonical.status === 200 && canonical.data.includes('data-arcade-site="' + site + '"') &&
-    archive.status === 200 && !archive.data.includes('data-arcade-site'))
+  const index = await request('/toy/index.html', { host: url.hostname })
+  const launch = web + '/?site=' + site
+  check('Activity entry URLs go to Discord sign-in and keep the requested version',
+    canonical.status === 307 && canonical.headers.location === launch &&
+    index.status === 307 && index.headers.location === launch &&
+    archive.status === 307 && archive.headers.location === launch + '&v=1' &&
+    !canonical.data.includes('<p>revision</p>'))
+  const login = await request('/?site=' + site)
+  check('the browser launcher starts without loading a game frame',
+    login.status === 200 && login.data.includes('>Continue</button>') &&
+    /<iframe [^>]* hidden><\/iframe>/.test(login.data) && !/<iframe [^>]*src=/.test(login.data))
   const updated = await publish('publish-revision', reply)
   check('republishing keeps the Activity choice and Browser URL',
     updated.components[0].components[0].custom_id === play.custom_id &&
     updated.components[0].components[1].url === webLink.url)
   const root = '/_game/' + site + '/'
   const shell = await request(root)
-  check('the Activity mount reuses generated files and keeps them sandboxed', shell.status === 200 && shell.data.includes('<p>revision</p>') && !shell.data.includes('data-arcade-site') &&
+  check('the Activity mount reuses generated files and keeps them sandboxed', shell.status === 200 && shell.data.includes('<p>revision</p>') &&
     shell.headers['content-security-policy'].includes('sandbox allow-scripts') && !shell.headers['content-security-policy'].includes('allow-same-origin') &&
     (await request(root + 'game.js')).status === 200)
   dispatch('INTERACTION_CREATE', {

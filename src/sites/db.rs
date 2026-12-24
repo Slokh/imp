@@ -153,15 +153,15 @@ impl Db {
         .map(|rows| !rows.is_empty())
     }
 
-    pub async fn site_id(&self, subdomain: &str, slug: &str) -> Result<Option<String>, String> {
+    pub async fn site_route(&self, subdomain: &str, slug: &str) -> Result<Option<(String, bool)>, String> {
         self.query(
             SqlAccess::Read,
             "sites.resolve",
-            "SELECT s.id FROM sites s JOIN site_guilds g ON g.guild=s.guild WHERE g.subdomain=$1 AND s.slug=$2",
+            "SELECT s.id, s.activity::text FROM sites s JOIN site_guilds g ON g.guild=s.guild WHERE g.subdomain=$1 AND s.slug=$2",
             &[subdomain, slug],
         )
         .await
-        .map(|rows| rows.first().map(|row| entry(row, 0).to_owned()))
+        .map(|rows| rows.first().map(|row| (entry(row, 0).to_owned(), entry(row, 1) == "true")))
     }
 
     pub async fn published_in(&self, request: &str, channel: &str) -> Result<Option<Site>, String> {
