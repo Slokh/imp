@@ -32,7 +32,7 @@
     const addLink = () => {
       const link = document.createElement('a');
       link.href = 'https://arcade.imp.house/?site=' + arcadeSite;
-      link.textContent = 'Play with friends';
+      link.textContent = 'Multiplayer';
       link.style.cssText = 'position:fixed;z-index:10000;right:max(12px,env(safe-area-inset-right));bottom:max(12px,env(safe-area-inset-bottom));background:Canvas;color:CanvasText;border:1px solid GrayText;border-radius:8px;padding:10px 14px;font:600 14px/1.2 system-ui;text-decoration:underline';
       document.body?.append(link);
     };

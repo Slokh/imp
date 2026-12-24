@@ -26,7 +26,7 @@ function openGame(id, grant) {
   game.src = url;
   game.hidden = false;
   button.hidden = Boolean(grant) || embedded;
-  status.textContent = grant ? '' : 'Sign in to use shared game data.';
+  status.textContent = grant ? '' : 'Sign in with Discord to play with friends.';
 }
 
 async function signIn() {

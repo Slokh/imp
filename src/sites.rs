@@ -102,6 +102,10 @@ pub async fn publish(app: &App, turn: &Turn, input: &Value) -> Result<Value, Str
         return Err("Site publishing is off".into());
     }
     let (guild, channel, chain) = site_place(app, turn).ok_or("Publish from a server conversation")?;
+    let activity = input["activity"].as_bool();
+    if activity == Some(true) && !guild.parse().is_ok_and(|guild| arcade::available(app, guild)) {
+        return Err("Discord Activities aren't available in this server. Publish as a website instead.".into());
+    }
     let request = turn.request.to_string();
     let author = app.db().message(&request).await?.filter(|m| m.channel_id == channel && !m.bot);
     if turn.asker.is_some() || turn.unprompted || author.is_none() {
@@ -114,13 +118,13 @@ pub async fn publish(app: &App, turn: &Turn, input: &Value) -> Result<Value, Str
     let id = random::<16>()?;
     // Use a random DNS label, independent of the server's name or ID.
     let default = format!("s-{}", random::<12>()?.replace('_', "0").replace('-', "1").to_ascii_lowercase());
-    let draft = db::Draft { guild: &guild, channel: &channel, chain: &chain, slug, request: &request, files: &files, bytes };
+    let draft = db::Draft { guild: &guild, channel: &channel, chain: &chain, slug, request: &request, files: &files, bytes, activity };
     let (site, version) = app
         .db()
         .publish_site(draft, &id, &default)
         .await?
         .ok_or("That name is used in another chain, or the server hit a site, version, storage or daily publish limit")?;
-    Ok(json!({ "url": url(&site), "version": version }))
+    Ok(json!({ "url": url(&site), "version": version, "activity": site.activity }))
 }
 
 pub async fn errors(app: &App, turn: &Turn) -> Result<Value, String> {

@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process'
 import http from 'node:http'
 import { WebSocketServer } from 'ws'
 
@@ -286,7 +287,7 @@ function claude(response, request) {
   const siteErrors = mode === 'sites' && !asked.includes('tool_result') && asked.slice(asked.lastIndexOf('<message ')).includes('site-errors')
   const { reply, tool } = mode === 'hangout' ? { reply: hangoutReply(asked) }
     : siteErrors ? { tool: ['site_errors', {}] }
-    : siteJob ? { tool: ['publish', { folder: 'toy', name: siteJob[1] === 'other' ? 'other' : 'toy' }] }
+    : siteJob ? { tool: ['publish', { folder: 'toy', name: siteJob[1] === 'other' ? 'other' : 'toy', ...(asked.slice(asked.lastIndexOf('<message ')).includes('as an activity') ? { activity: true } : {}) }] }
     : acts(asked)
   if (mode === 'buttons' && !asked.includes('Try again') && /\bfail\b/.test(asked.slice(asked.lastIndexOf('<message ')))) return (response.writeHead(400), response.end('{"type":"error","error":{"type":"invalid_request_error","message":"no"}}'))
   const block = tool ? { type: 'tool_use', id: 'toolu_' + asks.length, name: 'exec', input: {} } : { type: 'text', text: '' }
@@ -448,24 +449,40 @@ async function arcade(dispatch) {
   const font = await request('/imp-inter-latin.woff2')
   check('the Activity can load the shared font', font.status === 200 && font.headers['content-type'] === 'font/woff2' &&
     open.headers['content-security-policy'].includes("font-src 'self'"))
-  const made = message(nextId(), '10', alex, '<@900> publish-first')
-  dispatch('MESSAGE_CREATE', made)
-  await until(() => sent.some(p => p.message_reference?.message_id === made.id), 20_000)
-  const reply = sent.find(p => p.message_reference?.message_id === made.id)
+  const publish = async (text, parent) => {
+    const made = message(nextId(), '10', alex, '<@900> ' + text, parent ? {
+      type: 19, message_reference: { channel_id: '10', guild_id: '1', message_id: parent.id }
+    } : {})
+    dispatch('MESSAGE_CREATE', made)
+    await until(() => sent.some(p => p.message_reference?.message_id === made.id), 20_000)
+    return sent.find(p => p.message_reference?.message_id === made.id)
+  }
+  const basic = await publish('publish-first')
+  const [openWeb, ...extras] = basic.components[0].components
+  const plain = new URL(openWeb.url)
+  const plainPage = await request(plain.pathname, { host: plain.hostname })
+  check('even in the pilot, a plain site has only a direct Open link',
+    openWeb.label === 'Open' && openWeb.style === 5 && extras.length === 0 && plain.pathname === '/toy/' &&
+    plainPage.status === 200 && !plainPage.data.includes('data-arcade-site'))
+  const reply = await publish('publish-revision as an activity', basic)
   const [play, webLink] = reply.components[0].components
   const url = new URL(webLink.url)
-  const site = url.searchParams.get('site')
-  check('the published Discord reply links the actual generated site', url.origin === web && site && play.custom_id === 'arcade:' + site)
-  const published = JSON.stringify(asks).match(/https:\/\/([a-z0-9-]+\.imp\.house)\/toy\//)
-  check('the canonical site URL is exposed by publish', Boolean(published))
-  const canonical = await request('/toy/', { host: published[1] })
-  const archive = await request('/toy/v/1/', { host: published[1] })
-  check('the current public page offers the same game through Discord sign-in, but archives stay unchanged',
+  const site = play.custom_id.split(':')[1]
+  check('opting an existing game into Activities adds Play and a direct Browser link',
+    play.label === 'Play' && play.custom_id.startsWith('arcade:') && /^[A-Za-z0-9_-]{22}$/.test(site) &&
+    webLink.label === 'Browser' && webLink.style === 5 && url.href === plain.href && !url.hash)
+  const canonical = await request(url.pathname, { host: url.hostname })
+  const archive = await request('/toy/v/1/', { host: url.hostname })
+  check('the current public game offers Discord sign-in, but archives stay unchanged',
     canonical.status === 200 && canonical.data.includes('data-arcade-site="' + site + '"') &&
     archive.status === 200 && !archive.data.includes('data-arcade-site'))
+  const updated = await publish('publish-revision', reply)
+  check('republishing keeps the Activity choice and Browser URL',
+    updated.components[0].components[0].custom_id === play.custom_id &&
+    updated.components[0].components[1].url === webLink.url)
   const root = '/_game/' + site + '/'
   const shell = await request(root)
-  check('the Activity mount reuses generated files and keeps them sandboxed', shell.status === 200 && shell.data.includes('<p>first</p>') && !shell.data.includes('data-arcade-site') &&
+  check('the Activity mount reuses generated files and keeps them sandboxed', shell.status === 200 && shell.data.includes('<p>revision</p>') && !shell.data.includes('data-arcade-site') &&
     shell.headers['content-security-policy'].includes('sandbox allow-scripts') && !shell.headers['content-security-policy'].includes('allow-same-origin') &&
     (await request(root + 'game.js')).status === 200)
   dispatch('INTERACTION_CREATE', {
@@ -504,9 +521,10 @@ async function sites(dispatch) {
     out({ check: what, held })
     if (!held) process.exit(1)
   }
-  const click = async (payload, user) => {
+  // Exercise the older Open interactions without putting private grants into new cards.
+  const legacyClick = async (payload, user, site) => {
     const before = answers.length
-    const custom_id = payload.components.find(part => part.type === 1).components[0].custom_id
+    const custom_id = 'site:' + site
     dispatch('INTERACTION_CREATE', {
       id: nextId(), application_id: '900', type: 3, token: 'token', version: 1, guild_id: '1', channel_id: '10',
       channel: { id: '10', type: 0 }, member: { ...member(user), permissions: '0' }, message: byId.get(payload.id),
@@ -572,9 +590,11 @@ async function sites(dispatch) {
   check('the viewer chart downloads as SVG', (await req('imp.house', '/design/chart-dark.svg')).headers['content-type'] === 'image/svg+xml')
   const first = await say('publish-first')
   const buttons = first.components?.find(part => part.type === 1)?.components
-  check('publish adds only the Discord Open button, without a token', buttons?.length === 1 && buttons[0].label === 'Open' && !buttons[0].url)
-  const a = await click(first, alex)
-  const b = await click(first, sam)
+  check('publish adds one direct Open link, without a token', buttons?.length === 1 && buttons[0].label === 'Open' && buttons[0].style === 5 &&
+    new URL(buttons[0].url).pathname === '/toy/' && !new URL(buttons[0].url).hash)
+  const id = execFileSync('psql', [process.env.DATABASE_URL, '-Atc', "SELECT id FROM imp.sites WHERE slug='toy'"], { encoding: 'utf8' }).trim()
+  const a = await legacyClick(first, alex, id)
+  const b = await legacyClick(first, sam, id)
   const grant = new URLSearchParams(a.hash.slice(1)).get('imp')
   const otherGrant = new URLSearchParams(b.hash.slice(1)).get('imp')
   check('both players get the same site and distinct grants', a.hostname === b.hostname && a.pathname === '/toy/' && grant !== otherGrant)
@@ -589,13 +609,13 @@ async function sites(dispatch) {
   check('the current chain gets the error in its tool result', asks.some(ask => JSON.stringify(ask.messages).includes('sample error')))
 
   const revision = await say('publish-revision', first)
-  const updated = await click(revision, alex)
+  const updated = new URL(revision.components[0].components[0].url)
   check('a reply updates the same site, with old HTML still available',
     updated.pathname === a.pathname &&
     (await req(a.hostname, '/toy/')).body.includes('revision') &&
     (await req(a.hostname, '/toy/v/1/')).body.includes('first') &&
     (await req(a.hostname, '/toy/v/2/')).body.includes('revision'))
-  const other = await click(await say('publish-other'), alex)
+  const other = new URL((await say('publish-other')).components[0].components[0].url)
   check('a grant cannot reach a different site on the same subdomain', (await req(other.hostname, '/other/_imp/state', { op: 'list' }, grant)).status === 401)
 
   check('non-admin cannot delete or set a subdomain', (await slash(alex, 'delete', ['site', 'toy'])).includes('Only') &&

@@ -127,7 +127,7 @@ fn output_schema(name: &str) -> Value {
             "paused": { "type": "array", "items": { "type": "object", "properties": { "channel": { "type": "string" }, "until": { "type": "string" } } } },
         } }),
         "publish" => json!({ "type": "object", "properties": {
-            "url": { "type": "string" }, "version": { "type": "integer" }
+            "url": { "type": "string" }, "version": { "type": "integer" }, "activity": { "type": "boolean" }
         } }),
         "site_errors" => json!({ "type": "object", "properties": {
             "browser_errors": { "type": "array", "items": { "type": "object", "properties": {
@@ -191,10 +191,11 @@ fn definitions() -> Vec<(&'static str, &'static str, Value)> {
     vec![
         (
             "publish",
-            "When directly asked to make a public game, toy or microsite, build it with Bash in a new workspace folder with index.html and call publish once after finishing it.              Never include private conversation, files, identities or credentials. This makes a public URL and adds a Discord Open button. Replies in this chain update the same site.              HTML automatically gets window.imp: imp.me is a site-specific player id after opening from Discord; await imp.get(key), imp.set(key,value) and imp.list() use shared state.              Use the built-in /imp.css and an imp-ui wrapper for imp-styled UI; https://imp.house/design/ shows examples. Use relative paths for game assets, and modules for external JS so errors reach site_errors. No accounts, cookies or browser storage on published pages.",
+            "When directly asked to make a public game, toy or microsite, build it with Bash in a new workspace folder with index.html and call publish once after finishing it.              Never include private conversation, files, identities or credentials. This adds a button to the published page; replies in this chain update the same site.              HTML automatically gets window.imp. Arcade games can use imp.me for a signed-in player and await imp.get(key), imp.set(key,value) and imp.list() for shared state. Let anonymous visitors play solo or browse.              Use the built-in /imp.css and an imp-ui wrapper for imp-styled UI; https://imp.house/design/ shows examples. Use relative paths for game assets, and modules for external JS so errors reach site_errors. No accounts, cookies or browser storage on published pages.",
             json!({ "type": "object", "required": ["folder", "name"], "properties": {
                 "folder": { "type": "string", "description": "Named folder relative to the workspace, containing index.html and only public site files." },
-                "name": { "type": "string", "description": "Lowercase URL name; letters, digits and hyphens, up to 40 characters. The first name in the chain is kept." }
+                "name": { "type": "string", "description": "Lowercase URL name; letters, digits and hyphens, up to 40 characters. The first name in the chain is kept." },
+                "activity": { "type": "boolean", "description": "Set true when asked for a Discord Activity. A new site opens in the browser by default; updates keep the existing choice unless set." }
             } }),
         ),
         (

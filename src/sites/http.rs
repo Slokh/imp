@@ -219,7 +219,7 @@ async fn serve_site(app: &App, request: Request, path: &str, route: Route<'_>, s
             let mime = content_type(file);
             if mime.starts_with("text/html") {
                 let arcade_entry = if let Some(guild) = app.config.arcade_guild.filter(|_| entry_page && arcade::enabled(app) && arcade::site_id(&id)) {
-                    db.site_open(&guild.to_string(), &id).await?.is_some()
+                    db.site_open(&guild.to_string(), &id).await?.is_some_and(|site| site.activity)
                 } else {
                     false
                 };
