@@ -456,9 +456,16 @@ async function arcade(dispatch) {
   const url = new URL(webLink.url)
   const site = url.searchParams.get('site')
   check('the published Discord reply links the actual generated site', url.origin === web && site && play.custom_id === 'arcade:' + site)
+  const published = JSON.stringify(asks).match(/https:\/\/([a-z0-9-]+\.imp\.house)\/toy\//)
+  check('the canonical site URL is exposed by publish', Boolean(published))
+  const canonical = await request('/toy/', { host: published[1] })
+  const archive = await request('/toy/v/1/', { host: published[1] })
+  check('the current public page offers the same game through Discord sign-in, but archives stay unchanged',
+    canonical.status === 200 && canonical.data.includes('data-arcade-site="' + site + '"') &&
+    archive.status === 200 && !archive.data.includes('data-arcade-site'))
   const root = '/_game/' + site + '/'
   const shell = await request(root)
-  check('the Activity mount reuses generated files and keeps them sandboxed', shell.status === 200 && shell.data.includes('<p>first</p>') &&
+  check('the Activity mount reuses generated files and keeps them sandboxed', shell.status === 200 && shell.data.includes('<p>first</p>') && !shell.data.includes('data-arcade-site') &&
     shell.headers['content-security-policy'].includes('sandbox allow-scripts') && !shell.headers['content-security-policy'].includes('allow-same-origin') &&
     (await request(root + 'game.js')).status === 200)
   dispatch('INTERACTION_CREATE', {
