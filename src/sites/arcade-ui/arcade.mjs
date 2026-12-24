@@ -22,7 +22,10 @@ window.addEventListener('message', async event => {
     if (sharing) throw new Error('Discord’s composer is already open.');
     sharing = true;
     try {
-      const result = await launch.sdk.commands.shareLink({ message, custom_id: launch.id });
+      // Discord adds its own Activity link, which it may decline to launch. Keep the browser entry in the share too.
+      const browser = new URL('https://arcade.imp.house/');
+      browser.searchParams.set('site', launch.id);
+      const result = await launch.sdk.commands.shareLink({ message: message + '\n\nBrowser: <' + browser.href + '>', custom_id: launch.id });
       port.postMessage({ shared: result?.success === true });
     } finally {
       sharing = false;
