@@ -104,7 +104,7 @@ HTML runs in a sandbox with scripts, canvas, media, relative assets and CDN libr
 - Handle errors where you can. The helper saves uncaught JS errors and unhandled rejections for `site_errors`, not errors your code catches. This doesn't start a model turn.
 - For mobile, include `<meta name="viewport" content="width=device-width, initial-scale=1">`, size the game to its frame, and support touch as well as keyboard. Use relative asset URLs so older versions still work.
 
-A version is at most 4 MiB and 128 files and directories. A server gets 36 active sites, 60 versions per site, 45 publishes per UTC day, and 192 MiB total across version payloads. Site state holds up to 64 keys of at most 4096 bytes of JSON each. Builds use the usual requested Discord turns; serving, state and diagnostics make no model calls.
+A version is at most 20 MiB and 128 files and directories. A server gets 36 active sites, 60 versions per site, 45 publishes per UTC day, and 192 MiB total across version payloads. Site state holds up to 64 keys of at most 4096 bytes of JSON each. Builds use the usual requested Discord turns; serving, state and diagnostics make no model calls.
 
 ### Imprints in Discord
 
