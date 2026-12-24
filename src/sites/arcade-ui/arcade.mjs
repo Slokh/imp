@@ -1,22 +1,15 @@
 const button = document.getElementById('sign-in');
 const status = document.getElementById('status');
 const game = document.getElementById('game');
-const share = document.getElementById('share');
-const shareProfile = document.getElementById('share-profile');
+const launcher = document.getElementById('launcher');
 let launch;
-let profilePort;
-
-function sendProfile() {
-  profilePort?.postMessage(shareProfile.checked ? launch?.profile ?? null : null);
-}
-shareProfile.addEventListener('change', sendProfile);
 window.addEventListener('message', event => {
   // The game has an opaque origin. Check its frame and grant before accepting a private port.
   if (!launch || event.source !== game.contentWindow || event.origin !== 'null' ||
       event.data?.type !== 'imp:profile' || event.data.grant !== launch.grant || event.ports.length !== 1) return;
-  profilePort?.close();
-  profilePort = event.ports[0];
-  sendProfile();
+  const port = event.ports[0];
+  port.postMessage(launch.profile ?? null);
+  port.close();
 });
 const embedded = /^\d+\.discordsays\.com$/.test(location.hostname);
 const page = new URL(location.href);
@@ -38,24 +31,19 @@ async function api(path, body) {
 }
 
 function openGame({ site: id, grant, profile }, revision) {
-  if (!siteId(id) || !grant) throw new Error('This game couldn’t be opened. Try again from Discord.');
+  if (!siteId(id) || !grant) throw new Error('This Imprint couldn’t be opened. Try again from Discord.');
   const url = new URL('/_game/' + id + '/', location.origin);
   if (validVersion(revision)) url.pathname += 'v/' + revision + '/';
   url.hash = new URLSearchParams({ imp: grant }).toString();
-  profilePort?.close();
-  profilePort = undefined;
   launch = { grant, profile };
-  shareProfile.checked = false;
-  share.hidden = !profile;
   game.src = url;
   game.hidden = false;
-  button.hidden = true;
-  status.textContent = '';
+  launcher.hidden = true;
 }
 
 function requireSignIn() {
-  if (!siteId(site)) throw new Error('Open a published game from Discord.');
-  status.textContent = 'Sign in with Discord to play.';
+  if (!siteId(site)) throw new Error('Open an Imprint from Discord.');
+  status.textContent = 'Sign in with Discord to open this Imprint.';
   button.hidden = false;
 }
 

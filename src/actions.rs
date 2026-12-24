@@ -414,10 +414,10 @@ async fn pressed(agents: &Arc<Agents>, used: &Used<'_>, message: Id, text: &str,
                 || !crate::sites::arcade::site_id(rest)
                 || !matches!(used.app.db().site_open(&used.guild.to_string(), rest).await, Ok(Some(_)))
             {
-                return used.say("That game isn't available in the Arcade.").await;
+                return used.say("That Imprint isn't available.").await;
             }
             if !used.app.arcade_launch(used.user, rest) {
-                return used.say("The Arcade is busy. Try again.").await;
+                return used.say("Try opening the Imprint again in a moment.").await;
             }
             used.respond(&json!({ "type": 12 })).await;
         }

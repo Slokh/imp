@@ -1,7 +1,5 @@
 body { margin: 0; }
 main { min-height: 100dvh; display: flex; flex-direction: column; }
-header { padding: var(--imp-space-2) var(--imp-space-4); border-block-end: 1px solid var(--imp-color-line); }
-iframe { display: block; flex: 1; width: 100%; min-height: 70vh; border: 0; background: var(--imp-color-surface); }
-.share-profile { display: flex; align-items: center; gap: var(--imp-space-2); min-height: 44px; cursor: pointer; }
-.share-profile input { accent-color: var(--imp-color-accent); }
+header { align-items: flex-start; padding: var(--imp-space-4); }
+iframe { display: block; flex: 1; width: 100%; min-height: 100dvh; border: 0; background: var(--imp-color-surface); }
 [hidden] { display: none; }

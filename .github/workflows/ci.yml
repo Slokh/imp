@@ -166,10 +166,10 @@ jobs:
           grep -qi '^x-robots-tag: noindex' "$RUNNER_TEMP/design-headers"
           grep -Fq 'Threadlight · default' "$RUNNER_TEMP/design-viewer"
           curl --fail --silent --show-error --max-time 10 https://imp.house/imp-tokens.json | jq -e '.themes.dark.ink'
-      - name: Check the Arcade page when enabled
+      - name: Check the Imprint launcher when enabled
         if: ${{ vars.IMP_ARCADE_GUILD != '' }}
         run: |
           curl --fail --silent --show-error --max-time 10 --retry 12 --retry-all-errors --retry-delay 10 \
             -D "$RUNNER_TEMP/arcade-headers" -o "$RUNNER_TEMP/arcade-landing" https://arcade.imp.house/
           grep -qi '^x-robots-tag: noindex' "$RUNNER_TEMP/arcade-headers"
-          grep -Fq 'imp Arcade' "$RUNNER_TEMP/arcade-landing"
+          grep -Fq '<title>Imprint</title>' "$RUNNER_TEMP/arcade-landing"

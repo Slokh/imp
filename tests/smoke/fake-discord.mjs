@@ -439,7 +439,7 @@ async function arcade(dispatch) {
     req.end(value ? JSON.stringify(value) : undefined)
   })
   const open = await request('/')
-  check('the trusted launcher is embeddable, but the ordinary landing page is not', open.status === 200 && open.data.includes('imp Arcade') &&
+  check('the trusted launcher is embeddable, but the ordinary landing page is not', open.status === 200 && open.data.includes('<title>Imprint</title>') &&
     open.headers['content-security-policy'].includes('frame-ancestors https://discord.com') &&
     (await request('/', { host: 'imp.house' })).headers['content-security-policy'].includes("frame-ancestors 'none'"))
   const arcadeCss = await request('/imp.css')
@@ -482,7 +482,7 @@ async function arcade(dispatch) {
     !canonical.data.includes('<p>revision</p>'))
   const login = await request('/?site=' + site)
   check('the browser launcher starts without loading a game frame',
-    login.status === 200 && login.data.includes('>Continue</button>') &&
+    login.status === 200 && login.data.includes('>Continue</button>') && !login.data.includes('type="checkbox"') &&
     /<iframe [^>]* hidden><\/iframe>/.test(login.data) && !/<iframe [^>]*src=/.test(login.data))
   const updated = await publish('publish-revision', reply)
   check('republishing keeps the Activity choice and Browser URL',
@@ -519,7 +519,8 @@ async function arcade(dispatch) {
   check('web player can write shared game state', webWrite.status === 200)
   const embedded = await request('/api/session', { origin: discord, value: { entry: 'activity', code: 'embedded-alex' } })
   check('Activity opens the site linked on the correct Discord reply',
-    embedded.status === 200 && JSON.parse(embedded.data).site === site && JSON.parse(embedded.data).accessToken === 'fixture-alex')
+    embedded.status === 200 && JSON.parse(embedded.data).site === site && JSON.parse(embedded.data).accessToken === 'fixture-alex' &&
+    JSON.parse(embedded.data).profile?.displayName === 'Arcade Player')
   const activityGrant = JSON.parse(embedded.data).grant
   const shared = await request(state, { origin: 'null', grant: activityGrant, value: { op: 'get', key: 'score' } })
   check('both surfaces share state and expose the same imp.me for the same Discord account',

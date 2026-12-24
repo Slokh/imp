@@ -2,21 +2,17 @@
 <html lang="en">
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>imp Arcade</title>
+<title>Imprint</title>
 <link rel="stylesheet" href="/imp.css">
 <link rel="stylesheet" href="/arcade.css">
 <body class="imp-ui">
 <main>
-  <header class="imp-row">
-    <strong class="imp-label">imp Arcade</strong>
+  <header id="launcher" class="imp-stack">
+    <strong class="imp-label">Imprint</strong>
+    <p id="status" class="imp-copy" role="status">Opening Imprint…</p>
     <button id="sign-in" class="imp-button" type="button" aria-describedby="status" hidden>Continue</button>
-    <p id="status" class="imp-copy" role="status">Opening game…</p>
-    <label id="share" class="imp-copy share-profile" hidden>
-      <input id="share-profile" type="checkbox" autocomplete="off">
-      Share my Discord name and avatar with this game
-    </label>
   </header>
-  <iframe id="game" title="Published game" sandbox="allow-scripts allow-pointer-lock" hidden></iframe>
+  <iframe id="game" title="Published Imprint" sandbox="allow-scripts allow-pointer-lock" hidden></iframe>
 </main>
 <script type="module" src="/arcade.mjs"></script>
 </body>
