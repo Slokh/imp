@@ -303,7 +303,7 @@ function claude(response, request) {
   if (mode !== 'all') asks.push(request)
   if (!request.stream) return json(response, { content: [{ type: 'text', text: JSON.stringify(notice(request)) }], usage: { input_tokens: 10, output_tokens: 5 } })
   const asked = JSON.stringify(request.messages.filter((entry) => entry.role === 'user').at(-1))
-  const siteJob = (mode === 'sites' || mode === 'arcade') && !asked.includes('tool_result') && /publish-(first|revision|other)/.exec(asked.slice(asked.lastIndexOf('<message ')))
+  const siteJob = (mode === 'sites' || mode === 'arcade') && !asked.includes('tool_result') && /publish-(first|revision|other|public)/.exec(asked.slice(asked.lastIndexOf('<message ')))
   const siteErrors = mode === 'sites' && !asked.includes('tool_result') && asked.slice(asked.lastIndexOf('<message ')).includes('site-errors')
   const siteList = mode === 'arcade' && !asked.includes('tool_result') && asked.slice(asked.lastIndexOf('<message ')).includes('site-list')
   const siteState = mode === 'arcade' && !asked.includes('tool_result') && /site-state-(keys|score|restricted)/.exec(asked.slice(asked.lastIndexOf('<message ')))
@@ -313,7 +313,7 @@ function claude(response, request) {
     : siteList ? { tool: ['site_list', { hub: asked.slice(asked.lastIndexOf('<message ')).includes('site-list-hub') }] }
     : siteState ? { tool: ['site_state', { name: siteState[1] === 'restricted' ? 'other' : 'toy', ...(siteState[1] === 'score' ? { key: 'score' } : {}) }] }
     : siteCheckout ? { tool: ['site_checkout', { name: 'toy' }] }
-    : siteJob ? { tool: ['publish', { folder: 'toy', name: siteJob[1] === 'other' ? 'other' : 'toy', ...(asked.slice(asked.lastIndexOf('<message ')).includes('as an activity') ? { activity: true } : {}) }] }
+    : siteJob ? { tool: ['publish', { folder: 'toy', name: ['other', 'public'].includes(siteJob[1]) ? siteJob[1] : 'toy', ...(asked.slice(asked.lastIndexOf('<message ')).includes('as an activity') ? { activity: true } : {}) }] }
     : acts(asked)
   if (mode === 'buttons' && !asked.includes('Try again') && /\bfail\b/.test(asked.slice(asked.lastIndexOf('<message ')))) return (response.writeHead(400), response.end('{"type":"error","error":{"type":"invalid_request_error","message":"no"}}'))
   const block = tool ? { type: 'tool_use', id: 'toolu_' + asks.length, name: 'exec', input: {} } : { type: 'text', text: '' }
@@ -321,7 +321,7 @@ function claude(response, request) {
   const fixtureHtml = '<!doctype html><title>TOY Box</title><p>' + (siteJob?.[1] ?? '') + '</p><script type="module" src="./game.js"></script>'
   const fixtureJs = 'document.body.dataset.player = imp.me ?? "anonymous"; imp.list().then(() => document.body.dataset.state = "ok"); setTimeout(() => { throw new Error("sample error") }, 50)'
   let build = siteJob && 'mkdir -p toy && printf %s ' + "'" + fixtureHtml + "'" + ' >toy/index.html && printf %s ' + "'" + fixtureJs + "'" + ' >toy/game.js'
-  if (build && mode === 'arcade' && siteJob[1] !== 'other') {
+  if (build && mode === 'arcade' && !['other', 'public'].includes(siteJob[1])) {
     build += " && printf %s '" + JSON.stringify({title: 'Toy Box', summary: 'A small fixture.', kind: 'game'}) + "' >toy/imprint.json"
   }
   const inspected = siteCheckout && 'text(await tools.Bash({command: "cat toy-*/game.js"}));'
@@ -452,7 +452,18 @@ async function buttons(dispatch) {
   process.exit(0)
 }
 
-// MODE=hangout: canned replies too. imp joins a conversation nobody asked it into, answers without an @, and leaves.
+const sitesSlash = async (dispatch, user, action, ...options) => {
+  const before = answers.length
+  dispatch('INTERACTION_CREATE', {
+    id: nextId(), application_id: '900', type: 2, token: 'token', version: 1, guild_id: '1', channel_id: '10',
+    channel: { id: '10', type: 0 }, member: { ...member(user), permissions: user.id === sam.id ? '8' : '0' },
+    data: { id: '1', name: 'sites', type: 1, options: [{ name: action, type: 1, options: options.map(([name, value]) => ({ name, type: 3, value })) }] },
+    locale: 'en-US', guild_locale: 'en-US', app_permissions: '0', entitlements: [], authorizing_integration_owners: {}, context: 0,
+  })
+  await until(() => answers.length > before, 5_000)
+  return answers.at(-1).data?.content
+}
+
 async function arcade(dispatch) {
   const web = 'https://open.imp.house', legacy = 'https://arcade.imp.house', discord = 'https://900.discordsays.com'
   const check = (what, held) => { out({ check: what, held }); if (!held) process.exit(1) }
@@ -723,6 +734,15 @@ async function arcade(dispatch) {
     initialCatalog.status === 200 && firstListing.name === 'toy' && firstListing.title === 'Toy Box' &&
     firstListing.summary === 'A small fixture.' && firstListing.kind === 'game' &&
     firstListing.activity === true && firstListing.url === url.href && firstListing.version === 3)
+  const thumbnail = await request(new URL(firstListing.cover).pathname, { host: url.hostname })
+  const priorCover = '/i/toy/v/1/_imp/cover.svg'
+  execFileSync('psql', [process.env.DATABASE_URL, '-v', 'ON_ERROR_STOP=1', '-qc',
+    "UPDATE imp.site_versions SET files = files - '_imp/cover.svg' WHERE site='" + site + "' AND version=1"])
+  const fallback = await request(priorCover, { host: url.hostname })
+  check('each listing has versioned art, older versions render the same cover, and nonexistent versions have no art',
+    thumbnail.status === 200 && thumbnail.headers['content-type'] === 'image/svg+xml' && thumbnail.data.includes('<svg ') &&
+    fallback.status === 200 && fallback.data === thumbnail.data &&
+    (await request('/i/toy/v/400/_imp/cover.svg', { host: url.hostname })).status === 404)
   const restricted = await publish('publish-other', undefined, '11', sam)
   const privateSiteUrl = restricted.components[0].components[0].url
   const modView = await catalog(modCookie)
@@ -804,6 +824,31 @@ async function arcade(dispatch) {
   check('the Discord Activity serves a complete 20 MiB document with its helper',
     largePage.status === 200 && largePage.data.startsWith('<!doctype html>' + helper + '<!--') &&
     largePage.data.endsWith(tail) && Buffer.byteLength(largePage.data) === 20 * 1024 * 1024 + helper.length)
+  const ordinaryPublication = await publish('publish-public')
+  const ordinaryUrl = ordinaryPublication.components[0].components[0].url
+  const visible = JSON.parse((await activityHub()).data).imprints
+  const browserItem = visible.find(entry => entry.url === ordinaryUrl)
+  check('the native library also shows browser sites, but cannot start them as Activities',
+    browserItem?.activity === false && (await activityHub({ site: browserItem.id })).status === 404)
+  check('only an administrator can point a published site at the library',
+    (await sitesSlash(dispatch, alex, 'hub-alias', ['site', 'public'])).includes('Only') &&
+    (await sitesSlash(dispatch, sam, 'hub-alias', ['site', 'toy'])).includes('original versions') &&
+    (await sitesSlash(dispatch, sam, 'hub-alias', ['site', 'public'])).includes('original versions'))
+  const browserAlias = await request(url.pathname + 'v/1/', { host: url.hostname })
+  const legacyAlias = await request('/toy/', { host: url.hostname })
+  const launcherAlias = await request('/?site=' + site)
+  const staleLink = await request('/api/session', { origin: discord, value: {
+    entry: 'activity', code: 'embedded-alex', site, instance: 'i-current',
+  } })
+  check('legacy browser and Activity hub links reach the same built-in library without listing the aliases',
+    [browserAlias, legacyAlias, launcherAlias].every(response => response.status === 307 && response.headers.location === url.origin + '/') &&
+    staleLink.status === 200 && JSON.parse(staleLink.data).hub &&
+    JSON.parse((await catalog(modCookie)).data).imprints.every(entry => !['toy','public'].includes(entry.name)) &&
+    JSON.parse((await activityHub()).data).imprints.length === 0)
+  check('restoring an alias brings back its published versions and shared state',
+    (await sitesSlash(dispatch, sam, 'hub-restore', ['site', 'toy'])).includes('Restored') &&
+    (await request(priorCover, { host: url.hostname })).status === 200 &&
+    JSON.parse((await request(state, { grant: JSON.parse(picked.data).grant, value: { op: 'get', key: 'score' } })).data) === 4)
   out({ done: true })
   process.exit(0)
 }
@@ -849,17 +894,7 @@ async function sites(dispatch) {
     request.on('error', reject)
     request.end(body ? JSON.stringify(body) : undefined)
   })
-  const slash = async (user, action, ...options) => {
-    const before = answers.length
-    dispatch('INTERACTION_CREATE', {
-      id: nextId(), application_id: '900', type: 2, token: 'token', version: 1, guild_id: '1', channel_id: '10',
-      channel: { id: '10', type: 0 }, member: { ...member(user), permissions: user.id === sam.id ? '8' : '0' },
-      data: { id: '1', name: 'sites', type: 1, options: [{ name: action, type: 1, options: options.map(([name, value]) => ({ name, type: 3, value })) }] },
-      locale: 'en-US', guild_locale: 'en-US', app_permissions: '0', entitlements: [], authorizing_integration_owners: {}, context: 0,
-    })
-    await until(() => answers.length > before, 5_000)
-    return answers.at(-1).data?.content
-  }
+
 
   const landing = await req('imp.house', '/')
   check('the homepage does not link to the Hex viewer', landing.status === 200 && landing.body.includes('id="title">Make it in') && !/href="\/(hex|design)\/?"/.test(landing.body) && landing.headers['x-robots-tag'].includes('noindex') && !landing.headers['set-cookie'])
@@ -927,9 +962,9 @@ async function sites(dispatch) {
   const other = new URL((await say('publish-other', first)).components[0].components[0].url)
   check('a grant cannot reach a different site on the same subdomain', (await req(other.hostname, '/i/other/_imp/state', { op: 'list' }, grant)).status === 401)
 
-  check('non-admin cannot delete or set a subdomain', (await slash(alex, 'delete', ['site', 'toy'])).includes('Only') &&
-    (await slash(alex, 'subdomain', ['name', 'test-arcade'])).includes('Only'))
-  check('administrator can set a subdomain', (await slash(sam, 'subdomain', ['name', 'test-arcade'])).includes('test-arcade.imp.house') &&
+  check('non-admin cannot delete or set a subdomain', (await sitesSlash(dispatch, alex, 'delete', ['site', 'toy'])).includes('Only') &&
+    (await sitesSlash(dispatch, alex, 'subdomain', ['name', 'test-arcade'])).includes('Only'))
+  check('administrator can set a subdomain', (await sitesSlash(dispatch, sam, 'subdomain', ['name', 'test-arcade'])).includes('test-arcade.imp.house') &&
     (await req('test-arcade.imp.house', '/i/toy/')).status === 200)
   const oldSubdomain = await req(a.hostname, '/toy/v/1/')
   const oldCanonical = await req(a.hostname, '/i/toy/')
@@ -937,8 +972,8 @@ async function sites(dispatch) {
     oldSubdomain.status === 308 && oldSubdomain.headers.location === 'https://test-arcade.imp.house/i/toy/v/1/' &&
     oldCanonical.status === 308 && oldCanonical.headers.location === 'https://test-arcade.imp.house/i/toy/' &&
     (await req(a.hostname, '/i/toy/_imp/state', { op: 'list' }, otherGrant)).body === '{"n":17}')
-  check('administrator cannot act across servers', (await slash(sam, 'delete-global', ['server', 'test-arcade'], ['site', 'toy'])).includes('maintainer'))
-  check('administrator can delete all versions of their site', (await slash(sam, 'delete', ['site', 'toy'])).includes('Deleted') &&
+  check('administrator cannot act across servers', (await sitesSlash(dispatch, sam, 'delete-global', ['server', 'test-arcade'], ['site', 'toy'])).includes('maintainer'))
+  check('administrator can delete all versions of their site', (await sitesSlash(dispatch, sam, 'delete', ['site', 'toy'])).includes('Deleted') &&
     (await req('test-arcade.imp.house', '/i/toy/v/1/')).status === 404 && (await req('test-arcade.imp.house', '/i/other/')).status === 200)
   out({ done: true })
   process.exit(0)
@@ -955,6 +990,7 @@ function notice(request) {
   return { to_you: /no way|stop/.test(heard), reply: heard.includes('no way'), message_id: last(chat, 'new') }
 }
 
+// MODE=hangout: canned replies too. imp joins a conversation nobody asked it into, answers without an @, and leaves.
 async function hangout(dispatch) {
   const check = (what, held) => {
     out({ check: what, held })

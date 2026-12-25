@@ -80,20 +80,13 @@ pub(super) fn listing(entry: &CatalogEntry, activity_origin: bool) -> Value {
     let card = entry.metadata.as_ref();
     let title = card.map(|card| card.title.clone()).unwrap_or_else(|| title(&entry.site.slug));
     let kind = card.map(|card| card.kind).unwrap_or(if entry.site.activity { Kind::Game } else { Kind::Site });
-    let cover = card.and_then(|card| card.cover.as_ref()).map(|cover| {
-        if activity_origin {
-            format!("/_game/{}/v/{}/{cover}", entry.site.id, entry.version)
-        } else {
-            format!("{}v/{}/{cover}", super::url(&entry.site), entry.version)
-        }
-    });
+    let path = card.and_then(|card| card.cover.as_deref()).unwrap_or(super::thumbnail::FILE);
+    let url = super::url(&entry.site);
+    let cover = if activity_origin { format!("/_game/{}/v/{}/{path}", entry.site.id, entry.version) } else { format!("{url}v/{}/{path}", entry.version) };
     let mut view = json!({ "name": entry.site.slug, "title": title, "summary": card.map(|card| &card.summary), "kind":kind,
-      "cover":cover, "activity": entry.site.activity, "updated": entry.updated });
+      "cover":cover, "activity": entry.site.activity, "updated": entry.updated, "url": url, "version": entry.version });
     if activity_origin {
         view["id"] = json!(entry.site.id);
-    } else {
-        view["url"] = json!(super::url(&entry.site));
-        view["version"] = json!(entry.version);
     }
     view
 }

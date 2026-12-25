@@ -11,7 +11,7 @@ use nanocode_sync::Semaphore;
 use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 
-use super::{BASE64, DOMAIN, arcade, label, path_part};
+use super::{BASE64, DOMAIN, arcade, label, path_part, thumbnail};
 use crate::{agent::now, app::App};
 
 const LANDING: &str = include_str!("../../apps/home/public/index.html");
@@ -97,6 +97,7 @@ enum Route<'a> {
     Robots,
     Site { slug: &'a str, version: Option<i32>, file: &'a str },
     Redirect,
+    Cover { slug: &'a str, version: i32 },
     State { slug: &'a str },
     Error { slug: &'a str, version: i32 },
 }
@@ -132,6 +133,9 @@ fn route(path: &str) -> Option<Route<'_>> {
     } else {
         (None, rest)
     };
+    if let Some(version) = version.filter(|_| file == thumbnail::FILE) {
+        return Some(Route::Cover { slug, version });
+    }
     let file = if file.is_empty() { "index.html" } else { file };
     (file.len() < 1024 && file.split('/').all(path_part) && file.split('/').next() != Some("_imp")).then_some(Route::Site { slug, version, file })
 }
@@ -197,6 +201,9 @@ async fn serve(app: &App, request: Request) -> Result<Reply, String> {
     if read && legacy && matches!(route, Route::Redirect | Route::Site { .. }) {
         let slug = path[1..].split('/').next().expect("route has a validated slug");
         let Some(site) = app.db().site_route(subdomain, slug).await? else { return Ok(missing()) };
+        if site.hub_redirect {
+            return Ok(arcade::web::hub_redirect(&site.subdomain));
+        }
         return Ok(server_redirect(&request, &path, subdomain, &site.subdomain, true, route == Route::Redirect));
     }
     serve_site(app, request, &path, route, source).await
@@ -222,14 +229,14 @@ fn server_redirect(request: &Request, path: &str, subdomain: &str, canonical: &s
 
 enum Source<'a> {
     Server { subdomain: &'a str, legacy: bool },
-    Game(&'a str),
+    Game(&'a super::db::Site),
 }
 
 impl Source<'_> {
-    async fn resolve(&self, app: &App, slug: &str) -> Result<Option<(String, bool, String)>, String> {
+    async fn resolve(&self, app: &App, slug: &str) -> Result<Option<super::db::Site>, String> {
         match self {
-            Self::Server { subdomain, .. } => Ok(app.db().site_route(subdomain, slug).await?.map(|site| (site.id, site.activity, site.subdomain))),
-            Self::Game(site) => Ok(Some(((*site).to_owned(), false, String::new()))),
+            Self::Server { subdomain, .. } => app.db().site_route(subdomain, slug).await,
+            Self::Game(site) => Ok(Some((*site).clone())),
         }
     }
 }
@@ -240,26 +247,42 @@ async fn serve_site(app: &App, request: Request, path: &str, route: Route<'_>, s
     Ok(match route {
         Route::Script if read => typed(Status::OK, "text/javascript; charset=utf-8", SCRIPT),
         Route::Redirect if read => redirect(&request, &format!("{path}/")),
+        Route::Cover { slug, version } if read => {
+            let Some(site) = source.resolve(app, slug).await?.filter(|site| !site.hub_redirect) else { return Ok(missing()) };
+            let bytes = match db.site_file(&site.id, Some(version), thumbnail::FILE).await? {
+                Some((_, encoded)) => BASE64.decode(encoded).map_err(|e| e.to_string())?,
+                None if db.site_has_version(&site.id, version).await? => thumbnail::render(&site.slug).into_bytes(),
+                None => return Ok(missing()),
+            };
+            let mut response = typed(Status::OK, "image/svg+xml", bytes);
+            response.headers.insert("cache-control", HeaderValue::from_static("public, max-age=86400"));
+            response
+        }
         Route::Site { slug, version, file } if read => {
-            let Some((id, activity, canonical)) = source.resolve(app, slug).await? else { return Ok(missing()) };
+            let Some(site) = source.resolve(app, slug).await? else { return Ok(missing()) };
+            if site.hub_redirect {
+                return Ok(arcade::web::hub_redirect(&site.subdomain));
+            }
+            let canonical = &site.subdomain;
+            let id = &site.id;
             if let Source::Server { subdomain, legacy: false } = source
                 && canonical != subdomain
             {
-                return Ok(server_redirect(&request, path, subdomain, &canonical, false, false));
+                return Ok(server_redirect(&request, path, subdomain, canonical, false, false));
             }
-            if activity && file == "index.html" {
-                if !arcade::enabled(app) || !arcade::site_id(&id) {
+            if matches!(source, Source::Server { .. }) && site.activity && file == "index.html" {
+                if !arcade::enabled(app) || !arcade::site_id(id) {
                     return Ok(failure(Status::SERVICE_UNAVAILABLE, "Discord sign-in is unavailable right now"));
                 }
-                return Ok(arcade::web::shell(&id, version));
+                return Ok(arcade::web::shell(id, version));
             }
-            let Some((version, encoded)) = db.site_file(&id, version, file).await? else { return Ok(missing()) };
+            let Some((version, encoded)) = db.site_file(id, version, file).await? else { return Ok(missing()) };
             let bytes = BASE64.decode(encoded).map_err(|e| e.to_string())?;
             let mime = content_type(file);
             if mime.starts_with("text/html") { typed(Status::OK, mime, with_helper(bytes, version)) } else { reply(Status::OK, mime, bytes) }
         }
         Route::State { slug } if request.method == Method::OPTIONS => {
-            if source.resolve(app, slug).await?.is_none() {
+            if source.resolve(app, slug).await?.is_none_or(|site| site.hub_redirect) {
                 return Ok(missing());
             }
             let mut response = reply(Status::NO_CONTENT, "text/plain", Vec::new());
@@ -269,13 +292,14 @@ async fn serve_site(app: &App, request: Request, path: &str, route: Route<'_>, s
             response
         }
         Route::State { slug } if request.method == Method::POST => {
-            let Some((id, ..)) = source.resolve(app, slug).await? else { return Ok(missing()) };
+            let Some(site) = source.resolve(app, slug).await?.filter(|site| !site.hub_redirect) else { return Ok(missing()) };
+            let id = &site.id;
             let player = request
                 .headers
                 .get("authorization")
                 .and_then(|h| h.to_str().ok())
                 .and_then(|h| h.strip_prefix("Bearer "))
-                .and_then(|token| app.sites.get()?.authorized_player(token, &id, now() / 1000));
+                .and_then(|token| app.sites.get()?.authorized_player(token, id, now() / 1000));
             let Some(player) = player else {
                 return Ok(failure(Status::UNAUTHORIZED, "Open from Discord to use site state"));
             };
@@ -284,17 +308,17 @@ async fn serve_site(app: &App, request: Request, path: &str, route: Route<'_>, s
                 Err(status) => return Ok(failure(status, "Invalid state operation")),
             };
             match op {
-                State::Get { key } if state_key(&key) => json_reply(&db.site_state(&id, Some(&key)).await?),
-                State::List => json_reply(&db.site_state(&id, None).await?),
+                State::Get { key } if state_key(&key) => json_reply(&db.site_state(id, Some(&key)).await?),
+                State::List => json_reply(&db.site_state(id, None).await?),
                 State::Set { key, value } if state_key(&key) && value.to_string().len() <= 4096 => {
-                    if !db.set_site_state(&id, &key, &value.to_string()).await? {
+                    if !db.set_site_state(id, &key, &value.to_string()).await? {
                         return Ok(failure(Status::CONFLICT, "This site has reached its 64-key state limit"));
                     }
                     json_reply(&json!(true))
                 }
-                State::LoadProgress => json_reply(&db.site_progress(&id, player).await?),
+                State::LoadProgress => json_reply(&db.site_progress(id, player).await?),
                 State::SaveProgress { value } if value.to_string().len() <= 4096 => {
-                    if !db.set_site_progress(&id, player, &value).await? {
+                    if !db.set_site_progress(id, player, &value).await? {
                         return Ok(failure(Status::CONFLICT, "This site has reached its 64-player save limit"));
                     }
                     json_reply(&json!(true))
@@ -303,14 +327,15 @@ async fn serve_site(app: &App, request: Request, path: &str, route: Route<'_>, s
             }
         }
         Route::Error { slug, version } if request.method == Method::POST => {
-            let Some((id, ..)) = source.resolve(app, slug).await? else { return Ok(missing()) };
+            let Some(site) = source.resolve(app, slug).await?.filter(|site| !site.hub_redirect) else { return Ok(missing()) };
+            let id = &site.id;
             let report: BrowserError = match read_json(request.body).await {
                 Ok(report) => report,
                 Err(status) => return Ok(failure(status, "Invalid error report")),
             };
             let message: String = report.message.chars().filter(|c| !c.is_control()).take(240).collect();
             if !message.is_empty() {
-                db.report_site_error(&id, version, &message).await?;
+                db.report_site_error(id, version, &message).await?;
             }
             reply(Status::NO_CONTENT, "text/plain", Vec::new())
         }
@@ -328,6 +353,9 @@ pub(super) async fn arcade_game(app: &App, request: Request, guild: crate::disco
         return Ok(missing());
     }
     let Some(imprint) = app.db().site_open(&guild.to_string(), site).await? else { return Ok(missing()) };
+    if imprint.hub_redirect {
+        return Ok(if matches!(request.method, Method::GET | Method::HEAD) { arcade::web::hub_redirect(&imprint.subdomain) } else { missing() });
+    }
     if let Some(player) = rest.strip_prefix("_imp/avatar/") {
         if !matches!(request.method, Method::GET | Method::HEAD) || !arcade::player_id(player) {
             return Ok(missing());
@@ -340,7 +368,7 @@ pub(super) async fn arcade_game(app: &App, request: Request, guild: crate::disco
     }
     let relative = format!("/game/{rest}");
     let Some(route) = route(&relative) else { return Ok(missing()) };
-    let mut response = serve_site(app, request, &path, route, Source::Game(site)).await?;
+    let mut response = serve_site(app, request, &path, route, Source::Game(&imprint)).await?;
     // Only this mount supports framing. Generated code remains opaque and cannot access the launcher.
     let web_ancestor = arcade::web::frame_origin(&imprint);
     response.headers.insert("content-security-policy", HeaderValue::from_str(&format!(

@@ -70,6 +70,12 @@ pub(super) fn canonical_url(site: &Site, version: Option<i32>) -> String {
     url
 }
 
+pub(in crate::sites) fn hub_redirect(subdomain: &str) -> Reply {
+    let mut reply = failure(Status::TEMPORARY_REDIRECT, "Open the server library");
+    reply.headers.insert("location", HeaderValue::from_str(&crate::sites::server_url(subdomain)).expect("validated server URL"));
+    reply
+}
+
 pub(super) fn redirect(site: &Site, version: Option<i32>) -> Reply {
     let mut reply = failure(Status::TEMPORARY_REDIRECT, "Open the Imprint");
     reply.headers.insert("location", HeaderValue::from_str(&canonical_url(site, version)).expect("validated Imprint URL"));

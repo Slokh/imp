@@ -97,7 +97,7 @@ pub(super) async fn request(app: &App, sites: &Sites, application: Id, guild: Id
     }) else {
         return Ok(failure(Status::FORBIDDEN, "Can't post in this channel."));
     };
-    let Some(site) = app.db().site_open(&guild.to_string(), game).await?.filter(|site| site.activity) else {
+    let Some(site) = app.db().site_open(&guild.to_string(), game).await?.filter(|site| site.activity && !site.hub_redirect) else {
         return Ok(failure(Status::NOT_FOUND, "That Imprint isn't available."));
     };
     let (confirmed, nonce, message) = match share {

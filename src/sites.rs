@@ -4,6 +4,7 @@ pub mod arcade;
 pub mod db;
 mod http;
 mod metadata;
+mod thumbnail;
 pub use http::listen;
 
 use std::{collections::BTreeMap, time::Duration};
@@ -188,9 +189,15 @@ pub async fn publish(app: &App, turn: &Turn, input: &Value) -> Result<Value, Str
         return Err("Only publish a public site when asked directly in a server conversation".into());
     }
     let slug = site_slug(input)?;
+    if app.db().site_is_hub_redirect(&guild, slug).await? {
+        return Err("That address opens the server library. Use the built-in Games button instead.".into());
+    }
     let folder = input["folder"].as_str().ok_or("Give a folder relative to your workspace")?;
-    let (files, bytes) = snapshot(&turn.workspace, turn.root.to_str().ok_or("Invalid workspace path")?, folder).await?;
+    let (mut files, bytes) = snapshot(&turn.workspace, turn.root.to_str().ok_or("Invalid workspace path")?, folder).await?;
     let metadata = metadata::read(&files)?;
+    let cover = thumbnail::render(slug);
+    let bytes = bytes + cover.len();
+    files.insert(thumbnail::FILE.into(), BASE64.encode(cover));
     let files = serde_json::to_string(&files).map_err(|e| e.to_string())?;
     let id = random::<16>()?;
     // Use a random DNS label, independent of the server's name or ID.
@@ -208,6 +215,9 @@ pub async fn checkout(app: &App, turn: &Turn, input: &Value) -> Result<Value, St
     let folder = format!("{slug}-{}", random::<9>()?);
     let root = turn.root.to_str().ok_or("Invalid workspace path")?;
     for (path, data) in files {
+        if path == thumbnail::FILE {
+            continue;
+        }
         if !path.split('/').all(path_part) {
             return Err("Invalid path in published Imprint".into());
         }

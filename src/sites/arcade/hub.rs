@@ -77,9 +77,8 @@ pub(super) async fn request(app: &App, sites: &Sites, application: Id, guild: Id
     let Some(entries) = catalog::visible(app, guild, user, &roles).await? else {
         return Ok(failure(Status::SERVICE_UNAVAILABLE, "Discord is still connecting. Try again shortly."));
     };
-    let mut games = entries.into_iter().filter(|entry| entry.site.activity);
     if let Some(id) = input.site.as_deref() {
-        if !games.any(|entry| entry.site.id == id) {
+        if !entries.iter().any(|entry| entry.site.activity && entry.site.id == id) {
             return Ok(missing());
         }
         let mut session = if let Some(profile) = member.get("user").cloned().and_then(|value| serde_json::from_value::<User>(value).ok()) {
@@ -91,6 +90,6 @@ pub(super) async fn request(app: &App, sites: &Sites, application: Id, guild: Id
         session["shareToken"] = json!(share::token(sites, id, user, &input.instance, now() / 1000));
         return Ok(json_reply(&session));
     }
-    let games: Vec<_> = games.map(|entry| metadata::listing(&entry, true)).collect();
+    let games: Vec<_> = entries.iter().map(|entry| metadata::listing(entry, true)).collect();
     Ok(json_reply(&json!({ "imprints": games })))
 }

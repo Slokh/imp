@@ -162,7 +162,7 @@ async function webCatalog() {
   showCatalog(view.imprints);
 }
 
-function showCatalog(items, play) {
+function showCatalog(items, play, openExternal) {
   const catalog = document.getElementById('catalog');
   const list = document.getElementById('imprints');
   const featured = document.getElementById('featured');
@@ -172,8 +172,8 @@ function showCatalog(items, play) {
   const types = { game: 'Game', tool: 'Tool', guide: 'Guide', site: 'Site' };
   const labels = { game: 'Games', tool: 'Tools', guide: 'Guides', site: 'Sites' };
   let busy = false;
-  document.getElementById('catalog-title').textContent = play ? 'Games' : 'Library';
-  document.getElementById('catalog-caption').textContent = play ? 'Made here. Play together.' : 'Made by your server.';
+  document.getElementById('catalog-title').textContent = 'Library';
+  document.getElementById('catalog-caption').textContent = 'Made by your server.';
 
   function tile(item, hero) {
     const name = item.title || item.name.replaceAll('-', ' ');
@@ -211,7 +211,8 @@ function showCatalog(items, play) {
     }
     const action = document.createElement(play ? 'button' : 'a');
     action.className = 'imp-button store-action';
-    action.textContent = play || item.activity ? 'Play' : 'Open';
+    const verb = item.activity ? 'Play' : 'Open';
+    action.textContent = verb;
     action.setAttribute('aria-label', action.textContent + ' ' + name);
     if (play) {
       action.type = 'button';
@@ -223,12 +224,17 @@ function showCatalog(items, play) {
         error.hidden = true;
         action.textContent = 'Opening…';
         try {
-          await play(item.id, name);
-          catalog.hidden = true;
+          if (item.activity) {
+            await play(item.id, name);
+            catalog.hidden = true;
+          } else {
+            await openExternal(item.url);
+          }
         } catch (failure) {
-          error.textContent = failure.message || 'Couldn’t open this game.';
+          error.textContent = failure.message || 'Couldn’t open this item.';
           error.hidden = false;
-          action.textContent = 'Play';
+        } finally {
+          action.textContent = verb;
           buttons.forEach(button => { button.disabled = false; });
           busy = false;
         }
@@ -328,7 +334,7 @@ async function activityGame() {
     document.getElementById('launcher-title').textContent = title;
     launcher.hidden = false;
     openGame(game);
-  });
+  }, url => sdk.commands.openExternalLink({ url }));
 }
 
 
