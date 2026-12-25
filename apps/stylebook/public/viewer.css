@@ -112,6 +112,11 @@ body *, body *::before, body *::after { box-sizing: border-box; }
 .pattern-grid .imp-title { font-size: 1.3rem; }
 .foundations-meta { margin-block-start: var(--imp-space-4); }
 .type-sample, output { color: var(--imp-color-link); }
+.voices { display: flex; flex-wrap: wrap; gap: var(--imp-space-3) var(--imp-space-5); margin: 0; font-size: 1.7rem; line-height: 1.1; }
+.voices [data-voice='block'] { font-family: 'Imp Block'; }
+.voices [data-voice='round'] { font-family: 'Imp Round'; font-weight: 800; }
+.voices [data-voice='book'] { font-family: 'Imp Book'; }
+.voices [data-voice='pixel'] { font-family: 'Imp Pixel'; font-weight: 600; }
 .spacing { display: flex; flex-wrap: wrap; gap: var(--imp-space-3); align-items: end; min-height: 47px; }
 .spacing span { display: grid; gap: var(--imp-space-1); width: 2rem; justify-items: center; font: .72rem var(--imp-font-mono); color: var(--imp-color-muted); }
 .spacing span::before { content: ''; display: block; inline-size: var(--step); block-size: var(--step); background: var(--imp-color-viz-1); border-radius: 3px; }

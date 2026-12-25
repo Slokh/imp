@@ -322,7 +322,8 @@ function claude(response, request) {
   const fixtureJs = 'document.body.dataset.player = imp.me ?? "anonymous"; imp.list().then(() => document.body.dataset.state = "ok"); setTimeout(() => { throw new Error("sample error") }, 50)'
   let build = siteJob && 'mkdir -p toy && printf %s ' + "'" + fixtureHtml + "'" + ' >toy/index.html && printf %s ' + "'" + fixtureJs + "'" + ' >toy/game.js'
   if (build && mode === 'arcade' && !['other', 'public'].includes(siteJob[1])) {
-    build += " && printf %s '" + JSON.stringify({title: 'Toy Box', summary: 'A small fixture.', kind: 'game'}) + "' >toy/imprint.json"
+    build += " && printf %s '" + JSON.stringify({title: 'Toy Box', summary: 'A small fixture.', kind: 'game',
+      look: {paper: '#f4e9cf', ink: '#33241a', pop: '#c8452f', voice: 'book'}}) + "' >toy/imprint.json"
   }
   const inspected = siteCheckout && 'text(await tools.Bash({command: "cat toy-*/game.js"}));'
   const code = inspected ? call + ';' + inspected : build ? 'text(await tools.Bash(' + JSON.stringify({ command: build }) + '));' + call : call
@@ -490,16 +491,13 @@ async function arcade(dispatch) {
   const oldConfig = await request('/api/config', { host: oldHost, origin: legacy })
   check('both launcher hosts have their own OAuth callback', config.status === 200 && oldConfig.status === 200 &&
     JSON.parse(config.data).redirect === web + '/oauth/callback' && JSON.parse(oldConfig.data).redirect === legacy + '/oauth/callback')
-  const mark = await request('/imprint-mark.svg')
-  check('the launcher includes a status, loading indicator, and a bundled mark',
-    open.data.includes('role="status"') && open.data.includes('id="spinner"') &&
-    mark.status === 200 && mark.headers['content-type'] === 'image/svg+xml')
+  check('the launcher announces what it is doing', open.data.includes('role="status"'))
   const arcadeCss = await request('/imp.css')
   const apexCss = await request('/imp.css', { host: 'imp.house' })
   check('Activity and web share one stylesheet', open.data.includes('href="/imp.css"') &&
     arcadeCss.status === 200 && arcadeCss.data.includes('.imp-ui') && arcadeCss.data === apexCss.data)
-  const font = await request('/imp-inter-latin.woff2')
-  check('the Activity can load the shared font', font.status === 200 && font.headers['content-type'] === 'font/woff2' &&
+  const fonts = await Promise.all(['inter', 'block', 'round', 'book', 'pixel'].map(name => request('/imp-' + name + '-latin.woff2')))
+  check('the Activity can load the shared fonts', fonts.every(font => font.status === 200 && font.headers['content-type'] === 'font/woff2') &&
     open.headers['content-security-policy'].includes("font-src 'self'"))
   const publish = async (text, parent, channel = '10', user = alex) => {
     const made = message(nextId(), channel, user, '<@900> ' + text, {
@@ -614,7 +612,9 @@ async function arcade(dispatch) {
   const declarations = await request('/imp.d.ts')
   check('SDK declarations are fetchable as plain text',
     declarations.status === 200 && declarations.headers['content-type'].startsWith('text/plain') &&
-    declarations.data.includes('readonly me: string | null') && declarations.data.includes('share(message?: string | ImpShareCard): Promise<boolean>'))
+    declarations.data.includes('readonly me: string | null') &&
+    declarations.data.includes('navigation(options: ImpNavigation | null): void') &&
+    declarations.data.includes('share(message?: string | ImpShareCard): Promise<boolean>'))
   const webWrite = await request(state, { grant, value: { op: 'set', key: 'score', value: 4 } })
   check('web player can write shared game state', webWrite.status === 200)
   const progress = { revision: 1, level: 2, remaining: 3 }
@@ -735,13 +735,9 @@ async function arcade(dispatch) {
     firstListing.summary === 'A small fixture.' && firstListing.kind === 'game' &&
     firstListing.activity === true && firstListing.url === url.href && firstListing.version === 3)
   const thumbnail = await request(new URL(firstListing.cover).pathname, { host: url.hostname })
-  const priorCover = '/i/toy/v/1/_imp/cover.svg'
-  execFileSync('psql', [process.env.DATABASE_URL, '-v', 'ON_ERROR_STOP=1', '-qc',
-    "UPDATE imp.site_versions SET files = files - '_imp/cover.svg' WHERE site='" + site + "' AND version=1"])
-  const fallback = await request(priorCover, { host: url.hostname })
-  check('each listing has versioned art, older versions render the same cover, and nonexistent versions have no art',
-    thumbnail.status === 200 && thumbnail.headers['content-type'] === 'image/svg+xml' && thumbnail.data.includes('<svg ') &&
-    fallback.status === 200 && fallback.data === thumbnail.data &&
+  check('each listing has art in its own colors, and nonexistent versions have none',
+    firstListing.look.voice === 'book' && firstListing.look.paper === '#f4e9cf' &&
+    thumbnail.status === 200 && thumbnail.headers['content-type'] === 'image/svg+xml' && thumbnail.data.includes('#f4e9cf') &&
     (await request('/i/toy/v/400/_imp/cover.svg', { host: url.hostname })).status === 404)
   const restricted = await publish('publish-other', undefined, '11', sam)
   const privateSiteUrl = restricted.components[0].components[0].url
@@ -783,6 +779,19 @@ async function arcade(dispatch) {
   check('the hub lists the same metadata without refetching OAuth identity',
     games.status === 200 && gameListings.length === 1 && gameListings[0].title === 'Toy Box' &&
     gameListings[0].id === site && fixtureIdentities === identityStart + 1)
+  const setTile = (value, from = grant) => request(state, { grant: from, value: { op: 'tile', value } })
+  const tileNow = async () => JSON.parse((await activityHub()).data).imprints[0].tile
+  await setTile('Sam is ahead', other)
+  const theirs = await tileNow()
+  await setTile('Sam is ahead')
+  const unchanged = await tileNow()
+  await setTile('Alex is ahead')
+  const mine = await tileNow()
+  check('a tile says what changed with the picture, when there is one, of whoever changed it', theirs?.text === 'Sam is ahead' && theirs.face === null &&
+    isDeepStrictEqual(theirs, unchanged) && mine.text === 'Alex is ahead' && mine.face?.endsWith('/_imp/avatar/' + player))
+  const refused = await Promise.all(['x'.repeat(49), 'two\nlines'].map(value => setTile(value)))
+  check('a tile is one short line, and null clears it', refused.every(result => result.status === 400) &&
+    (await tileNow()).text === 'Alex is ahead' && (await setTile(null)).status === 200 && !(await tileNow()))
   const otherRoom = async instance => activityHub({ instance, token: (await hubLogin(instance)).hubToken })
   check('the hub denies foreign origins, mismatched tickets and unverified live Discord sessions',
     (await activityHub({}, web)).status === 404 && (await activityHub({token: 'bogus'})).status === 401 &&
@@ -790,7 +799,7 @@ async function arcade(dispatch) {
     (await otherRoom('i-wrong-server')).status === 403 && (await otherRoom('i-other-player')).status === 403)
   const picked = await activityHub({ site })
   check('choosing a game opens the same Imprint and shared score in the Activity',
-    picked.status === 200 && JSON.parse(picked.data).site === site && JSON.parse(picked.data).shareToken &&
+    picked.status === 200 && JSON.parse(picked.data).site === site && JSON.parse(picked.data).shareToken && JSON.parse(picked.data).look.voice === 'book' &&
     !JSON.parse(picked.data).accessToken &&
     JSON.parse((await request(state, { grant: JSON.parse(picked.data).grant, value: { op: 'get', key: 'score' } })).data) === 4)
   const toolResult = async (prompt, match) => {
@@ -808,7 +817,7 @@ async function arcade(dispatch) {
     afterPrivateEdit.status === 200 && JSON.parse(afterPrivateEdit.data).imprints.length === 0)
   check('a stale hub cannot start a game after the latest publication becomes restricted',
     (await activityHub({ site })).status === 404 &&
-    isDeepStrictEqual(JSON.parse((await activityHub()).data), { imprints: [] }))
+    JSON.parse((await activityHub()).data).imprints.length === 0)
   fixtureBlockedMember = true
   check('a departed member cannot reuse their catalog session', (await catalog(cookie)).status === 403)
   fixtureBlockedMember = false
@@ -847,7 +856,7 @@ async function arcade(dispatch) {
     JSON.parse((await activityHub()).data).imprints.length === 0)
   check('restoring an alias brings back its published versions and shared state',
     (await sitesSlash(dispatch, sam, 'hub-restore', ['site', 'toy'])).includes('Restored') &&
-    (await request(priorCover, { host: url.hostname })).status === 200 &&
+    (await request('/i/toy/v/1/_imp/cover.svg', { host: url.hostname })).status === 200 &&
     JSON.parse((await request(state, { grant: JSON.parse(picked.data).grant, value: { op: 'get', key: 'score' } })).data) === 4)
   out({ done: true })
   process.exit(0)

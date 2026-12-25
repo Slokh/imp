@@ -249,12 +249,8 @@ async fn serve_site(app: &App, request: Request, path: &str, route: Route<'_>, s
         Route::Redirect if read => redirect(&request, &format!("{path}/")),
         Route::Cover { slug, version } if read => {
             let Some(site) = source.resolve(app, slug).await?.filter(|site| !site.hub_redirect) else { return Ok(missing()) };
-            let bytes = match db.site_file(&site.id, Some(version), thumbnail::FILE).await? {
-                Some((_, encoded)) => BASE64.decode(encoded).map_err(|e| e.to_string())?,
-                None if db.site_has_version(&site.id, version).await? => thumbnail::render(&site.slug).into_bytes(),
-                None => return Ok(missing()),
-            };
-            let mut response = typed(Status::OK, "image/svg+xml", bytes);
+            let Some(card) = db.site_card(&site.id, Some(version)).await? else { return Ok(missing()) };
+            let mut response = typed(Status::OK, "image/svg+xml", thumbnail::render(&site.slug, card.as_ref()));
             response.headers.insert("cache-control", HeaderValue::from_static("public, max-age=86400"));
             response
         }
@@ -323,6 +319,14 @@ async fn serve_site(app: &App, request: Request, path: &str, route: Route<'_>, s
                     }
                     json_reply(&json!(true))
                 }
+                State::Tile { value } => {
+                    let text = value.as_deref().unwrap_or_default().trim();
+                    if text.chars().count() > 48 || text.chars().any(char::is_control) {
+                        return Ok(failure(Status::BAD_REQUEST, "Use one line of up to 48 characters for the tile"));
+                    }
+                    db.set_site_tile(id, player, text, now()).await?;
+                    json_reply(&json!(true))
+                }
                 _ => failure(Status::BAD_REQUEST, "Use a short key and up to 4096 bytes of JSON"),
             }
         }
@@ -382,6 +386,10 @@ fn ui_asset(path: &str) -> Option<Reply> {
         "/imp.d.ts" => typed(Status::OK, "text/plain; charset=utf-8", include_str!("imp.d.ts")),
         "/imp.css" => typed(Status::OK, "text/css; charset=utf-8", UI_CSS),
         "/imp-inter-latin.woff2" => typed(Status::OK, "font/woff2", include_bytes!("../../packages/ui/imp-inter-latin.woff2").as_slice()),
+        "/imp-block-latin.woff2" => typed(Status::OK, "font/woff2", include_bytes!("../../packages/ui/imp-block-latin.woff2").as_slice()),
+        "/imp-round-latin.woff2" => typed(Status::OK, "font/woff2", include_bytes!("../../packages/ui/imp-round-latin.woff2").as_slice()),
+        "/imp-book-latin.woff2" => typed(Status::OK, "font/woff2", include_bytes!("../../packages/ui/imp-book-latin.woff2").as_slice()),
+        "/imp-pixel-latin.woff2" => typed(Status::OK, "font/woff2", include_bytes!("../../packages/ui/imp-pixel-latin.woff2").as_slice()),
         "/imp-tokens.json" => typed(Status::OK, "application/json", UI_TOKENS),
         _ => return None,
     })
@@ -427,6 +435,7 @@ enum State {
     List,
     LoadProgress,
     SaveProgress { value: Value },
+    Tile { value: Option<String> },
 }
 
 #[derive(Deserialize)]

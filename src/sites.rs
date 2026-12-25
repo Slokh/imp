@@ -193,11 +193,8 @@ pub async fn publish(app: &App, turn: &Turn, input: &Value) -> Result<Value, Str
         return Err("That address opens the server library. Use the built-in Games button instead.".into());
     }
     let folder = input["folder"].as_str().ok_or("Give a folder relative to your workspace")?;
-    let (mut files, bytes) = snapshot(&turn.workspace, turn.root.to_str().ok_or("Invalid workspace path")?, folder).await?;
+    let (files, bytes) = snapshot(&turn.workspace, turn.root.to_str().ok_or("Invalid workspace path")?, folder).await?;
     let metadata = metadata::read(&files)?;
-    let cover = thumbnail::render(slug);
-    let bytes = bytes + cover.len();
-    files.insert(thumbnail::FILE.into(), BASE64.encode(cover));
     let files = serde_json::to_string(&files).map_err(|e| e.to_string())?;
     let id = random::<16>()?;
     // Use a random DNS label, independent of the server's name or ID.

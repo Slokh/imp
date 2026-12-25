@@ -1,30 +1,130 @@
 const button = document.getElementById('sign-in');
 const status = document.getElementById('status');
 const game = document.getElementById('game');
+const activity = document.getElementById('activity');
+const dock = document.getElementById('dock');
+const home = document.getElementById('home');
 const launcher = document.getElementById('launcher');
-const spinner = document.getElementById('spinner');
 const preview = document.getElementById('share-preview');
 let launch;
 let sharing = false;
+let place;
+
+function readNavigation(data) {
+  if (!Array.isArray(data?.tabs) || data.tabs.length > 4 || data.tabs.length === 1) return;
+  const tabs = [];
+  for (const tab of data.tabs) {
+    if (!tab || typeof tab.id !== 'string' || !/^[a-z][a-z0-9-]{0,23}$/.test(tab.id) || tabs.some(a => a.id === tab.id) ||
+        typeof tab.label !== 'string' || !tab.label.trim() || Array.from(tab.label.trim()).length > 14 || /[\r\n\t]/.test(tab.label)) return;
+    tabs.push({ id: tab.id, label: tab.label.trim() });
+  }
+  const active = data.active ?? tabs[0]?.id;
+  if (tabs.length && !tabs.some(tab => tab.id === active)) return;
+  return { tabs, active };
+}
+
+function face(url, name) {
+  const mark = document.createElement('span');
+  mark.className = 'face';
+  mark.setAttribute('aria-hidden', 'true');
+  mark.textContent = Array.from(name || '?')[0].toUpperCase();
+  if (url) {
+    const image = document.createElement('img');
+    image.src = url;
+    image.alt = '';
+    image.onerror = () => image.remove();
+    mark.append(image);
+  }
+  return mark;
+}
+
+// An Imprint's look colors its tile and the sheet it opens into, and the frame around it if it chose one.
+function dress(element, look) {
+  for (const key of ['paper', 'ink']) {
+    if (look) element.style.setProperty('--' + key, look[key]);
+    else element.style.removeProperty('--' + key);
+  }
+  if (look) element.dataset.voice = look.voice;
+  else delete element.dataset.voice;
+}
+
+function renderDock() {
+  const current = launch;
+  const focus = dock.contains(document.activeElement) ? document.activeElement.dataset.nav : null;
+  const buttons = [];
+  const add = (id, label, select) => {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.dataset.nav = id;
+    button.onclick = select;
+    if (label) {
+      const text = document.createElement('span');
+      text.textContent = label;
+      button.append(text);
+    }
+    buttons.push(button);
+    return button;
+  };
+  if (current?.back) {
+    const button = add('/', null, closeGame);
+    button.setAttribute('aria-label', 'Back to ' + place.name);
+    button.append(face(place.icon, place.name));
+  }
+  for (const tab of current?.navigation?.tabs ?? []) {
+    const button = add(tab.id, tab.label, () => current.navPort.postMessage(tab.id));
+    if (tab.id === current.navigation.active) button.setAttribute('aria-current', 'page');
+  }
+  dock.replaceChildren(...buttons);
+  dock.hidden = !buttons.length;
+  if (focus) buttons.find(button => button.dataset.nav === focus)?.focus({ preventScroll: true });
+}
+
+// Grow a tile into the page it opens, and shrink it back. Without support or with reduced motion, just switch.
+async function morph(from, change) {
+  if (!document.startViewTransition || matchMedia('(prefers-reduced-motion: reduce)').matches) return void change();
+  from?.classList.add('sheet');
+  let to;
+  const transition = document.startViewTransition(() => {
+    from?.classList.remove('sheet');
+    to = change();
+    to?.classList.add('sheet');
+  });
+  await transition.finished.catch(() => {});
+  to?.classList.remove('sheet');
+}
+
 window.addEventListener('message', async event => {
   // The game has an opaque origin. Check its frame and grant before accepting a private port.
   if (!launch || event.source !== game.contentWindow || event.origin !== 'null' ||
-      !['imp:profile', 'imp:share'].includes(event.data?.type) || event.data.grant !== launch.grant || event.ports.length !== 1) return;
+      !['imp:profile', 'imp:share', 'imp:navigation'].includes(event.data?.type) || event.data.grant !== launch.grant || event.ports.length !== 1) return;
   const port = event.ports[0];
+  const current = launch;
+  if (event.data.type === 'imp:navigation') {
+    current.navPort?.close();
+    current.navPort = port;
+    port.onmessage = ({ data }) => {
+      if (launch !== current) return;
+      const navigation = readNavigation(data);
+      if (!navigation) return;
+      current.navigation = navigation;
+      renderDock();
+    };
+    return;
+  }
   try {
     if (event.data.type === 'imp:profile') {
       port.postMessage(launch.profile ?? null);
       return;
     }
     const message = event.data.message;
-    if (!launch.shareToken) throw new Error('Open this Imprint as a Discord Activity to share it.');
+    if (!current.shareToken) throw new Error('Open this Imprint as a Discord Activity to share it.');
     if (navigator.userActivation && !navigator.userActivation.isActive) throw new Error('Use the Share button to open the preview.');
     if (sharing) throw new Error('A share is already open.');
     sharing = true;
     try {
-      const token = launch.shareToken;
+      const token = current.shareToken;
       const card = await api('discord-share', { action: 'preview', token, message });
-      if (!await confirmShare(card)) {
+      if (launch !== current || !await confirmShare(card) || launch !== current) {
         port.postMessage({ shared: false });
         return;
       }
@@ -100,37 +200,67 @@ function confirmShare({ title, channelName, headline, detail, image }) {
   });
 }
 
-function openGame({ site: id, grant, profile, shareToken }, revision) {
+function showSheet(title, look) {
+  dress(launcher, look);
+  document.getElementById('launcher-title').textContent = title ?? '';
+  showLoading('Opening…');
+  home.hidden = true;
+  launcher.hidden = false;
+}
+
+function openGame({ site: id, grant, profile, shareToken, title, look }, revision, back, shown) {
   if (!siteId(id) || !grant) throw new Error('This Imprint couldn’t be opened. Try again from Discord.');
   const url = new URL('/_game/' + id + '/', location.origin);
   if (validVersion(revision)) url.pathname += 'v/' + revision + '/';
-  url.hash = new URLSearchParams({ imp: grant, ...(shareToken ? { share: '1' } : {}) }).toString();
-  launch = { grant, profile, shareToken };
-  showLoading('Ready in a moment…');
+  url.hash = new URLSearchParams({ imp: grant, nav: '1', ...(shareToken ? { share: '1' } : {}) }).toString();
+  const current = launch = { grant, profile, shareToken, back };
+  dress(activity, look);
+  if (!shown) showSheet(title, look);
+  if (title) game.title = title;
   game.dataset.loading = '';
-  game.addEventListener('load', () => {
+  game.onload = async () => {
+    game.onload = null;
+    await shown;
+    if (launch !== current) return;
     delete game.dataset.loading;
     launcher.hidden = true;
-  }, { once: true });
+    game.focus();
+  };
   game.src = url;
   game.hidden = false;
+  renderDock();
+}
+
+function closeGame() {
+  if (!launch?.back) return;
+  const { back, navPort } = launch;
+  launch = null;
+  navPort?.close();
+  game.onload = null;
+  back(() => {
+    game.hidden = true;
+    game.removeAttribute('src');
+    launcher.hidden = true;
+    dress(activity);
+    renderDock();
+  });
 }
 
 function showLoading(message) {
   status.textContent = message;
-  spinner.hidden = false;
+  launcher.dataset.waiting = '';
   button.hidden = true;
 }
 
 function showError(error) {
   status.textContent = error.message;
-  spinner.hidden = true;
+  delete launcher.dataset.waiting;
 }
 
 function requireSignIn() {
   if (!(serverSlug(server) || siteId(site))) throw new Error('Open an Imprint from Discord.');
   status.textContent = server ? 'Sign in with Discord to see your server’s library.' : 'Sign in with Discord to continue.';
-  spinner.hidden = true;
+  delete launcher.dataset.waiting;
   button.href = '/login?' + new URLSearchParams(target());
   button.target = '_top';
   button.hidden = false;
@@ -159,108 +289,142 @@ async function webCatalog() {
     requireSignIn();
     return;
   }
-  showCatalog(view.imprints);
+  showHome(view);
 }
 
-function showCatalog(items, play, openExternal) {
-  const catalog = document.getElementById('catalog');
-  const list = document.getElementById('imprints');
-  const featured = document.getElementById('featured');
-  const search = document.getElementById('catalog-search');
-  const empty = document.getElementById('catalog-empty');
-  const error = document.getElementById('catalog-error');
-  const types = { game: 'Game', tool: 'Tool', guide: 'Guide', site: 'Site' };
-  const labels = { game: 'Games', tool: 'Tools', guide: 'Guides', site: 'Sites' };
-  let busy = false;
-  document.getElementById('catalog-title').textContent = 'Library';
-  document.getElementById('catalog-caption').textContent = 'Made by your server.';
+// Two weeks of quiet moves an Imprint from the table to the shelf, unless the table would look bare.
+const QUIET = 14 * 24 * 60 * 60 * 1000;
 
-  function tile(item, hero) {
+function showHome({ server: identity, imprints }, actions) {
+  const table = document.getElementById('table');
+  const shelf = document.getElementById('shelf');
+  const error = document.getElementById('home-error');
+  const focus = home.contains(document.activeElement) ? document.activeElement.dataset.site : null;
+  place = identity?.name ? identity : { name: 'Home' };
+  document.getElementById('server-name').textContent = place.name;
+  document.getElementById('server-icon').replaceChildren(face(place.icon, place.name));
+  document.getElementById('home-empty').hidden = imprints.length > 0;
+  const fresh = imprints.filter((item, index) => index < 4 || Date.now() - item.updated < QUIET);
+
+  async function open(item, name, element) {
+    if (launch) return;
+    error.hidden = true;
+    if (!item.activity) {
+      try {
+        await actions.external(item.url);
+      } catch {
+        error.textContent = 'Couldn’t open ' + name + '.';
+        error.hidden = false;
+      }
+      return;
+    }
+    const scroll = home.scrollTop;
+    const at = () => home.querySelector('[data-site="' + item.id + '"]');
+    const back = async hide => {
+      await morph(launcher.hidden ? game : launcher, () => {
+        hide();
+        home.hidden = false;
+        home.scrollTop = scroll;
+        at()?.focus({ preventScroll: true });
+        return at();
+      });
+      actions.refresh?.();
+    };
+    const opening = launch = { back };
+    const shown = morph(element, () => {
+      showSheet(name, item.look);
+      renderDock();
+      return launcher;
+    });
+    try {
+      const session = await actions.play(item.id);
+      await shown;
+      if (launch === opening) openGame({ ...session, title: name }, undefined, back, shown);
+    } catch (failure) {
+      await shown;
+      if (launch !== opening) return;
+      closeGame();
+      error.textContent = failure.message || 'Couldn’t open ' + name + '.';
+      error.hidden = false;
+      home.scrollTop = 0;
+    }
+  }
+
+  function tile(item, small) {
     const name = item.title || item.name.replaceAll('-', ' ');
-    const kind = Object.hasOwn(types, item.kind) ? item.kind : item.activity ? 'game' : 'site';
-    const card = document.createElement(hero ? 'article' : 'li');
-    card.className = 'store-card' + (hero ? ' store-feature' : '');
-    card.dataset.kind = kind;
-    const art = document.createElement('div');
-    art.className = 'store-art';
-    art.setAttribute('aria-hidden', 'true');
-    const mark = document.createElement('span');
-    mark.textContent = name.trim().split(/\s+/).slice(0, 2).map(word => Array.from(word)[0]).join('').toUpperCase();
-    art.append(mark);
-    if (item.cover) {
-      const image = document.createElement('img');
-      image.src = item.cover;
-      image.alt = '';
-      image.loading = hero ? 'eager' : 'lazy';
-      image.decoding = 'async';
-      image.onerror = () => image.remove();
-      art.append(image);
-    }
-    const copy = document.createElement('div');
-    copy.className = 'store-copy';
-    const kicker = document.createElement('span');
-    kicker.className = 'store-kicker';
-    kicker.textContent = hero ? 'Recently updated · ' + types[kind] : types[kind];
-    const title = document.createElement(hero ? 'h2' : 'h3');
-    title.textContent = name;
-    copy.append(kicker, title);
-    if (item.summary) {
-      const summary = document.createElement('p');
-      summary.textContent = item.summary;
-      copy.append(summary);
-    }
-    const action = document.createElement(play ? 'button' : 'a');
-    action.className = 'imp-button store-action';
-    const verb = item.activity ? 'Play' : 'Open';
-    action.textContent = verb;
-    action.setAttribute('aria-label', action.textContent + ' ' + name);
-    if (play) {
-      action.type = 'button';
-      action.onclick = async () => {
-        if (busy) return;
-        busy = true;
-        const buttons = [...catalog.querySelectorAll('button')];
-        buttons.forEach(button => { button.disabled = true; });
-        error.hidden = true;
-        action.textContent = 'Opening…';
-        try {
-          if (item.activity) {
-            await play(item.id, name);
-            catalog.hidden = true;
-          } else {
-            await openExternal(item.url);
-          }
-        } catch (failure) {
-          error.textContent = failure.message || 'Couldn’t open this item.';
-          error.hidden = false;
-        } finally {
-          action.textContent = verb;
-          buttons.forEach(button => { button.disabled = false; });
-          busy = false;
-        }
-      };
+    const row = document.createElement('li');
+    const element = document.createElement(actions ? 'button' : 'a');
+    element.dataset.site = item.id ?? item.name;
+    element.className = small ? 'small' : 'tile';
+    dress(element, item.look);
+    if (actions) {
+      element.type = 'button';
+      element.onclick = () => open(item, name, element);
     } else {
-      action.href = item.url;
-      action.target = '_top';
+      element.href = item.url;
+      element.target = '_top';
     }
-    card.append(art, copy, action);
-    return card;
+    const art = document.createElement('span');
+    art.className = 'art';
+    const image = document.createElement('img');
+    image.src = item.cover;
+    image.alt = '';
+    image.decoding = 'async';
+    image.onerror = () => image.remove();
+    art.append(image);
+    element.append(art);
+    const line = (kind, text) => {
+      const part = document.createElement('span');
+      part.className = kind;
+      part.textContent = text;
+      element.append(part);
+      return part;
+    };
+    if (small) line('name', name);
+    else {
+      const words = document.createElement('span');
+      words.className = 'words';
+      words.append(line('say', item.tile?.text || name));
+      const about = item.tile ? name : item.summary;
+      if (about) {
+        const part = line(item.tile ? 'who' : 'about', about);
+        if (item.tile?.face) part.prepend(face(item.tile.face));
+        words.append(part);
+      }
+      element.append(words);
+    }
+    row.append(element);
+    return row;
   }
-  function render() {
-    const query = search.value.toLowerCase().trim();
-    const matched = items.filter(item => [item.title, item.name, item.summary, labels[item.kind]]
-      .some(text => text?.toLowerCase().includes(query)));
-    const hero = query || matched.length < 2 ? null : matched[0];
-    featured.replaceChildren(...(hero ? [tile(hero, true)] : []));
-    featured.hidden = !hero;
-    list.replaceChildren(...matched.filter(item => item !== hero).map(item => tile(item, false)));
-    empty.textContent = query ? 'No matches.' : 'Nothing here yet.';
-    empty.hidden = matched.length !== 0;
-  }
-  search.oninput = render;
-  render();
-  catalog.hidden = false;
+
+  // One big tile, then half, half, wide. A short last group stretches, so no layout leaves a hole.
+  table.replaceChildren(...fresh.map((item, index) => {
+    const row = tile(item);
+    const group = Math.floor((index - 1) / 3);
+    const left = fresh.length - 1 - group * 3;
+    if (index === 0) row.className = fresh.length === 1 ? 'big only' : 'big';
+    else if (left < 3) row.className = (left === 1 ? 'last-one' : 'last-two') + (group === 0 ? ' beside' : '');
+    else if (index % 3 === 0) row.className = 'wide';
+    return row;
+  }));
+  shelf.replaceChildren(...imprints.filter(item => !fresh.includes(item)).map(item => tile(item, true)));
+  shelf.hidden = !shelf.children.length;
+  if (launch) return;
+  home.hidden = false;
   launcher.hidden = true;
+  renderDock();
+  if (focus) home.querySelector('[data-site="' + focus + '"]')?.focus({ preventScroll: true });
+}
+
+function showPeople(people) {
+  const here = document.getElementById('here');
+  const names = people.map(person => person.nickname || person.global_name || person.username);
+  document.getElementById('faces').replaceChildren(...people.slice(0, 3).map((person, index) => face(
+    person.avatar && 'https://cdn.discordapp.com/avatars/' + person.id + '/' + person.avatar + '.png?size=64', names[index])));
+  const rest = names.length - 2;
+  const list = names.length < 3 ? names.join(' and ') : names.slice(0, 2).join(', ') + ' and ' + rest + ' more';
+  here.textContent = list + (names.length === 1 ? ' is here' : ' are here');
+  here.hidden = !names.length;
 }
 
 async function webGame() {
@@ -317,7 +481,7 @@ async function activityGame() {
   if (!code) throw new Error('Discord didn’t authorize the Activity.');
   const sharedSite = siteId(sdk.customId) ? sdk.customId : undefined;
   const session = await api('session', { entry: 'activity', code, site: sharedSite, instance: sdk.instanceId });
-  await sdk.commands.authenticate({ access_token: session.accessToken });
+  const { user } = await sdk.commands.authenticate({ access_token: session.accessToken });
   if (!session.hub) return openGame(session);
   const input = { token: session.hubToken, instance: sdk.instanceId };
   let view;
@@ -329,14 +493,18 @@ async function activityGame() {
     await new Promise(resolve => setTimeout(resolve, 750));
     view = await api('activity-hub', input);
   }
-  showCatalog(view.imprints, async (site, title) => {
-    const game = await api('activity-hub', { ...input, site });
-    document.getElementById('launcher-title').textContent = title;
-    launcher.hidden = false;
-    openGame(game);
-  }, url => sdk.commands.openExternalLink({ url }));
+  const actions = {
+    play: site => api('activity-hub', { ...input, site }),
+    external: url => sdk.commands.openExternalLink({ url }),
+    // What someone just did may have changed a tile.
+    refresh: () => api('activity-hub', input).then(view => showHome(view, actions)).catch(() => {}),
+  };
+  showHome(view, actions);
+  // Who else is in this Activity is a nicety: without it, home works the same.
+  const people = ({ participants }) => showPeople(participants.filter(person => person.id !== user.id && !person.bot));
+  sdk.subscribe('ACTIVITY_INSTANCE_PARTICIPANTS_UPDATE', people).catch(() => {});
+  sdk.commands.getInstanceConnectedParticipants().then(people).catch(() => {});
 }
-
 
 try {
   config = embedded ? { application: discordApp } : page.pathname === '/login' ? await api('config') : undefined;

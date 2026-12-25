@@ -82,6 +82,12 @@
   font-display: swap;
 }
 
+/* Voices: display faces an Imprint can choose for its name and headings. Browsers fetch only those in use. */
+@font-face { font-family: 'Imp Block'; src: url('./imp-block-latin.woff2') format('woff2'); font-weight: 400; font-display: swap; }
+@font-face { font-family: 'Imp Round'; src: url('./imp-round-latin.woff2') format('woff2'); font-weight: 500 800; font-display: swap; }
+@font-face { font-family: 'Imp Book'; src: url('./imp-book-latin.woff2') format('woff2'); font-weight: 400; font-display: swap; }
+@font-face { font-family: 'Imp Pixel'; src: url('./imp-pixel-latin.woff2') format('woff2'); font-weight: 400 700; font-display: swap; }
+
 /* The scope is deliberate: importing the file alone never restyles a published page. */
 .imp-ui {
   background: var(--imp-color-canvas);

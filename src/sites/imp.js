@@ -11,6 +11,8 @@
   let profile = null;
   const framedGame = grant && parts[1] === '_game' && window.parent !== window;
   const canShare = Boolean(framedGame && fragment.get('share') === '1' && /^\d+\.discordsays\.com$/.test(page.hostname));
+  const canNavigate = Boolean(framedGame && fragment.get('nav') === '1');
+  let navPort, onSelect, navIds = [];
 
   if (framedGame) {
     const channel = new MessageChannel();
@@ -67,6 +69,23 @@
     });
   }
 
+  function navigation(options) {
+    if (!canNavigate) return;
+    const tabs = options?.tabs.map(({ id, label }) => ({ id, label })) ?? [];
+    onSelect = options?.onSelect;
+    navIds = tabs.map(tab => tab.id);
+    if (!navPort) {
+      if (!options) return;
+      const channel = new MessageChannel();
+      navPort = channel.port1;
+      navPort.onmessage = ({ data }) => {
+        if (typeof data === 'string' && navIds.includes(data)) onSelect?.(data);
+      };
+      window.parent.postMessage({ type: 'imp:navigation', grant }, page.origin, [channel.port2]);
+    }
+    navPort.postMessage({ tabs, active: options?.active });
+  }
+
   window.imp = Object.freeze({
     me: grant ? (grant.split('.')[1] || null) : null,
     get profile() { return profile; },
@@ -75,6 +94,9 @@
     list: () => state('list'),
     loadProgress: () => state('load_progress'),
     saveProgress: value => state('save_progress', undefined, value),
+    tile: text => state('tile', undefined, text ?? null),
+    canNavigate,
+    navigation,
     canShare,
     share
   });
