@@ -614,7 +614,9 @@ async function arcade(dispatch) {
   const declarations = await request('/imp.d.ts')
   check('SDK declarations are fetchable as plain text',
     declarations.status === 200 && declarations.headers['content-type'].startsWith('text/plain') &&
-    declarations.data.includes('readonly me: string | null') && declarations.data.includes('share(message?: string | ImpShareCard): Promise<boolean>'))
+    declarations.data.includes('readonly me: string | null') &&
+    declarations.data.includes('navigation(options: ImpNavigation | null): void') &&
+    declarations.data.includes('share(message?: string | ImpShareCard): Promise<boolean>'))
   const webWrite = await request(state, { grant, value: { op: 'set', key: 'score', value: 4 } })
   check('web player can write shared game state', webWrite.status === 200)
   const progress = { revision: 1, level: 2, remaining: 3 }

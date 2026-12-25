@@ -1,30 +1,101 @@
 const button = document.getElementById('sign-in');
 const status = document.getElementById('status');
 const game = document.getElementById('game');
+const activity = document.getElementById('activity');
+const dock = document.getElementById('activity-dock');
 const launcher = document.getElementById('launcher');
 const spinner = document.getElementById('spinner');
 const preview = document.getElementById('share-preview');
 let launch;
 let sharing = false;
+const icons = {
+  back: 'm15 5-7 7 7 7',
+  play: 'M8 5l12 7L8 19z',
+  list: 'M5 6h14M5 12h14M5 18h14',
+  chart: 'M4 20h16M6 17v-5m6 5V5m6 12V9',
+  book: 'M12 6v14M4 5h5l3 1 3-1h5v13h-5l-3 2-3-2H4z',
+  spark: 'M12 2l2.3 7.7L22 12l-7.7 2.3L12 22l-2.3-7.7L2 12l7.7-2.3z',
+};
+
+function readNavigation(data) {
+  if (!Array.isArray(data?.tabs) || data.tabs.length > 4 || data.tabs.length === 1) return;
+  const tabs = [];
+  for (const tab of data.tabs) {
+    if (!tab || typeof tab.id !== 'string' || !/^[a-z][a-z0-9-]{0,23}$/.test(tab.id) || tabs.some(a => a.id === tab.id) ||
+        typeof tab.label !== 'string' || !tab.label.trim() || Array.from(tab.label.trim()).length > 14 || /[\r\n\t]/.test(tab.label)) return;
+    tabs.push({ id: tab.id, label: tab.label.trim(), icon: typeof tab.icon === 'string' && tab.icon !== 'back' && Object.hasOwn(icons, tab.icon) ? tab.icon : undefined });
+  }
+  const active = data.active ?? tabs[0]?.id;
+  if (tabs.length && !tabs.some(tab => tab.id === active)) return;
+  return { tabs, active };
+}
+
+function renderDock() {
+  const current = launch;
+  const focus = dock.contains(document.activeElement) ? document.activeElement.dataset.nav : null;
+  const renderButton = ({ id, label, icon, select, active }) => {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.dataset.nav = id;
+    if (active) button.setAttribute('aria-current', 'page');
+    if (icon) {
+      const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+      svg.setAttribute('viewBox', '0 0 24 24');
+      svg.setAttribute('aria-hidden', 'true');
+      const path = document.createElementNS(svg.namespaceURI, 'path');
+      path.setAttribute('d', icons[icon]);
+      svg.append(path);
+      button.append(svg);
+    }
+    const text = document.createElement('span');
+    text.textContent = label;
+    button.append(text);
+    button.onclick = select;
+    return button;
+  };
+  const buttons = [];
+  if (current?.back) buttons.push(renderButton({ id: '/', label: 'Back', icon: 'back', select: closeGame }));
+  for (const tab of current?.navigation?.tabs ?? []) {
+    buttons.push(renderButton({ ...tab, active: tab.id === current.navigation.active, select: () => current.navPort.postMessage(tab.id) }));
+  }
+  dock.replaceChildren(...buttons);
+  dock.hidden = !buttons.length || game.hidden;
+  activity.classList.toggle('with-dock', !dock.hidden);
+  if (focus) buttons.find(button => button.dataset.nav === focus)?.focus({ preventScroll: true });
+}
+
 window.addEventListener('message', async event => {
   // The game has an opaque origin. Check its frame and grant before accepting a private port.
   if (!launch || event.source !== game.contentWindow || event.origin !== 'null' ||
-      !['imp:profile', 'imp:share'].includes(event.data?.type) || event.data.grant !== launch.grant || event.ports.length !== 1) return;
+      !['imp:profile', 'imp:share', 'imp:navigation'].includes(event.data?.type) || event.data.grant !== launch.grant || event.ports.length !== 1) return;
   const port = event.ports[0];
+  const current = launch;
+  if (event.data.type === 'imp:navigation') {
+    current.navPort?.close();
+    current.navPort = port;
+    port.onmessage = ({ data }) => {
+      if (launch !== current) return;
+      const navigation = readNavigation(data);
+      if (!navigation) return;
+      current.navigation = navigation;
+      renderDock();
+    };
+    return;
+  }
   try {
     if (event.data.type === 'imp:profile') {
       port.postMessage(launch.profile ?? null);
       return;
     }
     const message = event.data.message;
-    if (!launch.shareToken) throw new Error('Open this Imprint as a Discord Activity to share it.');
+    if (!current.shareToken) throw new Error('Open this Imprint as a Discord Activity to share it.');
     if (navigator.userActivation && !navigator.userActivation.isActive) throw new Error('Use the Share button to open the preview.');
     if (sharing) throw new Error('A share is already open.');
     sharing = true;
     try {
-      const token = launch.shareToken;
+      const token = current.shareToken;
       const card = await api('discord-share', { action: 'preview', token, message });
-      if (!await confirmShare(card)) {
+      if (launch !== current || !await confirmShare(card) || launch !== current) {
         port.postMessage({ shared: false });
         return;
       }
@@ -100,20 +171,35 @@ function confirmShare({ title, channelName, headline, detail, image }) {
   });
 }
 
-function openGame({ site: id, grant, profile, shareToken }, revision) {
+function openGame({ site: id, grant, profile, shareToken }, revision, back) {
   if (!siteId(id) || !grant) throw new Error('This Imprint couldn’t be opened. Try again from Discord.');
   const url = new URL('/_game/' + id + '/', location.origin);
   if (validVersion(revision)) url.pathname += 'v/' + revision + '/';
-  url.hash = new URLSearchParams({ imp: grant, ...(shareToken ? { share: '1' } : {}) }).toString();
-  launch = { grant, profile, shareToken };
+  url.hash = new URLSearchParams({ imp: grant, nav: '1', ...(shareToken ? { share: '1' } : {}) }).toString();
+  launch = { grant, profile, shareToken, back };
   showLoading('Ready in a moment…');
   game.dataset.loading = '';
-  game.addEventListener('load', () => {
+  game.onload = () => {
     delete game.dataset.loading;
     launcher.hidden = true;
-  }, { once: true });
+    game.onload = null;
+  };
   game.src = url;
   game.hidden = false;
+  renderDock();
+}
+
+function closeGame() {
+  if (!launch?.back) return;
+  const { back, navPort } = launch;
+  launch = null;
+  navPort?.close();
+  game.hidden = true;
+  game.onload = null;
+  game.removeAttribute('src');
+  launcher.hidden = true;
+  renderDock();
+  back();
 }
 
 function showLoading(message) {
@@ -225,7 +311,12 @@ function showCatalog(items, play, openExternal) {
         action.textContent = 'Opening…';
         try {
           if (item.activity) {
-            await play(item.id, name);
+            const scroll = catalog.scrollTop;
+            await play(item.id, name, () => {
+              catalog.hidden = false;
+              catalog.scrollTop = scroll;
+              action.focus({ preventScroll: true });
+            });
             catalog.hidden = true;
           } else {
             await openExternal(item.url);
@@ -329,11 +420,11 @@ async function activityGame() {
     await new Promise(resolve => setTimeout(resolve, 750));
     view = await api('activity-hub', input);
   }
-  showCatalog(view.imprints, async (site, title) => {
+  showCatalog(view.imprints, async (site, title, back) => {
     const game = await api('activity-hub', { ...input, site });
     document.getElementById('launcher-title').textContent = title;
     launcher.hidden = false;
-    openGame(game);
+    openGame(game, undefined, back);
   }, url => sdk.commands.openExternalLink({ url }));
 }
 

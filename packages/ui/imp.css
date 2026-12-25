@@ -279,6 +279,43 @@
 .imp-ui :where(.imp-scoreboard [data-score]) { font-family: var(--imp-font-mono); color: var(--imp-color-link); }
 .imp-ui :where(.imp-scoreboard [data-rank]) { color: var(--imp-color-muted); font-family: var(--imp-font-mono); }
 
+.imp-ui :where(.imp-dock) {
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(0, 1fr);
+  padding: var(--imp-space-1) max(var(--imp-space-2), env(safe-area-inset-right))
+    calc(var(--imp-space-1) + env(safe-area-inset-bottom)) max(var(--imp-space-2), env(safe-area-inset-left));
+  border-block-start: 1px solid var(--imp-color-line);
+  background: var(--imp-color-surface);
+}
+.imp-ui :where(.imp-dock > button) {
+  min-block-size: var(--imp-size-tap);
+  min-inline-size: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  padding: var(--imp-space-1);
+  border: 0;
+  background: transparent;
+  color: var(--imp-color-muted);
+  font: 620 .75rem/1.2 var(--imp-font-body);
+  cursor: pointer;
+}
+.imp-ui :where(.imp-dock > button:hover, .imp-dock > button[aria-current="page"]) { color: var(--imp-color-accent); }
+.imp-ui :where(.imp-dock > button:focus-visible) { outline: 2px solid var(--imp-color-focus); outline-offset: -2px; }
+.imp-ui :where(.imp-dock > button > span) { max-inline-size: 100%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.imp-ui :where(.imp-dock > button > svg) {
+  inline-size: 18px;
+  block-size: 18px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.65;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .imp-ui :where(.imp-button, .imp-choice > label) { transition: none; }
 }

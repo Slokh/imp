@@ -104,6 +104,20 @@ HTML runs in a sandbox with scripts, canvas, media, relative assets and CDN libr
 - Handle errors where you can. The helper saves uncaught JS errors and unhandled rejections for `site_errors`, not errors your code catches. This doesn't start a model turn.
 - For mobile, include `<meta name="viewport" content="width=device-width, initial-scale=1">`, size the game to its frame, and support touch as well as keyboard. Use relative asset URLs so older versions still work.
 
+For an Activity with multiple sections, use SDK bottom tabs instead of adding a header or a second nav. Pass two to four tabs with short labels and optional `play`, `list`, `chart`, `book`, or `spark` icons. The launcher sizes the frame above the dock and adds Back when the player came from the library. Single-screen apps need no registration. This works inside Discord and in the browser Activity launcher, not on an ordinary public page; check `imp.canNavigate` before hiding any in-page fallback controls.
+
+```js
+const tabs = [{ id: 'play', label: 'Play', icon: 'play' }, { id: 'scores', label: 'Scores', icon: 'chart' }];
+function show(id = 'play') {
+  document.querySelector('#play').hidden = id !== 'play';
+  document.querySelector('#scores').hidden = id !== 'scores';
+  imp.navigation({ tabs, active: id, onSelect: show });
+}
+show();
+```
+
+Call `imp.navigation(null)` to hide app tabs during a single-screen flow. A library Back action remains available.
+
 A version is at most 20 MiB and 128 files and directories. A server gets 36 active sites, 60 versions per site, 45 publishes per UTC day, and 192 MiB total across version payloads. Site state holds up to 64 keys of at most 4096 bytes of JSON each. Builds use the usual requested Discord turns; serving, state and diagnostics make no model calls.
 
 Add an `imprint.json` beside `index.html` to give the library a title, summary, type and optional artwork:
@@ -116,7 +130,7 @@ Use a title of up to 60 characters, a one-line summary of up to 140, and `game`,
 
 ### Imprints in Discord
 
-Ask imp to publish as a Discord Activity in the pilot server. Activities have **Play** (inside Discord) and **Browser** (the public page). Both open the same published files and use the same shared state. On the web, Activities open at `open.imp.house` after Discord sign-in; regular sites stay public. To add these controls to an existing game, ask imp to republish it as a Discord Activity. The web and embedded launchers give signed-in players access to shared state. Games don't receive Discord account IDs or credentials. Published Activities receive the signed-in player's Discord display name, username and avatar from the SDK. Imprint provides the loading screen and reserves space above the frame for Discord's floating controls on touch screens. Size games to the available frame; don't add Discord-specific top padding yourself. There is no launcher bar during play. Published pages never receive the browser session cookie or Discord tokens, and playing does not call a model.
+Ask imp to publish as a Discord Activity in the pilot server. Activities have **Play** (inside Discord) and **Browser** (the public page). Both open the same published files and use the same shared state. On the web, Activities open at `open.imp.house` after Discord sign-in; regular sites stay public. To add these controls to an existing game, ask imp to republish it as a Discord Activity. The web and embedded launchers give signed-in players access to shared state. Games don't receive Discord account IDs or credentials. Published Activities receive the signed-in player's Discord display name, username and avatar from the SDK. Imprint provides the loading screen and reserves space above the frame for Discord's floating controls on touch screens. Size games to the available frame; don't add Discord-specific top padding yourself. Navigation, when needed, is at the bottom. Published pages never receive the browser session cookie or Discord tokens, and playing does not call a model.
 
 The Activity sandbox and Discord's proxy may block external CDNs or browser features that work on the normal site. Use relative assets and keep dependencies in the published folder for the most reliable results. Use **Play** to open an Imprint in Discord. Shared results use the same Play button, with **Browser** as a second option. Use **Games** to open the server library in Discord. **Play** starts an Activity; **Open** opens a browser-only site. The server subdomain’s root opens the same library on the web. If an old published site duplicates the library, a server admin can run `/sites hub-alias site:<slug>` to send its existing links to the built-in library without deleting it. Use `/sites hub-restore site:<slug>` to restore the original. Ask imp for the games to get a standalone button you can share or pin like any other message. The hub reuses the server catalog and checks access to its publishing channels for each player. Imp can also look up shared scores and results when asked; it never reads personal saves.
 

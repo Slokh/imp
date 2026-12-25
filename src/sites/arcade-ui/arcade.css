@@ -15,6 +15,9 @@ main {
 }
 
 main > * { grid-area: 1 / 1; }
+main.with-dock { grid-template-rows: minmax(0, 1fr) auto; }
+#activity-dock { grid-area: 2 / 1; }
+#activity-dock button[data-nav="/"]:only-child { justify-self: start; min-inline-size: 64px; }
 
 #launcher {
   display: grid;

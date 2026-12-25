@@ -21,6 +21,15 @@ interface ImpShareCard {
   action?: 'open' | 'play';
 }
 
+interface ImpNavigation {
+  /** Two to four sections. IDs use lowercase letters, digits and hyphens, start with a letter, and are at most 24 characters. Labels are at most 14 characters. */
+  tabs: ReadonlyArray<{ id: string; label: string; icon?: 'play' | 'list' | 'chart' | 'book' | 'spark' }>;
+  /** ID of the section the Imprint is showing. Defaults to the first tab. */
+  active?: string;
+  /** Render the selected section, then call navigation again with its ID as active. */
+  onSelect(id: string): void;
+}
+
 interface ImpSDK {
   /** Site-specific player ID. Null without a player grant. Not a Discord ID. */
   readonly me: string | null;
@@ -36,6 +45,10 @@ interface ImpSDK {
   loadProgress(): Promise<ImpJson>;
   /** Replaces this player's save (up to 4096 UTF-8 JSON bytes); null clears it. */
   saveProgress(value: ImpJson): Promise<true>;
+  /** True in the Activity launcher, on Discord or the web. */
+  readonly canNavigate: boolean;
+  /** Configure the bottom tabs, or pass null to remove them. Does nothing outside the Activity launcher. */
+  navigation(options: ImpNavigation | null): void;
   /** True inside a signed-in Discord Activity, not in the standalone browser view. */
   readonly canShare: boolean;
   /** From a click/tap, preview an Imprint card and confirm to post to this Discord channel. Returns whether it was posted. A string becomes the detail. */
