@@ -205,6 +205,7 @@ struct Done {
     text: String,
     files: Vec<File>,
     offer: Option<actions::Offer>,
+    game_hub: Option<String>,
 }
 
 /// How a form that asked something is answered: as Discord's reply to it, for the 15 minutes its token lasts.
@@ -798,7 +799,7 @@ impl Agents {
                 let _ = self.app.rest.unreact(channel, request, "👀").await;
             }
             let failed = outcome.as_ref().err().cloned();
-            let Done { text, files, offer } = match outcome {
+            let Done { text, files, offer, game_hub } = match outcome {
                 Ok(done) => done,
                 Err(error) => {
                     crate::log(json!({ "event": "turn.failed", "session": session, "channel": channel, "request": turn.request_id, "error": error }));
@@ -823,7 +824,7 @@ impl Agents {
                 (_, _, Some(site)) => Buttons::Row(actions::open_site_row(&site, guild.is_some_and(|guild| crate::sites::arcade::available(&self.app, guild)))),
                 (Some(_), _, None) => Buttons::Failed,
                 (None, Some(offer), None) => Buttons::Row(actions::offer_row(offer)),
-                (None, None, None) => Buttons::None,
+                (None, None, None) => game_hub.as_deref().map_or(Buttons::None, |url| Buttons::Row(actions::game_hub_row(url))),
             };
             let text = if matches!(&buttons, Buttons::Row(_)) && text.trim().is_empty() && files.is_empty() { "Done.".to_owned() } else { text };
             let posted = self.deliver(channel, &turn.request_id, &text, files, buttons).await;
@@ -1040,7 +1041,8 @@ impl Agents {
         // Nobody else could see what a private answer's buttons did, and a schedule's own turn has nobody asking.
         let offered = request != 0 && !matches!(form, Some((menu::Form::AskPrivately, _)));
         let offer = if offered { actions::offer(&state.made.lock().expect("made lock")) } else { None };
-        Ok(Done { text: outcome?, files: state.take_files(), offer })
+        let game_hub = if offered { state.game_hub.lock().expect("game hub lock").take() } else { None };
+        Ok(Done { text: outcome?, files: state.take_files(), offer, game_hub })
     }
 
     async fn open(&self, runtime: &Nanocode, session: &str) -> Result<Live, String> {

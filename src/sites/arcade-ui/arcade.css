@@ -69,9 +69,13 @@ main > * { grid-area: 1 / 1; }
 #share-image { max-inline-size: 100%; max-block-size: 180px; object-fit: contain; border-radius: 0.5rem; }
 .share-actions { display: flex; justify-content: end; flex-wrap: wrap; gap: var(--imp-space-2); }
 
-#catalog { overflow: auto; align-content: start; width: 100%; padding-block: clamp(1.25rem, 6vw, 3rem); }
+#catalog { overflow: auto; align-content: start; width: 100%; box-sizing: border-box; padding: clamp(1.25rem, 6vw, 3rem) var(--imp-space-4); }
 .catalog-brand { display: flex; align-items: center; gap: var(--imp-space-2); font-weight: 700; }
 #catalog h1 { margin: 0; }
 #imprints { list-style: none; margin: 0; padding: 0; }
 #imprints li { display: flex; align-items: center; justify-content: space-between; gap: var(--imp-space-3); border-block-end: 1px solid var(--imp-color-line); min-block-size: var(--imp-size-tap); }
 #imprints a { padding-block: var(--imp-space-3); overflow-wrap: anywhere; }
+
+#catalog-error { margin: 0; }
+#imprints li > span:first-child { overflow-wrap: anywhere; }
+#imprints button { margin-block: var(--imp-space-2); }
