@@ -21,6 +21,7 @@ pub const SCHEMA: &[&str] = &[
         bytes INTEGER NOT NULL, files JSONB NOT NULL, last_error TEXT, error_at TIMESTAMPTZ,
         PRIMARY KEY (site, version)
     )",
+    "ALTER TABLE site_versions ADD COLUMN IF NOT EXISTS metadata JSONB",
     "CREATE TABLE IF NOT EXISTS site_state (
         site TEXT NOT NULL REFERENCES sites(id) ON DELETE CASCADE, key TEXT NOT NULL, value JSONB NOT NULL,
         PRIMARY KEY (site, key)
@@ -52,6 +53,8 @@ pub struct CatalogEntry {
     pub origin: String,
     pub latest: String,
     pub version: i32,
+    pub updated: i64,
+    pub(super) metadata: Option<super::metadata::Card>,
 }
 
 pub struct Draft<'a> {
@@ -63,6 +66,7 @@ pub struct Draft<'a> {
     pub files: &'a str,
     pub bytes: usize,
     pub activity: Option<bool>,
+    pub metadata: &'a str,
 }
 
 fn entry(row: &SqlRow, column: usize) -> &str {
@@ -127,10 +131,10 @@ impl Db {
                               ), picked AS (
                                   SELECT id FROM created UNION ALL SELECT id FROM existing
                               )
-                              INSERT INTO site_versions (site, version, request, files, bytes)
-                              SELECT p.id, COALESCE((SELECT max(v.version) FROM site_versions v WHERE v.site=p.id),0)+1, $6, $7::jsonb, $8::integer
+                              INSERT INTO site_versions (site, version, request, files, bytes, metadata)
+                              SELECT p.id, COALESCE((SELECT max(v.version) FROM site_versions v WHERE v.site=p.id),0)+1, $6, $7::jsonb, $8::integer, NULLIF($10, '')::jsonb
                               FROM picked p, budget",
-                        params: vec![d.guild, d.channel, d.chain, d.slug, id, d.request, d.files, &bytes, activity],
+                        params: vec![d.guild, d.channel, d.chain, d.slug, id, d.request, d.files, &bytes, activity, d.metadata],
                     },
                     SqlStatement {
                         sql: "SELECT s.id, g.subdomain, s.slug, s.activity::text, v.version::text FROM site_versions v
@@ -230,11 +234,11 @@ impl Db {
         self.query(
             SqlAccess::Read,
             "sites.catalog",
-            "SELECT s.id,g.subdomain,s.slug,s.activity::text,s.channel,m.channel_id,v.version::text
+            "SELECT s.id,g.subdomain,s.slug,s.activity::text,s.channel,m.channel_id,v.version::text,CAST(m.created_at AS TEXT) AS updated_ms,v.metadata::text
              FROM sites s JOIN site_guilds g ON g.guild=s.guild
-             JOIN LATERAL (SELECT request,version FROM site_versions WHERE site=s.id ORDER BY version DESC LIMIT 1) v ON TRUE
+             JOIN LATERAL (SELECT request,version,metadata FROM site_versions WHERE site=s.id ORDER BY version DESC LIMIT 1) v ON TRUE
              JOIN messages m ON m.id=v.request AND m.guild_id=s.guild
-             WHERE s.guild=$1 ORDER BY s.slug",
+             WHERE s.guild=$1 ORDER BY m.created_at DESC, s.slug",
             &[guild],
         )
         .await
@@ -246,6 +250,8 @@ impl Db {
                         origin: entry(row, 4).to_owned(),
                         latest: entry(row, 5).to_owned(),
                         version: entry(row, 6).parse().ok()?,
+                        updated: entry(row, 7).parse().ok()?,
+                        metadata: serde_json::from_str(entry(row, 8)).ok(),
                     })
                 })
                 .collect()
@@ -425,7 +431,7 @@ pub async fn verify_quota(db: &Db) {
     let other = super::random::<12>().unwrap();
     let hostname = "synthetic-".to_owned() + &super::random::<9>().unwrap();
     fn draft<'a>(guild: &'a str, request: &'a str, bytes: usize) -> Draft<'a> {
-        Draft { guild, channel: "test", chain: "chain", slug: "toy", request, files: "{}", bytes, activity: None }
+        Draft { guild, channel: "test", chain: "chain", slug: "toy", request, files: "{}", bytes, activity: None, metadata: "" }
     }
 
     let order = format!("{guild}.first");

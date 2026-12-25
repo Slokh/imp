@@ -205,7 +205,7 @@ struct Done {
     text: String,
     files: Vec<File>,
     offer: Option<actions::Offer>,
-    game_hub: Option<String>,
+    game_hub: bool,
 }
 
 /// How a form that asked something is answered: as Discord's reply to it, for the 15 minutes its token lasts.
@@ -824,7 +824,8 @@ impl Agents {
                 (_, _, Some(site)) => Buttons::Row(actions::open_site_row(&site, guild.is_some_and(|guild| crate::sites::arcade::available(&self.app, guild)))),
                 (Some(_), _, None) => Buttons::Failed,
                 (None, Some(offer), None) => Buttons::Row(actions::offer_row(offer)),
-                (None, None, None) => game_hub.as_deref().map_or(Buttons::None, |url| Buttons::Row(actions::game_hub_row(url))),
+                (None, None, None) if game_hub => Buttons::Hub,
+                (None, None, None) => Buttons::None,
             };
             let text = if matches!(&buttons, Buttons::Row(_)) && text.trim().is_empty() && files.is_empty() { "Done.".to_owned() } else { text };
             let posted = self.deliver(channel, &turn.request_id, &text, files, buttons).await;
@@ -1041,7 +1042,7 @@ impl Agents {
         // Nobody else could see what a private answer's buttons did, and a schedule's own turn has nobody asking.
         let offered = request != 0 && !matches!(form, Some((menu::Form::AskPrivately, _)));
         let offer = if offered { actions::offer(&state.made.lock().expect("made lock")) } else { None };
-        let game_hub = if offered { state.game_hub.lock().expect("game hub lock").take() } else { None };
+        let game_hub = offered && *state.game_hub.lock().expect("game hub lock");
         Ok(Done { text: outcome?, files: state.take_files(), offer, game_hub })
     }
 
@@ -1102,14 +1103,20 @@ impl Agents {
 
     /// Posts a turn's reply and keeps whether all of it reached Discord; the error is Discord's refusal.
     async fn deliver(&self, channel: Id, request: &str, text: &str, mut files: Vec<File>, buttons: Buttons) -> Result<Vec<Id>, String> {
-        let mut text = fix_links(&self.app, &text::strip_prompt_tags(text)).await;
+        let mut text = if matches!(buttons, Buttons::Hub) {
+            files.clear();
+            String::new()
+        } else {
+            fix_links(&self.app, &text::strip_prompt_tags(text)).await
+        };
         if let Some(answer) = self.answer(request) {
             // The form waits for something, even when there is nothing to add.
             let said = if text.trim().is_empty() && files.is_empty() { "Done." } else { text.trim() };
             text = format!("{}\n{said}", answer.lead);
         }
         components::name_images(&mut files);
-        let posted = post_parts(&components::parts(&text), &files, &nonce(request), &Reply { agents: self, channel, request, buttons }).await;
+        let parts = if matches!(buttons, Buttons::Hub) { vec![String::new()] } else { components::parts(&text) };
+        let posted = post_parts(&parts, &files, &nonce(request), &Reply { agents: self, channel, request, buttons }).await;
         self.answers.lock().expect("answers lock").remove(request);
         let db = self.app.db();
         let saved = match &posted {
@@ -1667,10 +1674,18 @@ enum Buttons {
     /// The reply only says the turn failed: Try again and Delete, which name its messages.
     Failed,
     Row(Value),
+    Hub,
 }
 
 impl Poster for Reply<'_> {
     async fn send(&self, post: Post<'_>) -> Result<Vec<Id>, String> {
+        if matches!(self.buttons, Buttons::Hub) {
+            return self
+                .agents
+                .post(self.channel, self.request, json!({"components":[actions::game_hub_row()]}), &post, &[], &post.nonce)
+                .await
+                .map(|sent| sent.into_iter().collect());
+        }
         let buttons = match &self.buttons {
             Buttons::Failed if post.last => menu::row(self.request, post.earlier),
             Buttons::Row(row) if post.last => Some(row.clone()),

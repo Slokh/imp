@@ -55,7 +55,7 @@ fn first_party(mut reply: Reply, ancestors: &str) -> Reply {
     reply.headers.insert(
         "content-security-policy",
         HeaderValue::from_str(&format!(
-            "default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'; connect-src 'self'; frame-src 'self'; img-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors {ancestors}",
+            "default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'; connect-src 'self'; frame-src 'self'; img-src 'self' https://*.imp.house; base-uri 'none'; form-action 'none'; frame-ancestors {ancestors}",
         )).expect("validated frame origins"),
     );
     reply
@@ -107,7 +107,14 @@ async fn serve_inner(app: &App, request: Request, web_origin: &'static str) -> R
             _ => None,
         };
         if let Some((mime, body)) = asset {
-            return Ok(typed(Status::OK, mime, body));
+            let mut response = typed(Status::OK, mime, body);
+            if matches!(path, "/discord-sdk.mjs" | "/imprint-mark.svg") {
+                response.headers.insert("cache-control", HeaderValue::from_static("public, max-age=86400"));
+            }
+            if path == "/" && web_origin == LEGACY_WEB {
+                response.headers.insert("link", HeaderValue::from_static("</discord-sdk.mjs>; rel=modulepreload"));
+            }
+            return Ok(response);
         }
     }
     let (Some(guild), Some(secret), Some(sites)) = (app.config.arcade_guild, &app.config.discord_client_secret, app.sites.get()) else {
@@ -186,17 +193,18 @@ async fn serve_inner(app: &App, request: Request, web_origin: &'static str) -> R
             let Ok(identity) = exchange(app, application, secret, &code, verifier.as_deref(), web_origin).await else {
                 return Ok(failure(Status::UNAUTHORIZED, "Discord sign-in didn't go through. Try again."));
             };
-            let Ok(Ok(member)) = timeout(TIMEOUT, app.rest.member(guild, identity.user)).await else {
-                return Ok(failure(Status::FORBIDDEN, "Only members of the Discord server can play together."));
-            };
             let selection = requested.or_else(|| activity.then(|| app.arcade_game(identity.user)).flatten());
             let game = match selection {
                 Some(selection) if site_id(&selection) => selection,
-                _ if activity && instance.as_deref().is_some_and(share::valid_instance) => {
-                    // The SDK must authenticate before Discord's instance roster can verify the hub.
-                    return Ok(json_reply(&json!({ "hub": true, "accessToken": identity.token })));
+                _ if activity && let Some(instance) = instance.as_deref().filter(|id| share::valid_instance(id)) => {
+                    // Discord verifies the roster alongside the member check after SDK authentication.
+                    let ticket = hub::token(sites, identity.user, instance, now() / 1000);
+                    return Ok(json_reply(&json!({ "hub": true, "accessToken": identity.token, "hubToken": ticket })));
                 }
                 _ => return Ok(failure(Status::NOT_FOUND, "Use Play in Discord on an Imprint.")),
+            };
+            let Ok(Ok(member)) = timeout(TIMEOUT, app.rest.member(guild, identity.user)).await else {
+                return Ok(failure(Status::FORBIDDEN, "Only members of the Discord server can play together."));
             };
             let Some(site) = app.db().site_open(&guild.to_string(), &game).await?.filter(|site| site.activity) else {
                 return Ok(failure(Status::NOT_FOUND, "That Imprint isn't available."));

@@ -3,6 +3,7 @@
 pub mod arcade;
 pub mod db;
 mod http;
+mod metadata;
 pub use http::listen;
 
 use std::{collections::BTreeMap, time::Duration};
@@ -103,20 +104,19 @@ pub async fn list(app: &App, turn: &Turn, input: &Value) -> Result<Value, String
     let guild = site_guild(app, turn)?;
     let hostname = app.db().site_hostname(&guild).await?;
     let catalog = hostname.filter(|_| arcade::enabled(app)).map(|host| server_url(&host));
-    let entries = visible(app, turn, &guild).await?;
-    let mut hub_button = false;
     if input["hub"].as_bool() == Some(true)
         && !turn.unprompted
         && turn.asker.is_none()
         && turn.as_of.is_none()
         && turn.request != 0
         && guild.parse().is_ok_and(|id| arcade::available(app, id))
-        && let Some(url) = catalog.as_ref()
+        && catalog.is_some()
     {
-        *turn.game_hub.lock().expect("game hub lock") = Some(url.clone());
-        hub_button = true;
+        *turn.game_hub.lock().expect("game hub lock") = true;
+        return Ok(json!({ "hub_button": true }));
     }
-    Ok(json!({ "catalog": catalog, "imprints": catalog_items(entries.into_iter()), "hub_button": hub_button }))
+    let entries = visible(app, turn, &guild).await?;
+    Ok(json!({ "catalog": catalog, "imprints": catalog_items(entries.into_iter()), "hub_button": false }))
 }
 
 pub async fn shared_state(app: &App, turn: &Turn, input: &Value) -> Result<Value, String> {
@@ -190,11 +190,12 @@ pub async fn publish(app: &App, turn: &Turn, input: &Value) -> Result<Value, Str
     let slug = site_slug(input)?;
     let folder = input["folder"].as_str().ok_or("Give a folder relative to your workspace")?;
     let (files, bytes) = snapshot(&turn.workspace, turn.root.to_str().ok_or("Invalid workspace path")?, folder).await?;
+    let metadata = metadata::read(&files)?;
     let files = serde_json::to_string(&files).map_err(|e| e.to_string())?;
     let id = random::<16>()?;
     // Use a random DNS label, independent of the server's name or ID.
     let default = format!("s-{}", random::<12>()?.replace('_', "0").replace('-', "1").to_ascii_lowercase());
-    let draft = db::Draft { guild: &guild, channel: &channel, chain, slug, request: &request, files: &files, bytes, activity };
+    let draft = db::Draft { guild: &guild, channel: &channel, chain, slug, request: &request, files: &files, bytes, activity, metadata: &metadata };
     let (site, version) = app.db().publish_site(draft, &id, &default).await?.ok_or("The server hit a site, version, storage or daily publish limit")?;
     Ok(json!({ "url": url(&site), "version": version, "activity": site.activity }))
 }

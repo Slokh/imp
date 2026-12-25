@@ -87,7 +87,7 @@ pub(in crate::sites) fn catalog_shell(server: &str) -> Reply {
 fn frame(path: &str) -> Reply {
     let src = path.replace('&', "&amp;");
     let body = format!(
-        r#"<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Imprint</title><style>html,body,iframe{{width:100%;height:100%;margin:0;border:0;display:block;background:#181619}}</style><iframe src="{WEB}{src}" allow="fullscreen" title="Imprint"></iframe></html>"#
+        r#"<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>imp</title><style>html,body,iframe{{width:100%;height:100%;margin:0;border:0;display:block;background:#181619}}</style><iframe src="{WEB}{src}" allow="fullscreen" title="imp"></iframe></html>"#
     );
     let mut response = typed(Status::OK, "text/html; charset=utf-8", body);
     response.headers.remove("access-control-allow-origin");

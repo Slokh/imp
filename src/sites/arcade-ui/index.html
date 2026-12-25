@@ -2,26 +2,39 @@
 <html lang="en">
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Imprint</title>
+<title>imp</title>
 <link rel="stylesheet" href="/imp.css">
 <link rel="stylesheet" href="/arcade.css">
 <body class="imp-ui">
 <main>
   <header id="launcher" class="imp-stack">
-    <img src="/imprint-mark.svg" width="48" height="48" alt="">
-    <strong id="launcher-title">Imprint</strong>
-    <p id="status" class="imp-copy" role="status">Opening Imprint…</p>
+    <div class="splash-mark" aria-hidden="true">
+      <span class="spark spark-one">✦</span><span class="spark spark-two">✧</span><span class="spark spark-three">✦</span>
+      <img src="/imprint-mark.svg" width="72" height="72" alt="">
+    </div>
+    <strong id="launcher-title">imp</strong>
+    <p id="status" class="imp-copy" role="status">Waking up…</p>
     <span id="spinner" aria-hidden="true"></span>
     <a id="sign-in" class="imp-button" href="/login" aria-describedby="status" hidden>Continue</a>
   </header>
   <section id="catalog" class="imp-page imp-stack" hidden aria-labelledby="catalog-title">
     <div class="catalog-brand"><img src="/imprint-mark.svg" width="32" height="32" alt=""><span>imp</span></div>
-    <h1 class="imp-title" id="catalog-title">Server Imprints</h1>
-    <p class="imp-copy" id="catalog-empty" hidden>No Imprints to show yet.</p>
+    <div class="store-heading">
+      <h1 class="imp-title" id="catalog-title">Library</h1>
+      <p id="catalog-caption" class="imp-copy">Made by your server.</p>
+    </div>
+    <section id="featured" aria-label="Recently updated" hidden></section>
+    <div class="store-browse">
+      <h2>Browse</h2>
+      <label class="store-search"><span class="store-visually-hidden">Search the library</span>
+        <input id="catalog-search" type="search" placeholder="Search">
+      </label>
+    </div>
+    <p class="imp-copy" id="catalog-empty" hidden>Nothing here yet.</p>
     <p id="catalog-error" class="imp-copy" role="alert" hidden></p>
-    <ul id="imprints" aria-label="Imprints"></ul>
+    <ul id="imprints" aria-label="Library"></ul>
   </section>
-  <iframe id="game" title="Published Imprint" sandbox="allow-scripts allow-pointer-lock" hidden></iframe>
+  <iframe id="game" title="Game or app" sandbox="allow-scripts allow-pointer-lock" hidden></iframe>
 </main>
 <dialog id="share-preview" aria-labelledby="share-title" aria-describedby="share-channel">
   <div class="imp-stack">

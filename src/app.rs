@@ -91,7 +91,7 @@ pub struct Turn {
     pub asker: Option<Id>,
     /// The events and schedules made this turn.
     pub made: Mutex<Vec<Offer>>,
-    pub game_hub: Mutex<Option<String>>,
+    pub game_hub: Mutex<bool>,
     /// Nobody asked for it, so it only looks things up and talks (tools::call).
     pub unprompted: bool,
     pub channel: Id,
