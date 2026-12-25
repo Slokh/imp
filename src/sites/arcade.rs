@@ -74,7 +74,10 @@ pub(super) async fn serve(app: &App, request: Request, web_origin: &'static str)
         && let Some(id) = web::query(&request.target, "site").filter(|s| site_id(s))
     {
         let Some(guild) = app.config.arcade_guild else { return Ok(missing()) };
-        let Some(site) = app.db().site_open(&guild.to_string(), id).await?.filter(|s| s.activity) else { return Ok(missing()) };
+        let Some(site) = app.db().site_open(&guild.to_string(), id).await?.filter(|s| s.activity || s.hub_redirect) else { return Ok(missing()) };
+        if site.hub_redirect {
+            return Ok(web::hub_redirect(&site.subdomain));
+        }
         if path == "/" {
             return Ok(web::redirect(&site, web::version(&request.target)));
         }
@@ -146,7 +149,7 @@ async fn serve_inner(app: &App, request: Request, web_origin: &'static str) -> R
                 Ok(input) if site_id(&input.site) => input,
                 _ => return Ok(failure(Status::BAD_REQUEST, "Invalid Imprint.")),
             };
-            if !app.db().site_open(&guild.to_string(), &input.site).await?.is_some_and(|site| site.activity) {
+            if !app.db().site_open(&guild.to_string(), &input.site).await?.is_some_and(|site| site.activity && !site.hub_redirect) {
                 return Ok(missing());
             }
             let Ok(Ok(member)) = timeout(TIMEOUT, app.rest.member(guild, user)).await else {
@@ -194,27 +197,37 @@ async fn serve_inner(app: &App, request: Request, web_origin: &'static str) -> R
                 return Ok(failure(Status::UNAUTHORIZED, "Discord sign-in didn't go through. Try again."));
             };
             let selection = requested.or_else(|| activity.then(|| app.arcade_game(identity.user)).flatten());
-            let game = match selection {
-                Some(selection) if site_id(&selection) => selection,
-                _ if activity && let Some(instance) = instance.as_deref().filter(|id| share::valid_instance(id)) => {
-                    // Discord verifies the roster alongside the member check after SDK authentication.
-                    let ticket = hub::token(sites, identity.user, instance, now() / 1000);
-                    return Ok(json_reply(&json!({ "hub": true, "accessToken": identity.token, "hubToken": ticket })));
+            let selected = match selection.as_deref().filter(|id| site_id(id)) {
+                Some(id) => {
+                    let Some(site) = app.db().site_open(&guild.to_string(), id).await?.filter(|site| site.activity || site.hub_redirect) else {
+                        return Ok(missing());
+                    };
+                    Some(site)
                 }
-                _ => return Ok(failure(Status::NOT_FOUND, "Use Play in Discord on an Imprint.")),
+                None => None,
             };
+            if activity
+                && selected.as_ref().is_none_or(|site| site.hub_redirect)
+                && let Some(instance) = instance.as_deref().filter(|id| share::valid_instance(id))
+            {
+                // Discord verifies the roster alongside the member check after SDK authentication.
+                let ticket = hub::token(sites, identity.user, instance, now() / 1000);
+                return Ok(json_reply(&json!({ "hub": true, "accessToken": identity.token, "hubToken": ticket })));
+            }
+            let Some(site) = selected else { return Ok(failure(Status::NOT_FOUND, "Use Play in Discord to open an app.")) };
+            if site.hub_redirect {
+                return Ok(if activity { failure(Status::BAD_REQUEST, "Reopen the library from Discord.") } else { web::hub_redirect(&site.subdomain) });
+            }
+            let game = site.id.as_str();
             let Ok(Ok(member)) = timeout(TIMEOUT, app.rest.member(guild, identity.user)).await else {
                 return Ok(failure(Status::FORBIDDEN, "Only members of the Discord server can play together."));
             };
-            let Some(site) = app.db().site_open(&guild.to_string(), &game).await?.filter(|site| site.activity) else {
-                return Ok(failure(Status::NOT_FOUND, "That Imprint isn't available."));
-            };
-            let mut session = game_session(app, sites, &game, identity.user, &identity.profile, &member).await;
+            let mut session = game_session(app, sites, game, identity.user, &identity.profile, &member).await;
             if activity {
                 // Only the trusted launcher receives this; it passes it to Discord's SDK in memory.
                 session["accessToken"] = json!(identity.token);
                 if let Some(instance) = instance.as_deref().filter(|id| share::valid_instance(id)) {
-                    session["shareToken"] = json!(share::token(sites, &game, identity.user, instance, now() / 1000));
+                    session["shareToken"] = json!(share::token(sites, game, identity.user, instance, now() / 1000));
                 }
             }
             let remember = web && web_origin == WEB;

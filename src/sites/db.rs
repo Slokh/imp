@@ -16,6 +16,7 @@ pub const SCHEMA: &[&str] = &[
     )",
     "ALTER TABLE sites DROP CONSTRAINT IF EXISTS sites_guild_channel_chain_key",
     "ALTER TABLE sites ADD COLUMN IF NOT EXISTS activity BOOLEAN NOT NULL DEFAULT FALSE",
+    "ALTER TABLE sites ADD COLUMN IF NOT EXISTS hub_redirect BOOLEAN NOT NULL DEFAULT FALSE",
     "CREATE TABLE IF NOT EXISTS site_versions (
         site TEXT NOT NULL REFERENCES sites(id) ON DELETE CASCADE, version INTEGER NOT NULL, request TEXT NOT NULL UNIQUE,
         bytes INTEGER NOT NULL, files JSONB NOT NULL, last_error TEXT, error_at TIMESTAMPTZ,
@@ -41,11 +42,14 @@ pub const SCHEMA: &[&str] = &[
     )",
 ];
 
+#[derive(Clone)]
+
 pub struct Site {
     pub id: String,
     pub subdomain: String,
     pub slug: String,
     pub activity: bool,
+    pub hub_redirect: bool,
 }
 
 pub struct CatalogEntry {
@@ -74,7 +78,13 @@ fn entry(row: &SqlRow, column: usize) -> &str {
 }
 
 fn site(row: &SqlRow) -> Site {
-    Site { id: entry(row, 0).into(), subdomain: entry(row, 1).into(), slug: entry(row, 2).into(), activity: entry(row, 3) == "true" }
+    Site {
+        id: entry(row, 0).into(),
+        subdomain: entry(row, 1).into(),
+        slug: entry(row, 2).into(),
+        activity: entry(row, 3) == "true",
+        hub_redirect: entry(row, 4) == "true",
+    }
 }
 
 impl Db {
@@ -110,12 +120,13 @@ impl Db {
                     },
                     SqlStatement {
                         sql: "WITH existing AS (
-                                  SELECT id FROM sites WHERE guild=$1 AND slug=$4
+                                  SELECT id,hub_redirect FROM sites WHERE guild=$1 AND slug=$4
                               ), budget AS (
                                   UPDATE site_guilds g SET day = (now() AT TIME ZONE 'UTC')::date,
                                       published = CASE WHEN day = (now() AT TIME ZONE 'UTC')::date THEN published + 1 ELSE 1 END
                                   WHERE g.guild=$1 AND (day IS DISTINCT FROM (now() AT TIME ZONE 'UTC')::date OR published < 45)
                                     AND NOT EXISTS (SELECT FROM site_versions WHERE request=$6)
+                                    AND NOT EXISTS (SELECT FROM existing WHERE hub_redirect)
                                     AND ((SELECT count(*) FROM sites WHERE guild=$1) < 36 OR EXISTS (SELECT FROM existing))
                                     AND (SELECT count(*) FROM site_versions v JOIN existing e ON e.id=v.site) < 60
                                     AND $8::integer + (SELECT COALESCE(sum(v.bytes), 0) FROM sites s
@@ -137,7 +148,7 @@ impl Db {
                         params: vec![d.guild, d.channel, d.chain, d.slug, id, d.request, d.files, &bytes, activity, d.metadata],
                     },
                     SqlStatement {
-                        sql: "SELECT s.id, g.subdomain, s.slug, s.activity::text, v.version::text FROM site_versions v
+                        sql: "SELECT s.id, g.subdomain, s.slug, s.activity::text, s.hub_redirect::text, v.version::text FROM site_versions v
                               JOIN sites s ON s.id=v.site JOIN site_guilds g ON g.guild=s.guild
                               WHERE v.request=$1 AND s.guild=$2 AND s.slug=$3",
                         params: vec![d.request, d.guild, d.slug],
@@ -145,18 +156,46 @@ impl Db {
                 ],
             )
             .await?;
-        Ok(saved.last().and_then(|rows| rows.first()).and_then(|row| Some((site(row), entry(row, 4).parse().ok()?))))
+        Ok(saved.last().and_then(|rows| rows.first()).and_then(|row| Some((site(row), entry(row, 5).parse().ok()?))))
     }
 
     pub async fn site_open(&self, guild: &str, id: &str) -> Result<Option<Site>, String> {
         self.query(
             SqlAccess::Read,
             "sites.open",
-            "SELECT s.id, g.subdomain, s.slug, s.activity::text FROM sites s JOIN site_guilds g ON g.guild=s.guild WHERE s.id=$1 AND s.guild=$2",
+            "SELECT s.id, g.subdomain, s.slug, s.activity::text, s.hub_redirect::text FROM sites s JOIN site_guilds g ON g.guild=s.guild WHERE s.id=$1 AND s.guild=$2",
             &[id, guild],
         )
         .await
         .map(|rows| rows.first().map(site))
+    }
+
+    pub async fn site_hub_redirect(&self, guild: &str, slug: &str, redirect: bool) -> Result<bool, String> {
+        let rows = self
+            .transaction(
+                "sites.hub_redirect",
+                &[
+                    SqlStatement { sql: "SELECT pg_advisory_xact_lock(hashtextextended($1, 1753))", params: vec![guild] },
+                    SqlStatement {
+                        sql: "UPDATE sites SET hub_redirect=$3::boolean WHERE guild=$1 AND slug=$2 RETURNING id",
+                        params: vec![guild, slug, if redirect { "true" } else { "false" }],
+                    },
+                ],
+            )
+            .await?;
+        Ok(rows.last().is_some_and(|rows| !rows.is_empty()))
+    }
+
+    pub async fn site_is_hub_redirect(&self, guild: &str, slug: &str) -> Result<bool, String> {
+        self.query(SqlAccess::Read, "sites.hub_redirect_status", "SELECT id FROM sites WHERE guild=$1 AND slug=$2 AND hub_redirect", &[guild, slug])
+            .await
+            .map(|rows| !rows.is_empty())
+    }
+
+    pub async fn site_has_version(&self, id: &str, version: i32) -> Result<bool, String> {
+        self.query(SqlAccess::Read, "sites.has_version", "SELECT 1::text FROM site_versions WHERE site=$1 AND version=$2::integer", &[id, &version.to_string()])
+            .await
+            .map(|rows| !rows.is_empty())
     }
 
     pub async fn site_subdomain(&self, guild: &str, subdomain: &str) -> Result<(), String> {
@@ -203,7 +242,7 @@ impl Db {
         self.query(
             SqlAccess::Read,
             "sites.resolve",
-            "SELECT s.id, g.subdomain, s.slug, s.activity::text FROM sites s JOIN site_guilds g ON g.guild=s.guild
+            "SELECT s.id, g.subdomain, s.slug, s.activity::text, s.hub_redirect::text FROM sites s JOIN site_guilds g ON g.guild=s.guild
              WHERE s.slug=$2 AND (g.subdomain=$1 OR g.guild=(SELECT guild FROM site_aliases WHERE subdomain=$1))",
             &[subdomain, slug],
         )
@@ -234,11 +273,11 @@ impl Db {
         self.query(
             SqlAccess::Read,
             "sites.catalog",
-            "SELECT s.id,g.subdomain,s.slug,s.activity::text,s.channel,m.channel_id,v.version::text,CAST(m.created_at AS TEXT) AS updated_ms,v.metadata::text
+            "SELECT s.id,g.subdomain,s.slug,s.activity::text,s.hub_redirect::text,s.channel,m.channel_id,v.version::text,CAST(m.created_at AS TEXT) AS updated_ms,v.metadata::text
              FROM sites s JOIN site_guilds g ON g.guild=s.guild
              JOIN LATERAL (SELECT request,version,metadata FROM site_versions WHERE site=s.id ORDER BY version DESC LIMIT 1) v ON TRUE
              JOIN messages m ON m.id=v.request AND m.guild_id=s.guild
-             WHERE s.guild=$1 ORDER BY m.created_at DESC, s.slug",
+             WHERE s.guild=$1 AND NOT s.hub_redirect ORDER BY m.created_at DESC, s.slug",
             &[guild],
         )
         .await
@@ -247,11 +286,11 @@ impl Db {
                 .filter_map(|row| {
                     Some(CatalogEntry {
                         site: site(row),
-                        origin: entry(row, 4).to_owned(),
-                        latest: entry(row, 5).to_owned(),
-                        version: entry(row, 6).parse().ok()?,
-                        updated: entry(row, 7).parse().ok()?,
-                        metadata: serde_json::from_str(entry(row, 8)).ok(),
+                        origin: entry(row, 5).to_owned(),
+                        latest: entry(row, 6).to_owned(),
+                        version: entry(row, 7).parse().ok()?,
+                        updated: entry(row, 8).parse().ok()?,
+                        metadata: serde_json::from_str(entry(row, 9)).ok(),
                     })
                 })
                 .collect()
@@ -262,7 +301,7 @@ impl Db {
         self.query(
             SqlAccess::Read,
             "sites.published_in",
-            "SELECT s.id, g.subdomain, s.slug, s.activity::text FROM sites s
+            "SELECT s.id, g.subdomain, s.slug, s.activity::text, s.hub_redirect::text FROM sites s
              JOIN site_versions v ON v.site=s.id JOIN site_guilds g ON g.guild=s.guild WHERE v.request=$1 AND s.guild=$2",
             &[request, guild],
         )

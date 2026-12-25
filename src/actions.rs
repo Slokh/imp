@@ -41,6 +41,8 @@ pub fn commands(sites: bool) -> Value {
         };
         commands.push(json!({ "name": "sites", "type": 1, "contexts": [0], "description": "Manage published sites", "options": [
             { "name": "subdomain", "type": 1, "description": "Set this server's imp.house name", "options": [word("name", "Server subdomain")] },
+            { "name": "hub-alias", "type": 1, "description": "Send an old hub to the server library", "options": [word("site", "Old hub name in its URL")] },
+            { "name": "hub-restore", "type": 1, "description": "Restore a site that was redirected to the library", "options": [word("site", "Site name in its URL")] },
             { "name": "delete", "type": 1, "description": "Delete a site, its versions and its state", "options": [word("site", "Site name in its URL")] },
             { "name": "delete-global", "type": 1, "description": "Delete a site in any server (imp maintainer only)",
                 "options": [word("server", "Server subdomain"), word("site", "Site name in its URL")] }
@@ -393,6 +395,19 @@ async fn manage_sites(used: &Used<'_>, admin: bool, command: &CommandData) {
                 Err(_) => "I couldn't set that subdomain. It may already be taken.".to_owned(),
             }
         }
+        "hub-alias" | "hub-restore" => {
+            if !crate::sites::arcade::enabled(used.app) {
+                return used.say("The server library isn't enabled.").await;
+            }
+            let Some(site) = get("site") else { return used.say("Give the old hub name from its URL.").await };
+            let redirect = action.name == "hub-alias";
+            match used.app.db().site_hub_redirect(&guild, site, redirect).await {
+                Ok(true) if redirect => "Old links now open the server library. The original versions and data are kept.".to_owned(),
+                Ok(true) => "Restored the original site.".to_owned(),
+                Ok(false) => "I couldn't find that site.".to_owned(),
+                Err(_) => "I couldn't update that site.".to_owned(),
+            }
+        }
         "delete" | "delete-global" => {
             let Some(site) = get("site") else { return used.say("Give the site name from its URL.").await };
             let server = get("server");
@@ -414,14 +429,20 @@ async fn pressed(agents: &Arc<Agents>, used: &Used<'_>, message: Id, text: &str,
     let (name, rest) = custom_id.split_once(':').unwrap_or((custom_id, ""));
     match name {
         "arcade" => {
-            if !crate::sites::arcade::available(used.app, used.guild)
-                || (rest != "hub"
-                    && (!crate::sites::arcade::site_id(rest)
-                        || !matches!(used.app.db().site_open(&used.guild.to_string(), rest).await, Ok(Some(site)) if site.activity)))
-            {
-                return used.say("That Imprint isn't available.").await;
+            if !crate::sites::arcade::available(used.app, used.guild) {
+                return used.say("The game library isn't available.").await;
             }
-            if !used.app.arcade_launch(used.user, rest) {
+            let selected = if rest == "hub" {
+                "hub"
+            } else if crate::sites::arcade::site_id(rest)
+                && let Ok(Some(site)) = used.app.db().site_open(&used.guild.to_string(), rest).await
+                && (site.activity || site.hub_redirect)
+            {
+                if site.hub_redirect { "hub" } else { rest }
+            } else {
+                return used.say("That app isn't available.").await;
+            };
+            if !used.app.arcade_launch(used.user, selected) {
                 return used.say("Try opening the Imprint again in a moment.").await;
             }
             used.respond(&json!({ "type": 12 })).await;
