@@ -16,7 +16,7 @@ RUN cargo chef cook --release --locked --recipe-path recipe.json
 COPY Cargo.toml Cargo.lock ./
 COPY assets ./assets
 COPY src ./src
-COPY packages/ui/imp.css packages/ui/tokens.json packages/ui/imp-inter-latin.woff2 ./packages/ui/
+COPY packages/ui/imp.css packages/ui/tokens.json packages/ui/imp-*-latin.woff2 ./packages/ui/
 COPY apps/stylebook/public ./apps/stylebook/public
 COPY apps/home/public ./apps/home/public
 RUN cargo build --release --locked
