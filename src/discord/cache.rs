@@ -66,6 +66,7 @@ pub struct Cache {
 pub struct Guild {
     pub id: Id,
     pub name: String,
+    pub icon: Option<String>,
     pub emojis: Vec<String>,
     owner: Id,
     roles: HashMap<Id, Role>,
@@ -97,6 +98,7 @@ impl Cache {
                     let mut cached = Guild {
                         id,
                         name: guild.name.clone(),
+                        icon: guild.icon.map(|hash| hash.to_string()),
                         emojis: emojis(&guild.emojis),
                         owner: guild.owner_id.get(),
                         roles: guild.roles.iter().map(|role| (role.id.get(), role.clone())).collect(),
@@ -117,6 +119,7 @@ impl Cache {
             DispatchEvent::GuildUpdate(update) => {
                 if let Some(guild) = self.guilds.get_mut(&update.id.get()) {
                     guild.name.clone_from(&update.name);
+                    guild.icon = update.icon.map(|hash| hash.to_string());
                     guild.owner = update.owner_id.get();
                 }
             }
@@ -724,6 +727,7 @@ mod tests {
         let guild = Guild {
             id: GUILD,
             name: "server".into(),
+            icon: None,
             emojis: Vec::new(),
             owner: 99,
             roles: HashMap::from([(GUILD, role(GUILD, READABLE)), (MOD_ROLE, role(MOD_ROLE, Permissions::empty()))]),

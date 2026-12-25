@@ -3,7 +3,7 @@
 use nanocode_executor::timeout;
 use nanocode_http::{StatusCode as Status, server::Reply};
 use serde::Deserialize;
-use serde_json::json;
+use serde_json::{Value, json};
 
 use super::{TIMEOUT, failure, json_reply, missing};
 use crate::{
@@ -46,7 +46,15 @@ pub(super) async fn list(app: &App, server: &str, user: Id) -> Result<Reply, Str
         return Ok(failure(Status::SERVICE_UNAVAILABLE, "Discord is still connecting. Try again shortly."));
     };
     let listings: Vec<_> = entries.iter().map(|entry| metadata::listing(entry, false)).collect();
-    Ok(json_reply(&json!({ "url": server_url(&hostname), "imprints": listings })))
+    Ok(json_reply(&json!({ "url": server_url(&hostname), "server": identity(app, guild), "imprints": listings })))
+}
+
+/// The server's name and icon, for the home button.
+pub(super) fn identity(app: &App, guild: Id) -> Value {
+    let cache = app.cache();
+    let server = cache.guild(guild);
+    let icon = server.and_then(|server| server.icon.as_deref()).map(|hash| format!("https://cdn.discordapp.com/icons/{guild}/{hash}.png?size=128"));
+    json!({ "name": server.map(|server| &server.name), "icon": icon })
 }
 
 pub(super) async fn visible(app: &App, guild: Id, user: Id, roles: &[Id]) -> Result<Option<Vec<crate::sites::db::CatalogEntry>>, String> {

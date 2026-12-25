@@ -55,7 +55,7 @@ fn first_party(mut reply: Reply, ancestors: &str) -> Reply {
     reply.headers.insert(
         "content-security-policy",
         HeaderValue::from_str(&format!(
-            "default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'; connect-src 'self'; frame-src 'self'; img-src 'self' https://*.imp.house; base-uri 'none'; form-action 'none'; frame-ancestors {ancestors}",
+            "default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'; connect-src 'self'; frame-src 'self'; img-src 'self' https://*.imp.house https://cdn.discordapp.com/icons/ https://cdn.discordapp.com/avatars/; base-uri 'none'; form-action 'none'; frame-ancestors {ancestors}",
         )).expect("validated frame origins"),
     );
     reply
@@ -103,7 +103,6 @@ async fn serve_inner(app: &App, request: Request, web_origin: &'static str) -> R
         let asset = match path {
             "/" | "/embed" | "/catalog" | "/login" | "/oauth/callback" => Some(("text/html; charset=utf-8", include_str!("arcade-ui/index.html"))),
             "/arcade.css" => Some(("text/css; charset=utf-8", include_str!("arcade-ui/arcade.css"))),
-            "/imprint-mark.svg" => Some(("image/svg+xml", include_str!("../../apps/stylebook/public/imp-mark.svg"))),
             "/arcade.mjs" => Some(("text/javascript; charset=utf-8", include_str!("arcade-ui/arcade.mjs"))),
             "/discord-sdk.mjs" => Some(("text/javascript; charset=utf-8", include_str!("arcade-ui/discord-sdk.mjs"))),
             "/robots.txt" => Some(("text/plain", "User-agent: *\nDisallow:\n")),
@@ -111,7 +110,7 @@ async fn serve_inner(app: &App, request: Request, web_origin: &'static str) -> R
         };
         if let Some((mime, body)) = asset {
             let mut response = typed(Status::OK, mime, body);
-            if matches!(path, "/discord-sdk.mjs" | "/imprint-mark.svg") {
+            if path == "/discord-sdk.mjs" {
                 response.headers.insert("cache-control", HeaderValue::from_static("public, max-age=86400"));
             }
             if path == "/" && web_origin == LEGACY_WEB {
@@ -155,12 +154,7 @@ async fn serve_inner(app: &App, request: Request, web_origin: &'static str) -> R
             let Ok(Ok(member)) = timeout(TIMEOUT, app.rest.member(guild, user)).await else {
                 return Ok(failure(Status::FORBIDDEN, "Only members of the Discord server can play together."));
             };
-            let (player, grant) = sites.grant(&input.site, user, now() / 1000);
-            let profile = match member.get("user").cloned().and_then(|user| serde_json::from_value::<User>(user).ok()) {
-                Some(identity) => player_profile(app.db(), &input.site, &player, user, &identity, &member).await,
-                None => None,
-            };
-            json_reply(&json!({ "site": input.site, "grant": grant, "profile": profile }))
+            json_reply(&game_session(app, sites, &input.site, user, None, &member).await?)
         }
         (Method::POST, "/api/session") if web || activity => {
             let entry: Entry = match read_json(request.body).await {
@@ -222,7 +216,7 @@ async fn serve_inner(app: &App, request: Request, web_origin: &'static str) -> R
             let Ok(Ok(member)) = timeout(TIMEOUT, app.rest.member(guild, identity.user)).await else {
                 return Ok(failure(Status::FORBIDDEN, "Only members of the Discord server can play together."));
             };
-            let mut session = game_session(app, sites, game, identity.user, &identity.profile, &member).await;
+            let mut session = game_session(app, sites, game, identity.user, Some(identity.profile), &member).await?;
             if activity {
                 // Only the trusted launcher receives this; it passes it to Discord's SDK in memory.
                 session["accessToken"] = json!(identity.token);
@@ -310,10 +304,15 @@ async fn discord_user(app: &App, token: &str) -> Result<User, ()> {
     .map_err(|_| ())
 }
 
-async fn game_session(app: &App, sites: &super::Sites, game: &str, user: Id, profile: &User, member: &Value) -> Value {
+async fn game_session(app: &App, sites: &super::Sites, game: &str, user: Id, profile: Option<User>, member: &Value) -> Result<Value, String> {
     let (player, grant) = sites.grant(game, user, now() / 1000);
-    let profile = player_profile(app.db(), game, &player, user, profile, member).await;
-    json!({ "site": game, "grant": grant, "profile": profile })
+    let profile = match profile.or_else(|| serde_json::from_value(member["user"].clone()).ok()) {
+        Some(profile) => player_profile(app.db(), game, &player, user, &profile, member).await,
+        None => None,
+    };
+    let card = app.db().site_card(game, None).await?.flatten();
+    let (title, look) = card.map(|card| (card.title, card.look)).unzip();
+    Ok(json!({ "site": game, "grant": grant, "profile": profile, "title": title, "look": look.flatten() }))
 }
 
 async fn player_profile(db: &Db, site: &str, player: &str, user_id: Id, user: &User, member: &Value) -> Option<Value> {

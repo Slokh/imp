@@ -17,7 +17,7 @@ On an imp-published site:
 </main>
 ```
 
-In another workspace, depend on `@imp/ui` and import `@imp/ui/imp.css` (or serve its adjacent `imp-inter-latin.woff2` alongside the stylesheet). Text uses local Inter with a system fallback and never needs a CDN. The kit has no JavaScript. Keep classes and native semantics together: a button does an action, an anchor navigates, a radio group chooses one option, and a dialog gets a heading and a close control.
+In another workspace, depend on `@imp/ui` and import `@imp/ui/imp.css` (or serve the adjacent `.woff2` files alongside the stylesheet). Text uses local Inter with a system fallback and never needs a CDN. The kit has no JavaScript. Keep classes and native semantics together: a button does an action, an anchor navigates, a radio group chooses one option, and a dialog gets a heading and a close control.
 
 For a Discord Activity, serve the same CSS from the Activity's mapped origin, not from a CDN. Keep game controls, shared-state decisions, and Discord authentication out of the style package.
 
@@ -25,6 +25,8 @@ For a Discord Activity, serve the same CSS from the Activity's mapped origin, no
 - **Layout and type:** `.imp-page` sets readable width, `.imp-stack` spaces vertically, `.imp-row` wraps actions, and `.imp-grid` makes flexible groups. Use `.imp-title` for headings, `.imp-display` sparingly, and `.imp-mono` for code and numbers. Use `.imp-prose` for readable articles and guides.
 - **Actions and inputs:** `.imp-button` is primary; use `data-variant="secondary"` or `quiet` alongside it. `.imp-field` holds a label, `.imp-input`, and an optional `.imp-hint` connected by `aria-describedby`. For discrete choices, use a radio and label inside each `.imp-choice`; use a labeled `.imp-range` with a visible value for a range. Don't remove focus indicators.
 - **Feedback and status:** Use `.imp-badge` for short status, `.imp-note` for instructions and errors, `.imp-card` for a group, and `.imp-empty` to explain what's missing and how to start. Reserve `data-tone="raised"` on a card for a single focal surface, not every section. `.imp-scoreboard` is an ordered list with explicit rank, player, and score. Don't communicate a state by color alone.
+- **Voices:** Besides Inter for text, an Imprint can set its name and headings in one display face: `Imp Block` (weight 400; loud), `Imp Round` (800; soft), `Imp Book` (400; literary) or `Imp Pixel` (600; arcade). Pick one, and keep Inter for anything longer than a line.
+- **Size:** The same page runs in a 320-pixel phone, a landscape phone, a Discord panel and a full desktop window. Lay out by the space you have (container or viewport queries, `clamp()`, auto-fit grids), not by device, and rearrange for wide frames instead of centering a phone column.
 - **Motion:** Keep most changes immediate. Controls honor reduced motion. Don't require sound, hover, or a gesture with no keyboard alternative.
 
 ## SVGs, charts, and exported artifacts

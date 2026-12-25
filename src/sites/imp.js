@@ -71,7 +71,7 @@
 
   function navigation(options) {
     if (!canNavigate) return;
-    const tabs = options?.tabs.map(({ id, label, icon }) => ({ id, label, icon })) ?? [];
+    const tabs = options?.tabs.map(({ id, label }) => ({ id, label })) ?? [];
     onSelect = options?.onSelect;
     navIds = tabs.map(tab => tab.id);
     if (!navPort) {
@@ -94,6 +94,7 @@
     list: () => state('list'),
     loadProgress: () => state('load_progress'),
     saveProgress: value => state('save_progress', undefined, value),
+    tile: text => state('tile', undefined, text ?? null),
     canNavigate,
     navigation,
     canShare,

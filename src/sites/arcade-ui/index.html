@@ -7,35 +7,27 @@
 <link rel="stylesheet" href="/arcade.css">
 <body class="imp-ui">
 <main id="activity">
-  <header id="launcher" class="imp-stack">
-    <div class="splash-mark" aria-hidden="true">
-      <span class="spark spark-one">✦</span><span class="spark spark-two">✧</span><span class="spark spark-three">✦</span>
-      <img src="/imprint-mark.svg" width="72" height="72" alt="">
-    </div>
-    <strong id="launcher-title">imp</strong>
-    <p id="status" class="imp-copy" role="status">Waking up…</p>
-    <span id="spinner" aria-hidden="true"></span>
+  <section id="home" hidden aria-labelledby="server-name">
+    <header>
+      <span id="server-icon"></span>
+      <div>
+        <h1 id="server-name"></h1>
+        <p id="here" hidden></p>
+      </div>
+      <span id="faces"></span>
+    </header>
+    <p id="home-error" role="alert" hidden></p>
+    <p id="home-empty" hidden>Nothing here yet.</p>
+    <ul id="table"></ul>
+    <ul id="shelf" aria-label="Older"></ul>
+  </section>
+  <section id="launcher">
+    <strong id="launcher-title"></strong>
+    <p id="status" role="status">Opening…</p>
     <a id="sign-in" class="imp-button" href="/login" aria-describedby="status" hidden>Continue</a>
-  </header>
-  <section id="catalog" class="imp-page imp-stack" hidden aria-labelledby="catalog-title">
-    <div class="catalog-brand"><img src="/imprint-mark.svg" width="32" height="32" alt=""><span>imp</span></div>
-    <div class="store-heading">
-      <h1 class="imp-title" id="catalog-title">Library</h1>
-      <p id="catalog-caption" class="imp-copy">Made by your server.</p>
-    </div>
-    <section id="featured" aria-label="Recently updated" hidden></section>
-    <div class="store-browse">
-      <h2>Browse</h2>
-      <label class="store-search"><span class="store-visually-hidden">Search the library</span>
-        <input id="catalog-search" type="search" placeholder="Search">
-      </label>
-    </div>
-    <p class="imp-copy" id="catalog-empty" hidden>Nothing here yet.</p>
-    <p id="catalog-error" class="imp-copy" role="alert" hidden></p>
-    <ul id="imprints" aria-label="Library"></ul>
   </section>
   <iframe id="game" title="Game or app" sandbox="allow-scripts allow-pointer-lock" hidden></iframe>
-  <nav id="activity-dock" class="imp-dock" aria-label="Imprint navigation" hidden></nav>
+  <nav id="dock" aria-label="Navigation" hidden></nav>
 </main>
 <dialog id="share-preview" aria-labelledby="share-title" aria-describedby="share-channel">
   <div class="imp-stack">

@@ -10,12 +10,12 @@ use nanocode_sync::future::join;
 use serde::Deserialize;
 use serde_json::json;
 
-use super::{TIMEOUT, User, catalog, failure, game_session, json_reply, missing, read_json, share, site_id};
+use super::{TIMEOUT, catalog, failure, game_session, json_reply, missing, read_json, share, site_id};
 use crate::{
     agent::now,
     app::App,
     discord::Id,
-    sites::{BASE64, Sites, metadata},
+    sites::{BASE64, GRANT_LIFETIME, Sites, metadata},
 };
 
 #[derive(Deserialize)]
@@ -27,11 +27,11 @@ struct Input {
 }
 
 const CONTEXT: &str = "imp activity hub v1";
-const LIFETIME: i64 = 15 * 60;
 
-// The hub ticket keeps Discord OAuth credentials out of subsequent API requests.
+// The hub ticket keeps Discord OAuth credentials out of subsequent API requests. It lasts as long as a game's
+// grant, so there is a home to return to; every use rechecks the live Activity and the member's channels.
 pub(super) fn token(sites: &Sites, user: Id, instance: &str, now: i64) -> String {
-    let claims = format!("{user}.{instance}.{}", now + LIFETIME);
+    let claims = format!("{user}.{instance}.{}", now + GRANT_LIFETIME.as_secs() as i64);
     format!("{claims}.{}", BASE64.encode(sites.mac(CONTEXT, &claims).finish().as_ref()))
 }
 
@@ -81,15 +81,10 @@ pub(super) async fn request(app: &App, sites: &Sites, application: Id, guild: Id
         if !entries.iter().any(|entry| entry.site.activity && entry.site.id == id) {
             return Ok(missing());
         }
-        let mut session = if let Some(profile) = member.get("user").cloned().and_then(|value| serde_json::from_value::<User>(value).ok()) {
-            game_session(app, sites, id, user, &profile, &member).await
-        } else {
-            let (_, grant) = sites.grant(id, user, now() / 1000);
-            json!({"site": id, "grant": grant, "profile": null})
-        };
+        let mut session = game_session(app, sites, id, user, None, &member).await?;
         session["shareToken"] = json!(share::token(sites, id, user, &input.instance, now() / 1000));
         return Ok(json_reply(&session));
     }
     let games: Vec<_> = entries.iter().map(|entry| metadata::listing(entry, true)).collect();
-    Ok(json_reply(&json!({ "imprints": games })))
+    Ok(json_reply(&json!({ "server": catalog::identity(app, guild), "imprints": games })))
 }

@@ -17,6 +17,7 @@ pub const SCHEMA: &[&str] = &[
     "ALTER TABLE sites DROP CONSTRAINT IF EXISTS sites_guild_channel_chain_key",
     "ALTER TABLE sites ADD COLUMN IF NOT EXISTS activity BOOLEAN NOT NULL DEFAULT FALSE",
     "ALTER TABLE sites ADD COLUMN IF NOT EXISTS hub_redirect BOOLEAN NOT NULL DEFAULT FALSE",
+    "ALTER TABLE sites ADD COLUMN IF NOT EXISTS tile JSONB",
     "CREATE TABLE IF NOT EXISTS site_versions (
         site TEXT NOT NULL REFERENCES sites(id) ON DELETE CASCADE, version INTEGER NOT NULL, request TEXT NOT NULL UNIQUE,
         bytes INTEGER NOT NULL, files JSONB NOT NULL, last_error TEXT, error_at TIMESTAMPTZ,
@@ -59,6 +60,13 @@ pub struct CatalogEntry {
     pub version: i32,
     pub updated: i64,
     pub(super) metadata: Option<super::metadata::Card>,
+    pub tile: Option<Tile>,
+}
+
+/// The line an Imprint last put on its tile, and the player it was set for when we have their picture.
+pub struct Tile {
+    pub text: String,
+    pub face: Option<String>,
 }
 
 pub struct Draft<'a> {
@@ -192,10 +200,31 @@ impl Db {
             .map(|rows| !rows.is_empty())
     }
 
-    pub async fn site_has_version(&self, id: &str, version: i32) -> Result<bool, String> {
-        self.query(SqlAccess::Read, "sites.has_version", "SELECT 1::text FROM site_versions WHERE site=$1 AND version=$2::integer", &[id, &version.to_string()])
-            .await
-            .map(|rows| !rows.is_empty())
+    /// The card of one version, or the latest. The outer None means there is no such version.
+    pub(super) async fn site_card(&self, id: &str, version: Option<i32>) -> Result<Option<Option<super::metadata::Card>>, String> {
+        let version = version.map(|number| number.to_string()).unwrap_or_default();
+        self.query(
+            SqlAccess::Read,
+            "sites.card",
+            "SELECT metadata::text FROM site_versions WHERE site=$1 AND (NULLIF($2, '') IS NULL OR version=NULLIF($2, '')::integer)
+             ORDER BY site_versions.version DESC LIMIT 1",
+            &[id, &version],
+        )
+        .await
+        .map(|rows| rows.first().map(|row| serde_json::from_str(entry(row, 0)).ok()))
+    }
+
+    /// Setting the same line again keeps who set it and when, so reopening an Imprint doesn't look like news.
+    pub async fn set_site_tile(&self, id: &str, player: &str, text: &str, now: i64) -> Result<(), String> {
+        self.query(
+            SqlAccess::Write,
+            "sites.set_tile",
+            "UPDATE sites SET tile = CASE WHEN $3::text='' THEN NULL ELSE jsonb_build_object('text', $3::text, 'player', $2::text, 'at', $4::bigint) END
+             WHERE id=$1 AND tile->>'text' IS DISTINCT FROM NULLIF($3::text, '')",
+            &[id, player, text, &now.to_string()],
+        )
+        .await
+        .map(|_| ())
     }
 
     pub async fn site_subdomain(&self, guild: &str, subdomain: &str) -> Result<(), String> {
@@ -273,11 +302,12 @@ impl Db {
         self.query(
             SqlAccess::Read,
             "sites.catalog",
-            "SELECT s.id,g.subdomain,s.slug,s.activity::text,s.hub_redirect::text,s.channel,m.channel_id,v.version::text,CAST(m.created_at AS TEXT) AS updated_ms,v.metadata::text
+            "SELECT s.id,g.subdomain,s.slug,s.activity::text,s.hub_redirect::text,s.channel,m.channel_id,v.version::text,CAST(GREATEST(m.created_at, (s.tile->>'at')::bigint) AS TEXT) AS updated_ms,v.metadata::text,s.tile->>'text',
+                    (SELECT a.player FROM site_avatars a WHERE a.site=s.id AND a.player=s.tile->>'player')
              FROM sites s JOIN site_guilds g ON g.guild=s.guild
              JOIN LATERAL (SELECT request,version,metadata FROM site_versions WHERE site=s.id ORDER BY version DESC LIMIT 1) v ON TRUE
              JOIN messages m ON m.id=v.request AND m.guild_id=s.guild
-             WHERE s.guild=$1 AND NOT s.hub_redirect ORDER BY m.created_at DESC, s.slug",
+             WHERE s.guild=$1 AND NOT s.hub_redirect ORDER BY GREATEST(m.created_at, (s.tile->>'at')::bigint) DESC, s.slug",
             &[guild],
         )
         .await
@@ -291,6 +321,7 @@ impl Db {
                         version: entry(row, 7).parse().ok()?,
                         updated: entry(row, 8).parse().ok()?,
                         metadata: serde_json::from_str(entry(row, 9)).ok(),
+                        tile: row.get(10).cloned().flatten().map(|text| Tile { text, face: row.get(11).cloned().flatten() }),
                     })
                 })
                 .collect()

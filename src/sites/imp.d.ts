@@ -23,7 +23,7 @@ interface ImpShareCard {
 
 interface ImpNavigation {
   /** Two to four sections. IDs use lowercase letters, digits and hyphens, start with a letter, and are at most 24 characters. Labels are at most 14 characters. */
-  tabs: ReadonlyArray<{ id: string; label: string; icon?: 'play' | 'list' | 'chart' | 'book' | 'spark' }>;
+  tabs: ReadonlyArray<{ id: string; label: string }>;
   /** ID of the section the Imprint is showing. Defaults to the first tab. */
   active?: string;
   /** Render the selected section, then call navigation again with its ID as active. */
@@ -45,9 +45,11 @@ interface ImpSDK {
   loadProgress(): Promise<ImpJson>;
   /** Replaces this player's save (up to 4096 UTF-8 JSON bytes); null clears it. */
   saveProgress(value: ImpJson): Promise<true>;
+  /** Say what's going on in this Imprint on its tile in the library, such as "Mika leads by 4". One line of up to 48 characters, shown with the player's face when known. null returns the tile to its title. */
+  tile(text: string | null): Promise<true>;
   /** True in the Activity launcher, on Discord or the web. */
   readonly canNavigate: boolean;
-  /** Configure the bottom tabs, or pass null to remove them. Does nothing outside the Activity launcher. */
+  /** Configure the tabs, shown under a tall frame and beside a wide one, or pass null to remove them. Does nothing outside the Activity launcher. */
   navigation(options: ImpNavigation | null): void;
   /** True inside a signed-in Discord Activity, not in the standalone browser view. */
   readonly canShare: boolean;
