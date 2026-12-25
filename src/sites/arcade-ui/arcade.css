@@ -79,3 +79,54 @@ main > * { grid-area: 1 / 1; }
 #catalog-error { margin: 0; }
 #imprints li > span:first-child { overflow-wrap: anywhere; }
 #imprints button { margin-block: var(--imp-space-2); }
+
+/* The mark animates while Discord connects, never after the content is ready. */
+#launcher:not(:has(#spinner[hidden])) { background: radial-gradient(ellipse at 50% 48%, rgb(145 102 211 / 14%), transparent 48%); }
+#launcher strong { font-size: 1.65rem; letter-spacing: -.035em; }
+.splash-mark { position: relative; width: 116px; height: 106px; display: grid; place-items: center; isolation: isolate; }
+.splash-mark img { box-shadow: 0 10px 35px rgb(154 110 239 / 35%); border-radius: 18px; }
+.spark { position: absolute; color: var(--imp-color-accent); font-size: 20px; opacity: .85; }
+.spark-one { inset: 5px 5px auto auto; }
+.spark-two { inset: auto auto 10px 1px; font-size: 16px; }
+.spark-three { inset: 10px auto auto 10px; font-size: 11px; }
+#launcher:not(:has(#spinner[hidden])) .splash-mark img { animation: imp-bob 1450ms ease-in-out infinite; }
+#launcher:not(:has(#spinner[hidden])) .spark { animation: imp-twinkle 900ms ease-in-out infinite alternate; }
+.spark-two { animation-delay: 160ms !important; }
+.spark-three { animation-delay: 340ms !important; }
+@keyframes imp-bob { 50% { transform: translateY(-8px) rotate(-5deg); } }
+@keyframes imp-twinkle { to { transform: scale(.65); opacity: .35; } }
+@media (prefers-reduced-motion: reduce) {
+  #launcher:not(:has(#spinner[hidden])) .spark, #launcher:not(:has(#spinner[hidden])) .splash-mark img { animation: none; }
+}
+
+#catalog { max-inline-size: 62rem; margin-inline: auto; }
+.store-heading { display: grid; gap: 4px; }
+.store-heading h1 { font-size: clamp(2rem, 6vw, 3rem); letter-spacing: -.045em; line-height: 1.05; }
+.store-heading p { margin: 0; }
+.store-browse { display: flex; align-items: center; gap: 12px; justify-content: space-between; }
+.store-browse h2 { font-size: 1.08rem; margin: 0; }
+.store-search { max-width: min(62%, 240px); }
+.store-search input { box-sizing: border-box; width: 100%; min-height: var(--imp-size-tap); padding: 0 12px; font: inherit;
+  border: 1px solid var(--imp-color-line); border-radius: 10px; background: var(--imp-color-surface); color: var(--imp-color-ink); }
+.store-visually-hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+
+#imprints { display: grid; gap: 8px; grid-template-columns: repeat(auto-fit, minmax(min(100%, 295px), 1fr)); }
+.store-card, #imprints .store-card { --store-tone: #c6a9f2; --store-base: #302641; display: grid; align-items: center; color: var(--imp-color-ink);
+  grid-template-columns: 54px minmax(0, 1fr) auto; gap: 10px; border: 1px solid var(--imp-color-line); border-radius: 14px; padding: 10px; background: var(--imp-color-surface); }
+.store-card[data-kind="tool"], #imprints .store-card[data-kind="tool"] { --store-tone: #b8dacd; --store-base: #203e37; }
+.store-card[data-kind="guide"], #imprints .store-card[data-kind="guide"] { --store-tone: #ffc9a1; --store-base: #493022; }
+.store-card[data-kind="site"], #imprints .store-card[data-kind="site"] { --store-tone: #b6d0f5; --store-base: #28344c; }
+.store-art { position: relative; display: grid; place-items: center; overflow: hidden; width: 54px; aspect-ratio: 1; border-radius: 12px;
+  color: var(--store-tone); background: repeating-radial-gradient(ellipse at 82% 18%, transparent 0 9px, rgb(255 255 255 / 10%) 10px 11px), var(--store-base); }
+.store-art span { font-weight: 800; letter-spacing: -.04em; }
+.store-art img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+.store-copy { min-width: 0; overflow-wrap: anywhere; }
+.store-copy h2, .store-copy h3, .store-copy p { margin: 0; }
+.store-copy h3 { font-size: 1rem; line-height: 1.15; }
+.store-copy p { font-size: .82rem; line-height: 1.35; margin-top: 4px; opacity: .82; }
+.store-kicker { font-size: .66rem; text-transform: uppercase; font-weight: 700; letter-spacing: .07em; opacity: .8; }
+#imprints .store-action, .store-action { margin: 0; padding: 0 12px; min-width: 55px; white-space: nowrap; min-height: var(--imp-size-tap); }
+.store-feature { grid-template-columns: minmax(0,1fr) auto; padding: 12px; }
+.store-feature .store-art { grid-column: 1 / -1; width: 100%; aspect-ratio: auto; height: clamp(110px,25vw,180px); }
+.store-feature .store-art span { font-size: 3.5rem; }
+.store-feature .store-copy h2 { font-size: 1.4rem; line-height: 1.16; }

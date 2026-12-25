@@ -41,7 +41,8 @@ window.addEventListener('message', async event => {
     port.close();
   }
 });
-const embedded = /^\d+\.discordsays\.com$/.test(location.hostname);
+const discordApp = /^(\d+)\.discordsays\.com$/.exec(location.hostname)?.[1];
+const embedded = Boolean(discordApp);
 if (embedded) document.body.classList.add('discord-activity');
 const page = new URL(location.href);
 let config;
@@ -105,7 +106,7 @@ function openGame({ site: id, grant, profile, shareToken }, revision) {
   if (validVersion(revision)) url.pathname += 'v/' + revision + '/';
   url.hash = new URLSearchParams({ imp: grant, ...(shareToken ? { share: '1' } : {}) }).toString();
   launch = { grant, profile, shareToken };
-  showLoading('Opening Imprint…');
+  showLoading('Ready in a moment…');
   game.dataset.loading = '';
   game.addEventListener('load', () => {
     delete game.dataset.loading;
@@ -128,7 +129,7 @@ function showError(error) {
 
 function requireSignIn() {
   if (!(serverSlug(server) || siteId(site))) throw new Error('Open an Imprint from Discord.');
-  status.textContent = server ? 'Sign in with Discord to see this server’s Imprints.' : 'Sign in with Discord to open this Imprint.';
+  status.textContent = server ? 'Sign in with Discord to see your server’s library.' : 'Sign in with Discord to continue.';
   spinner.hidden = true;
   button.href = '/login?' + new URLSearchParams(target());
   button.target = '_top';
@@ -149,7 +150,6 @@ async function signIn() {
 }
 
 async function webCatalog() {
-  document.getElementById('launcher-title').textContent = 'Server Imprints';
   if (!serverSlug(server)) throw new Error('Open this catalog from its server link.');
   let view;
   try {
@@ -165,51 +165,94 @@ async function webCatalog() {
 function showCatalog(items, play) {
   const catalog = document.getElementById('catalog');
   const list = document.getElementById('imprints');
+  const featured = document.getElementById('featured');
+  const search = document.getElementById('catalog-search');
+  const empty = document.getElementById('catalog-empty');
   const error = document.getElementById('catalog-error');
-  document.getElementById('catalog-title').textContent = play ? 'Server Games' : 'Server Imprints';
-  document.getElementById('catalog-empty').textContent = play ? 'No games to show yet.' : 'No Imprints to show yet.';
-  list.replaceChildren();
-  for (const item of items) {
-    const name = item.name.replaceAll('-', ' ');
+  const types = { game: 'Game', tool: 'Tool', guide: 'Guide', site: 'Site' };
+  const labels = { game: 'Games', tool: 'Tools', guide: 'Guides', site: 'Sites' };
+  let busy = false;
+  document.getElementById('catalog-title').textContent = play ? 'Games' : 'Library';
+  document.getElementById('catalog-caption').textContent = play ? 'Made here. Play together.' : 'Made by your server.';
+
+  function tile(item, hero) {
+    const name = item.title || item.name.replaceAll('-', ' ');
+    const kind = Object.hasOwn(types, item.kind) ? item.kind : item.activity ? 'game' : 'site';
+    const card = document.createElement(hero ? 'article' : 'li');
+    card.className = 'store-card' + (hero ? ' store-feature' : '');
+    card.dataset.kind = kind;
+    const art = document.createElement('div');
+    art.className = 'store-art';
+    art.setAttribute('aria-hidden', 'true');
+    const mark = document.createElement('span');
+    mark.textContent = name.trim().split(/\s+/).slice(0, 2).map(word => Array.from(word)[0]).join('').toUpperCase();
+    art.append(mark);
+    if (item.cover) {
+      const image = document.createElement('img');
+      image.src = item.cover;
+      image.alt = '';
+      image.loading = hero ? 'eager' : 'lazy';
+      image.decoding = 'async';
+      image.onerror = () => image.remove();
+      art.append(image);
+    }
+    const copy = document.createElement('div');
+    copy.className = 'store-copy';
+    const kicker = document.createElement('span');
+    kicker.className = 'store-kicker';
+    kicker.textContent = hero ? 'Recently updated · ' + types[kind] : types[kind];
+    const title = document.createElement(hero ? 'h2' : 'h3');
+    title.textContent = name;
+    copy.append(kicker, title);
+    if (item.summary) {
+      const summary = document.createElement('p');
+      summary.textContent = item.summary;
+      copy.append(summary);
+    }
+    const action = document.createElement(play ? 'button' : 'a');
+    action.className = 'imp-button store-action';
+    action.textContent = play || item.activity ? 'Play' : 'Open';
+    action.setAttribute('aria-label', action.textContent + ' ' + name);
     if (play) {
-      const row = document.createElement('li');
-      const title = document.createElement('span');
-      title.textContent = name;
-      const open = document.createElement('button');
-      open.className = 'imp-button';
-      open.type = 'button';
-      open.textContent = 'Play';
-      open.setAttribute('aria-label', 'Play ' + name);
-      open.onclick = async () => {
-        const buttons = [...list.querySelectorAll('button')];
+      action.type = 'button';
+      action.onclick = async () => {
+        if (busy) return;
+        busy = true;
+        const buttons = [...catalog.querySelectorAll('button')];
         buttons.forEach(button => { button.disabled = true; });
         error.hidden = true;
+        action.textContent = 'Opening…';
         try {
-          await play(item.id);
+          await play(item.id, name);
           catalog.hidden = true;
         } catch (failure) {
-          error.textContent = failure.message || 'This game couldn’t be opened.';
+          error.textContent = failure.message || 'Couldn’t open this game.';
           error.hidden = false;
+          action.textContent = 'Play';
           buttons.forEach(button => { button.disabled = false; });
+          busy = false;
         }
       };
-      row.append(title, open);
-      list.append(row);
-      continue;
+    } else {
+      action.href = item.url;
+      action.target = '_top';
     }
-    const row = document.createElement('li');
-    const link = document.createElement('a');
-    link.className = 'imp-link';
-    link.href = item.url;
-    link.target = '_top';
-    link.textContent = name;
-    const type = document.createElement('span');
-    type.className = 'imp-label';
-    type.textContent = item.activity ? 'Activity' : 'Website';
-    row.append(link, type);
-    list.append(row);
+    card.append(art, copy, action);
+    return card;
   }
-  document.getElementById('catalog-empty').hidden = items.length !== 0;
+  function render() {
+    const query = search.value.toLowerCase().trim();
+    const matched = items.filter(item => [item.title, item.name, item.summary, labels[item.kind]]
+      .some(text => text?.toLowerCase().includes(query)));
+    const hero = query || matched.length < 2 ? null : matched[0];
+    featured.replaceChildren(...(hero ? [tile(hero, true)] : []));
+    featured.hidden = !hero;
+    list.replaceChildren(...matched.filter(item => item !== hero).map(item => tile(item, false)));
+    empty.textContent = query ? 'No matches.' : 'Nothing here yet.';
+    empty.hidden = matched.length !== 0;
+  }
+  search.oninput = render;
+  render();
   catalog.hidden = false;
   launcher.hidden = true;
 }
@@ -270,7 +313,7 @@ async function activityGame() {
   const session = await api('session', { entry: 'activity', code, site: sharedSite, instance: sdk.instanceId });
   await sdk.commands.authenticate({ access_token: session.accessToken });
   if (!session.hub) return openGame(session);
-  const input = { token: session.accessToken, instance: sdk.instanceId };
+  const input = { token: session.hubToken, instance: sdk.instanceId };
   let view;
   try {
     view = await api('activity-hub', input);
@@ -280,8 +323,9 @@ async function activityGame() {
     await new Promise(resolve => setTimeout(resolve, 750));
     view = await api('activity-hub', input);
   }
-  showCatalog(view.imprints, async site => {
+  showCatalog(view.imprints, async (site, title) => {
     const game = await api('activity-hub', { ...input, site });
+    document.getElementById('launcher-title').textContent = title;
     launcher.hidden = false;
     openGame(game);
   });
@@ -289,7 +333,7 @@ async function activityGame() {
 
 
 try {
-  config = await api('config');
+  config = embedded ? { application: discordApp } : page.pathname === '/login' ? await api('config') : undefined;
   await (embedded ? activityGame() : webGame());
 } catch (error) {
   showError(error);

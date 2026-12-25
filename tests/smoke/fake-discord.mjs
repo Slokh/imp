@@ -61,6 +61,7 @@ const events = new Map()
 let fixtureAvatar = null
 let fixtureBlockedMember = false
 let fixtureExchanges = 0
+let fixtureIdentities = 0
 const server = http.createServer((request, response) => {
   let body = ''
   request.on('data', (chunk) => (body += chunk))
@@ -83,6 +84,7 @@ const server = http.createServer((request, response) => {
       return json(response, { access_token: 'fixture-' + code.split('-').at(-1) })
     }
     if (mode === 'arcade' && url === '/users/@me') {
+      fixtureIdentities++
       const id = { 'Bearer fixture-alex': '102', 'Bearer fixture-sam': '101', 'Bearer fixture-visitor': '777' }[request.headers.authorization]
       if (id) return json(response, { id, username: 'player', global_name: 'Player', avatar: id === '102' ? fixtureAvatar : null })
       response.writeHead(401)
@@ -318,7 +320,10 @@ function claude(response, request) {
   const call = tool && 'text(await tools.' + tool[0] + '(' + JSON.stringify(tool[1]) + '))'
   const fixtureHtml = '<!doctype html><title>TOY Box</title><p>' + (siteJob?.[1] ?? '') + '</p><script type="module" src="./game.js"></script>'
   const fixtureJs = 'document.body.dataset.player = imp.me ?? "anonymous"; imp.list().then(() => document.body.dataset.state = "ok"); setTimeout(() => { throw new Error("sample error") }, 50)'
-  const build = siteJob && 'mkdir -p toy && printf %s ' + "'" + fixtureHtml + "'" + ' >toy/index.html && printf %s ' + "'" + fixtureJs + "'" + ' >toy/game.js'
+  let build = siteJob && 'mkdir -p toy && printf %s ' + "'" + fixtureHtml + "'" + ' >toy/index.html && printf %s ' + "'" + fixtureJs + "'" + ' >toy/game.js'
+  if (build && mode === 'arcade' && siteJob[1] !== 'other') {
+    build += " && printf %s '" + JSON.stringify({title: 'Toy Box', summary: 'A small fixture.', kind: 'game'}) + "' >toy/imprint.json"
+  }
   const inspected = siteCheckout && 'text(await tools.Bash({command: "cat toy-*/game.js"}));'
   const code = inspected ? call + ';' + inspected : build ? 'text(await tools.Bash(' + JSON.stringify({ command: build }) + '));' + call : call
   const delta = tool ? { type: 'input_json_delta', partial_json: JSON.stringify({ code }) } : { type: 'text_delta', text: reply }
@@ -467,7 +472,7 @@ async function arcade(dispatch) {
   const oldHost = new URL(legacy).hostname
   const discordShell = await request('/', { host: oldHost, origin: discord })
   check('the Discord launcher is embeddable by Discord and the exposed web and apex roots are not', open.status === 200 &&
-    open.data.includes('<title>Imprint</title>') && open.headers['content-security-policy'].includes("frame-ancestors 'none'") &&
+    open.data.includes('<title>imp</title>') && open.headers['content-security-policy'].includes("frame-ancestors 'none'") &&
     discordShell.headers['content-security-policy'].includes('frame-ancestors https://discord.com') &&
     (await request('/', { host: 'imp.house' })).headers['content-security-policy'].includes("frame-ancestors 'none'"))
   const config = await request('/api/config')
@@ -713,10 +718,11 @@ async function arcade(dispatch) {
   check('catalog sign-in returns to the canonical host without returning credentials', moderator.status === 200 &&
     isDeepStrictEqual(JSON.parse(moderator.data), { canonical: url.origin + '/' }) && modCookie?.startsWith('__Host-imp_browser='))
   const initialCatalog = await catalog(cookie)
-  check('an existing browser session lists Imprints with their exact canonical links', initialCatalog.status === 200 &&
-    isDeepStrictEqual(JSON.parse(initialCatalog.data), {
-      url: url.origin + '/', imprints: [{ name: 'toy', url: url.href, activity: true, version: 3 }],
-    }))
+  const firstListing = JSON.parse(initialCatalog.data).imprints[0]
+  check('the signed-in library uses the published metadata and exact canonical link',
+    initialCatalog.status === 200 && firstListing.name === 'toy' && firstListing.title === 'Toy Box' &&
+    firstListing.summary === 'A small fixture.' && firstListing.kind === 'game' &&
+    firstListing.activity === true && firstListing.url === url.href && firstListing.version === 3)
   const restricted = await publish('publish-other', undefined, '11', sam)
   const privateSiteUrl = restricted.components[0].components[0].url
   const modView = await catalog(modCookie)
@@ -731,10 +737,9 @@ async function arcade(dispatch) {
   check('Discord lookup uses canonical links without revealing less visible Imprints',
     catalogueTool?.includes(url.origin) && !catalogueTool.includes(privateSiteUrl))
   const hubCard = await publish('site-list-hub')
-  const [hubButton, hubBrowser] = hubCard.components?.[0]?.components || []
-  check('requesting games attaches a reusable native Games button and canonical Browser link',
-    hubButton?.label === 'Games' && hubButton.custom_id === 'arcade:hub' &&
-    hubBrowser?.url === url.origin + '/')
+  const [hubButton, ...extra] = hubCard.components?.[0]?.components || []
+  check('requesting games posts only the native Games button',
+    hubButton?.label === 'Games' && hubButton.custom_id === 'arcade:hub' && !extra.length && !hubCard.content)
   const beforeHub = answers.length
   dispatch('INTERACTION_CREATE', {
     id: nextId(), application_id: '900', token: 'token', version: 1, guild_id: '1', channel_id: '10', type: 3,
@@ -743,19 +748,26 @@ async function arcade(dispatch) {
     data: { component_type: 2, custom_id: hubButton.custom_id, id: 1 },
   })
   await until(() => answers.length > beforeHub, 5_000)
-  const hubLogin = await request('/api/session', { origin: discord, value: { entry: 'activity', code: 'embedded-alex', instance: 'i-current' } })
-  check('the hub card launches natively and waits for Discord to authenticate the player before listing games',
-    answers.at(-1).type === 12 && isDeepStrictEqual(JSON.parse(hubLogin.data), {hub: true, accessToken: 'fixture-alex'}))
+  const identityStart = fixtureIdentities
+  const hubLogin = async instance => JSON.parse((await request('/api/session', {
+    origin: discord, value: { entry: 'activity', code: 'embedded-alex', instance },
+  })).data)
+  const session = await hubLogin('i-current')
+  check('the hub launch exchanges OAuth once and defers listing until the SDK authenticates',
+    answers.at(-1).type === 12 && session.hub && session.accessToken === 'fixture-alex' && session.hubToken && !session.imprints)
   const activityHub = (value = {}, origin = discord) => request('/api/activity-hub', {
-    origin, value: { token: 'fixture-alex', instance: 'i-current', ...value },
+    origin, value: { token: session.hubToken, instance: 'i-current', ...value },
   })
   const games = await activityHub()
-  check('the Activity hub shows only Activities the player can read',
-    games.status === 200 && isDeepStrictEqual(JSON.parse(games.data), { imprints: [{ id: site, name: 'toy' }] }))
-  check('the hub rejects untrusted origins and players outside this live Discord server',
+  const gameListings = JSON.parse(games.data).imprints
+  check('the hub lists the same metadata without refetching OAuth identity',
+    games.status === 200 && gameListings.length === 1 && gameListings[0].title === 'Toy Box' &&
+    gameListings[0].id === site && fixtureIdentities === identityStart + 1)
+  const otherRoom = async instance => activityHub({ instance, token: (await hubLogin(instance)).hubToken })
+  check('the hub denies foreign origins, mismatched tickets and unverified live Discord sessions',
     (await activityHub({}, web)).status === 404 && (await activityHub({token: 'bogus'})).status === 401 &&
-    (await activityHub({instance: 'i-wrong-server'})).status === 403 &&
-    (await activityHub({instance: 'i-other-player'})).status === 403)
+    (await activityHub({instance: 'i-wrong-server'})).status === 401 &&
+    (await otherRoom('i-wrong-server')).status === 403 && (await otherRoom('i-other-player')).status === 403)
   const picked = await activityHub({ site })
   check('choosing a game opens the same Imprint and shared score in the Activity',
     picked.status === 200 && JSON.parse(picked.data).site === site && JSON.parse(picked.data).shareToken &&

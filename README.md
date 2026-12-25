@@ -106,11 +106,19 @@ HTML runs in a sandbox with scripts, canvas, media, relative assets and CDN libr
 
 A version is at most 20 MiB and 128 files and directories. A server gets 36 active sites, 60 versions per site, 45 publishes per UTC day, and 192 MiB total across version payloads. Site state holds up to 64 keys of at most 4096 bytes of JSON each. Builds use the usual requested Discord turns; serving, state and diagnostics make no model calls.
 
+Add an `imprint.json` beside `index.html` to give the library a title, summary, type and optional artwork:
+
+```json
+{ "title": "Paper Planes", "summary": "Fold a design and see how far it flies.", "kind": "game", "cover": "art/cover.webp" }
+```
+
+Use a title of up to 60 characters, a one-line summary of up to 140, and `game`, `tool`, `guide`, or `site` for `kind`. Covers are optional published PNG, JPEG or WebP files up to 512 KiB. Existing Imprints without a manifest get a title from their URL and default artwork, with no republishing required.
+
 ### Imprints in Discord
 
 Ask imp to publish as a Discord Activity in the pilot server. Activities have **Play** (inside Discord) and **Browser** (the public page). Both open the same published files and use the same shared state. On the web, Activities open at `open.imp.house` after Discord sign-in; regular sites stay public. To add these controls to an existing game, ask imp to republish it as a Discord Activity. The web and embedded launchers give signed-in players access to shared state. Games don't receive Discord account IDs or credentials. Published Activities receive the signed-in player's Discord display name, username and avatar from the SDK. Imprint provides the loading screen and reserves space above the frame for Discord's floating controls on touch screens. Size games to the available frame; don't add Discord-specific top padding yourself. There is no launcher bar during play. Published pages never receive the browser session cookie or Discord tokens, and playing does not call a model.
 
-The Activity sandbox and Discord's proxy may block external CDNs or browser features that work on the normal site. Use relative assets and keep dependencies in the published folder for the most reliable results. Use **Play** to open an Imprint in Discord. Shared results use the same Play button, with **Browser** as a second option. Use **Games** to open a live list of the server’s Discord Activities and play one in Discord. Ask imp for the games to get a card you can share or pin like any other message. The hub reuses the server catalog and checks access to its publishing channels for each player. Imp can also look up shared scores and results when asked; it never reads personal saves.
+The Activity sandbox and Discord's proxy may block external CDNs or browser features that work on the normal site. Use relative assets and keep dependencies in the published folder for the most reliable results. Use **Play** to open an Imprint in Discord. Shared results use the same Play button, with **Browser** as a second option. Use **Games** to open a live list of the server’s Discord Activities and play one in Discord. Ask imp for the games to get a standalone button you can share or pin like any other message. The hub reuses the server catalog and checks access to its publishing channels for each player. Imp can also look up shared scores and results when asked; it never reads personal saves.
 
 To enable it, in the [Discord Developer Portal](https://discord.com/developers/applications) for the bot's application:
 

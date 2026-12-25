@@ -9,7 +9,7 @@ use super::{TIMEOUT, failure, json_reply, missing};
 use crate::{
     app::App,
     discord::Id,
-    sites::{catalog_items, label, server_url},
+    sites::{label, metadata, server_url},
 };
 
 #[derive(Deserialize)]
@@ -45,7 +45,8 @@ pub(super) async fn list(app: &App, server: &str, user: Id) -> Result<Reply, Str
     let Some(entries) = visible(app, guild, user, &roles).await? else {
         return Ok(failure(Status::SERVICE_UNAVAILABLE, "Discord is still connecting. Try again shortly."));
     };
-    Ok(json_reply(&json!({ "url": server_url(&hostname), "imprints": catalog_items(entries.into_iter()) })))
+    let listings: Vec<_> = entries.iter().map(|entry| metadata::listing(entry, false)).collect();
+    Ok(json_reply(&json!({ "url": server_url(&hostname), "imprints": listings })))
 }
 
 pub(super) async fn visible(app: &App, guild: Id, user: Id, roles: &[Id]) -> Result<Option<Vec<crate::sites::db::CatalogEntry>>, String> {
