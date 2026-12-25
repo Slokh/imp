@@ -304,10 +304,12 @@ function claude(response, request) {
   const siteJob = (mode === 'sites' || mode === 'arcade') && !asked.includes('tool_result') && /publish-(first|revision|other)/.exec(asked.slice(asked.lastIndexOf('<message ')))
   const siteErrors = mode === 'sites' && !asked.includes('tool_result') && asked.slice(asked.lastIndexOf('<message ')).includes('site-errors')
   const siteList = mode === 'arcade' && !asked.includes('tool_result') && asked.slice(asked.lastIndexOf('<message ')).includes('site-list')
+  const siteState = mode === 'arcade' && !asked.includes('tool_result') && /site-state-(keys|score|restricted)/.exec(asked.slice(asked.lastIndexOf('<message ')))
   const siteCheckout = mode === 'sites' && !asked.includes('tool_result') && asked.slice(asked.lastIndexOf('<message ')).includes('site-checkout')
   const { reply, tool } = mode === 'hangout' ? { reply: hangoutReply(asked) }
     : siteErrors ? { tool: ['site_errors', { name: 'toy' }] }
-    : siteList ? { tool: ['site_list', {}] }
+    : siteList ? { tool: ['site_list', { hub: asked.slice(asked.lastIndexOf('<message ')).includes('site-list-hub') }] }
+    : siteState ? { tool: ['site_state', { name: siteState[1] === 'restricted' ? 'other' : 'toy', ...(siteState[1] === 'score' ? { key: 'score' } : {}) }] }
     : siteCheckout ? { tool: ['site_checkout', { name: 'toy' }] }
     : siteJob ? { tool: ['publish', { folder: 'toy', name: siteJob[1] === 'other' ? 'other' : 'toy', ...(asked.slice(asked.lastIndexOf('<message ')).includes('as an activity') ? { activity: true } : {}) }] }
     : acts(asked)
@@ -728,10 +730,53 @@ async function arcade(dispatch) {
     .map(message => JSON.stringify(message)).find(message => message.includes('tool_result') && message.includes(url.href))
   check('Discord lookup uses canonical links without revealing less visible Imprints',
     catalogueTool?.includes(url.origin) && !catalogueTool.includes(privateSiteUrl))
+  const hubCard = await publish('site-list-hub')
+  const [hubButton, hubBrowser] = hubCard.components?.[0]?.components || []
+  check('requesting games attaches a reusable native Games button and canonical Browser link',
+    hubButton?.label === 'Games' && hubButton.custom_id === 'arcade:hub' &&
+    hubBrowser?.url === url.origin + '/')
+  const beforeHub = answers.length
+  dispatch('INTERACTION_CREATE', {
+    id: nextId(), application_id: '900', token: 'token', version: 1, guild_id: '1', channel_id: '10', type: 3,
+    channel: { id: '10', type: 0 }, member: { ...member(alex), permissions: '0' }, message: byId.get(hubCard.id),
+    locale: 'en-US', guild_locale: 'en-US', app_permissions: '0', entitlements: [], authorizing_integration_owners: {}, context: 0,
+    data: { component_type: 2, custom_id: hubButton.custom_id, id: 1 },
+  })
+  await until(() => answers.length > beforeHub, 5_000)
+  const hubLogin = await request('/api/session', { origin: discord, value: { entry: 'activity', code: 'embedded-alex', instance: 'i-current' } })
+  check('the hub card launches natively and waits for Discord to authenticate the player before listing games',
+    answers.at(-1).type === 12 && isDeepStrictEqual(JSON.parse(hubLogin.data), {hub: true, accessToken: 'fixture-alex'}))
+  const activityHub = (value = {}, origin = discord) => request('/api/activity-hub', {
+    origin, value: { token: 'fixture-alex', instance: 'i-current', ...value },
+  })
+  const games = await activityHub()
+  check('the Activity hub shows only Activities the player can read',
+    games.status === 200 && isDeepStrictEqual(JSON.parse(games.data), { imprints: [{ id: site, name: 'toy' }] }))
+  check('the hub rejects untrusted origins and players outside this live Discord server',
+    (await activityHub({}, web)).status === 404 && (await activityHub({token: 'bogus'})).status === 401 &&
+    (await activityHub({instance: 'i-wrong-server'})).status === 403 &&
+    (await activityHub({instance: 'i-other-player'})).status === 403)
+  const picked = await activityHub({ site })
+  check('choosing a game opens the same Imprint and shared score in the Activity',
+    picked.status === 200 && JSON.parse(picked.data).site === site && JSON.parse(picked.data).shareToken &&
+    !JSON.parse(picked.data).accessToken &&
+    JSON.parse((await request(state, { grant: JSON.parse(picked.data).grant, value: { op: 'get', key: 'score' } })).data) === 4)
+  const toolResult = async (prompt, match) => {
+    const before = asks.length
+    await publish(prompt)
+    return asks.slice(before).some(ask => JSON.stringify(ask.messages).includes(match))
+  }
+  check('imp reads shared keys and relevant values but cannot read a restricted Imprint',
+    await toolResult('site-state-keys', '\\"keys\\":[\\"score\\"]') &&
+    await toolResult('site-state-score', '\\"value\\":4') &&
+    await toolResult('site-state-restricted', 'No readable Imprint'))
   await publish('publish-revision', restricted, '11', sam)
   const afterPrivateEdit = await catalog(cookie)
   check('a restricted revision also hides a previously discoverable listing',
     afterPrivateEdit.status === 200 && JSON.parse(afterPrivateEdit.data).imprints.length === 0)
+  check('a stale hub cannot start a game after the latest publication becomes restricted',
+    (await activityHub({ site })).status === 404 &&
+    isDeepStrictEqual(JSON.parse((await activityHub()).data), { imprints: [] }))
   fixtureBlockedMember = true
   check('a departed member cannot reuse their catalog session', (await catalog(cookie)).status === 403)
   fixtureBlockedMember = false

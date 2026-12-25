@@ -406,7 +406,7 @@ struct BrowserError {
     message: String,
 }
 
-fn state_key(key: &str) -> bool {
+pub(super) fn state_key(key: &str) -> bool {
     key.len() <= 64 && path_part(key)
 }
 

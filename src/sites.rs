@@ -83,21 +83,62 @@ pub(super) fn catalog_items(entries: impl Iterator<Item = db::CatalogEntry>) -> 
         .collect()
 }
 
-/// Supply canonical links without searching chat or widening the reply's visibility.
-pub async fn list(app: &App, turn: &Turn) -> Result<Value, String> {
-    let guild = site_guild(app, turn)?;
+async fn visible(app: &App, turn: &Turn, guild: &str) -> Result<Vec<db::CatalogEntry>, String> {
     let scope = turn.searchable(app);
-    let hostname = app.db().site_hostname(&guild).await?;
-    let entries = app.db().site_catalog(&guild).await?;
+    let entries = app.db().site_catalog(guild).await?;
     let cache = app.cache();
     let server = cache.guild_of(turn.channel).ok_or("Use this tool in a server conversation")?;
+    Ok(entries
+        .into_iter()
+        .filter(|row| {
+            [&row.origin, &row.latest]
+                .into_iter()
+                .all(|channel| scope.contains(channel) && channel.parse().ok().zip(cache.me).is_some_and(|(id, me)| cache.can_discover(server, id, me, None)))
+        })
+        .collect())
+}
+
+/// Supply canonical links without searching chat or widening the reply's visibility.
+pub async fn list(app: &App, turn: &Turn, input: &Value) -> Result<Value, String> {
+    let guild = site_guild(app, turn)?;
+    let hostname = app.db().site_hostname(&guild).await?;
     let catalog = hostname.filter(|_| arcade::enabled(app)).map(|host| server_url(&host));
-    let items = catalog_items(entries.into_iter().filter(|row| {
-        [&row.origin, &row.latest]
-            .into_iter()
-            .all(|channel| scope.contains(channel) && channel.parse().ok().zip(cache.me).is_some_and(|(id, me)| cache.can_discover(server, id, me, None)))
-    }));
-    Ok(json!({ "catalog": catalog, "imprints": items }))
+    let entries = visible(app, turn, &guild).await?;
+    let mut hub_button = false;
+    if input["hub"].as_bool() == Some(true)
+        && !turn.unprompted
+        && turn.asker.is_none()
+        && turn.as_of.is_none()
+        && turn.request != 0
+        && guild.parse().is_ok_and(|id| arcade::available(app, id))
+        && let Some(url) = catalog.as_ref()
+    {
+        *turn.game_hub.lock().expect("game hub lock") = Some(url.clone());
+        hub_button = true;
+    }
+    Ok(json!({ "catalog": catalog, "imprints": catalog_items(entries.into_iter()), "hub_button": hub_button }))
+}
+
+pub async fn shared_state(app: &App, turn: &Turn, input: &Value) -> Result<Value, String> {
+    if turn.as_of.is_some() {
+        return Err("Live Imprint state is not available in replays.".into());
+    }
+    let guild = site_guild(app, turn)?;
+    let slug = site_slug(input)?;
+    let entry = visible(app, turn, &guild)
+        .await?
+        .into_iter()
+        .find(|entry| entry.site.slug == slug)
+        .ok_or("No readable Imprint with that name in this conversation.")?;
+    let site = &entry.site;
+    if let Some(key) = input.get("key") {
+        let key = key.as_str().filter(|key| http::state_key(key)).ok_or("Use a valid shared state key.")?;
+        let value = app.db().site_state(&site.id, Some(key)).await?;
+        Ok(json!({ "name": site.slug, "url": url(site), "key": key, "value": value }))
+    } else {
+        let keys = app.db().site_state_keys(&site.id).await?;
+        Ok(json!({ "name": site.slug, "url": url(site), "keys": keys }))
+    }
 }
 
 pub fn url(site: &db::Site) -> String {

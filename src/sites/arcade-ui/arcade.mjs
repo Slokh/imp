@@ -159,22 +159,57 @@ async function webCatalog() {
     requireSignIn();
     return;
   }
+  showCatalog(view.imprints);
+}
+
+function showCatalog(items, play) {
   const catalog = document.getElementById('catalog');
   const list = document.getElementById('imprints');
-  for (const item of view.imprints) {
+  const error = document.getElementById('catalog-error');
+  document.getElementById('catalog-title').textContent = play ? 'Server Games' : 'Server Imprints';
+  document.getElementById('catalog-empty').textContent = play ? 'No games to show yet.' : 'No Imprints to show yet.';
+  list.replaceChildren();
+  for (const item of items) {
+    const name = item.name.replaceAll('-', ' ');
+    if (play) {
+      const row = document.createElement('li');
+      const title = document.createElement('span');
+      title.textContent = name;
+      const open = document.createElement('button');
+      open.className = 'imp-button';
+      open.type = 'button';
+      open.textContent = 'Play';
+      open.setAttribute('aria-label', 'Play ' + name);
+      open.onclick = async () => {
+        const buttons = [...list.querySelectorAll('button')];
+        buttons.forEach(button => { button.disabled = true; });
+        error.hidden = true;
+        try {
+          await play(item.id);
+          catalog.hidden = true;
+        } catch (failure) {
+          error.textContent = failure.message || 'This game couldn’t be opened.';
+          error.hidden = false;
+          buttons.forEach(button => { button.disabled = false; });
+        }
+      };
+      row.append(title, open);
+      list.append(row);
+      continue;
+    }
     const row = document.createElement('li');
     const link = document.createElement('a');
     link.className = 'imp-link';
     link.href = item.url;
     link.target = '_top';
-    link.textContent = item.name.replaceAll('-', ' ');
+    link.textContent = name;
     const type = document.createElement('span');
     type.className = 'imp-label';
     type.textContent = item.activity ? 'Activity' : 'Website';
     row.append(link, type);
     list.append(row);
   }
-  document.getElementById('catalog-empty').hidden = view.imprints.length !== 0;
+  document.getElementById('catalog-empty').hidden = items.length !== 0;
   catalog.hidden = false;
   launcher.hidden = true;
 }
@@ -234,7 +269,22 @@ async function activityGame() {
   const sharedSite = siteId(sdk.customId) ? sdk.customId : undefined;
   const session = await api('session', { entry: 'activity', code, site: sharedSite, instance: sdk.instanceId });
   await sdk.commands.authenticate({ access_token: session.accessToken });
-  openGame(session);
+  if (!session.hub) return openGame(session);
+  const input = { token: session.accessToken, instance: sdk.instanceId };
+  let view;
+  try {
+    view = await api('activity-hub', input);
+  } catch (error) {
+    // Discord may not have populated the new instance's roster yet.
+    if (error.status !== 403) throw error;
+    await new Promise(resolve => setTimeout(resolve, 750));
+    view = await api('activity-hub', input);
+  }
+  showCatalog(view.imprints, async site => {
+    const game = await api('activity-hub', { ...input, site });
+    launcher.hidden = false;
+    openGame(game);
+  });
 }
 
 

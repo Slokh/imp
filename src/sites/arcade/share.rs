@@ -56,7 +56,7 @@ enum Share {
 }
 
 /// Resolve the destination from Discord, never from a channel selected by a published page.
-fn destination(activity: &Value, application: Id, guild: Id, user: Id, instance: &str) -> Option<Id> {
+pub(super) fn destination(activity: &Value, application: Id, guild: Id, user: Id, instance: &str) -> Option<Id> {
     let location = &activity["location"];
     if activity["application_id"].as_str()?.parse::<Id>().ok()? != application
         || activity["instance_id"].as_str()? != instance

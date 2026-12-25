@@ -2,6 +2,7 @@
 
 mod card;
 mod catalog;
+mod hub;
 mod share;
 pub(super) mod web;
 
@@ -188,15 +189,19 @@ async fn serve_inner(app: &App, request: Request, web_origin: &'static str) -> R
             let Ok(Ok(member)) = timeout(TIMEOUT, app.rest.member(guild, identity.user)).await else {
                 return Ok(failure(Status::FORBIDDEN, "Only members of the Discord server can play together."));
             };
-            let Some(game) = requested.or_else(|| app.arcade_game(identity.user)) else {
-                return Ok(failure(Status::NOT_FOUND, "Use Play in Discord on an Imprint."));
+            let selection = requested.or_else(|| activity.then(|| app.arcade_game(identity.user)).flatten());
+            let game = match selection {
+                Some(selection) if site_id(&selection) => selection,
+                _ if activity && instance.as_deref().is_some_and(share::valid_instance) => {
+                    // The SDK must authenticate before Discord's instance roster can verify the hub.
+                    return Ok(json_reply(&json!({ "hub": true, "accessToken": identity.token })));
+                }
+                _ => return Ok(failure(Status::NOT_FOUND, "Use Play in Discord on an Imprint.")),
             };
             let Some(site) = app.db().site_open(&guild.to_string(), &game).await?.filter(|site| site.activity) else {
                 return Ok(failure(Status::NOT_FOUND, "That Imprint isn't available."));
             };
-            let (player, grant) = sites.grant(&game, identity.user, now() / 1000);
-            let profile = player_profile(app.db(), &game, &player, identity.user, &identity.profile, &member).await;
-            let mut session = json!({ "site": game, "grant": grant, "profile": profile });
+            let mut session = game_session(app, sites, &game, identity.user, &identity.profile, &member).await;
             if activity {
                 // Only the trusted launcher receives this; it passes it to Discord's SDK in memory.
                 session["accessToken"] = json!(identity.token);
@@ -214,6 +219,7 @@ async fn serve_inner(app: &App, request: Request, web_origin: &'static str) -> R
             }
             reply
         }
+        (Method::POST, "/api/activity-hub") if activity => hub::request(app, sites, application, guild, request.body).await?,
         (Method::POST, "/api/discord-share") if activity => share::request(app, sites, application, guild, request.body).await?,
         _ => missing(),
     })
@@ -267,21 +273,26 @@ async fn exchange(app: &App, application: Id, secret: &str, code: &str, verifier
     .await
     .map_err(|_| ())?
     .map_err(|_| ())?;
-    let user = timeout(TIMEOUT, async {
-        client
-            .get(format!("{api}/users/@me"))
-            .header("authorization", format!("Bearer {}", token.access_token))
-            .send()
-            .await?
-            .error_for_status()?
-            .json::<User>()
-            .await
+    let user = discord_user(app, &token.access_token).await?;
+    let id = user.id.parse().ok().filter(|id| *id > 0).ok_or(())?;
+    Ok(Identity { user: id, token: token.access_token, profile: user })
+}
+
+async fn discord_user(app: &App, token: &str) -> Result<User, ()> {
+    let api = &app.config.discord_api;
+    let client = Client::builder().build().map_err(|_| ())?;
+    timeout(TIMEOUT, async {
+        client.get(format!("{api}/users/@me")).header("authorization", format!("Bearer {token}")).send().await?.error_for_status()?.json::<User>().await
     })
     .await
     .map_err(|_| ())?
-    .map_err(|_| ())?;
-    let id = user.id.parse().ok().filter(|id| *id > 0).ok_or(())?;
-    Ok(Identity { user: id, token: token.access_token, profile: user })
+    .map_err(|_| ())
+}
+
+async fn game_session(app: &App, sites: &super::Sites, game: &str, user: Id, profile: &User, member: &Value) -> Value {
+    let (player, grant) = sites.grant(game, user, now() / 1000);
+    let profile = player_profile(app.db(), game, &player, user, profile, member).await;
+    json!({ "site": game, "grant": grant, "profile": profile })
 }
 
 async fn player_profile(db: &Db, site: &str, player: &str, user_id: Id, user: &User, member: &Value) -> Option<Value> {

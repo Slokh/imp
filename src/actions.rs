@@ -86,6 +86,10 @@ pub fn open_site_row(site: &crate::sites::db::Site, activity_available: bool) ->
     if activity { row(&[button(1, "Play", format!("arcade:{}", site.id)), link]) } else { row(&[link]) }
 }
 
+pub fn game_hub_row(url: &str) -> Value {
+    row(&[button(1, "Games", "arcade:hub".into()), json!({ "type": 2, "style": 5, "label": "Browser", "url": url })])
+}
+
 fn row(buttons: &[Value]) -> Value {
     json!({ "type": 1, "components": buttons })
 }
@@ -411,8 +415,9 @@ async fn pressed(agents: &Arc<Agents>, used: &Used<'_>, message: Id, text: &str,
     match name {
         "arcade" => {
             if !crate::sites::arcade::available(used.app, used.guild)
-                || !crate::sites::arcade::site_id(rest)
-                || !matches!(used.app.db().site_open(&used.guild.to_string(), rest).await, Ok(Some(_)))
+                || (rest != "hub"
+                    && (!crate::sites::arcade::site_id(rest)
+                        || !matches!(used.app.db().site_open(&used.guild.to_string(), rest).await, Ok(Some(site)) if site.activity)))
             {
                 return used.say("That Imprint isn't available.").await;
             }

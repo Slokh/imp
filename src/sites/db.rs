@@ -292,6 +292,12 @@ impl Db {
         })
     }
 
+    pub async fn site_state_keys(&self, id: &str) -> Result<Vec<String>, String> {
+        self.query(SqlAccess::Read, "sites.state_keys", "SELECT key FROM site_state WHERE site=$1 ORDER BY key LIMIT 64", &[id])
+            .await
+            .map(|rows| rows.iter().map(|row| entry(row, 0).to_owned()).collect())
+    }
+
     pub async fn site_state(&self, id: &str, key: Option<&str>) -> Result<Value, String> {
         let rows = self
             .query(

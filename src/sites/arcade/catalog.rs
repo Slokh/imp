@@ -20,6 +20,10 @@ pub(super) struct Input {
 
 pub(super) async fn member(app: &App, guild: Id, user: Id) -> Option<Vec<Id>> {
     let member = timeout(TIMEOUT, app.rest.member(guild, user)).await.ok()?.ok()?;
+    roles(&member)
+}
+
+pub(super) fn roles(member: &serde_json::Value) -> Option<Vec<Id>> {
     if member["pending"].as_bool() == Some(true) {
         return None;
     }
@@ -38,15 +42,24 @@ pub(super) async fn list(app: &App, server: &str, user: Id) -> Result<Reply, Str
     let Some(roles) = member(app, guild, user).await else {
         return Ok(failure(Status::FORBIDDEN, "Only members of this Discord server can see its Imprints."));
     };
-    let entries = app.db().site_catalog(&guild.to_string()).await?;
-    let cache = app.cache();
-    let (Some(server), Some(bot)) = (cache.guild(guild), cache.me) else {
+    let Some(entries) = visible(app, guild, user, &roles).await? else {
         return Ok(failure(Status::SERVICE_UNAVAILABLE, "Discord is still connecting. Try again shortly."));
     };
-    let items = catalog_items(entries.into_iter().filter(|row| {
-        [&row.origin, &row.latest].into_iter().all(|channel| {
-            channel.parse().ok().is_some_and(|id| cache.can_discover(server, id, user, Some(&roles)) && cache.can_discover(server, id, bot, None))
-        })
-    }));
-    Ok(json_reply(&json!({ "url": server_url(&hostname), "imprints": items })))
+    Ok(json_reply(&json!({ "url": server_url(&hostname), "imprints": catalog_items(entries.into_iter()) })))
+}
+
+pub(super) async fn visible(app: &App, guild: Id, user: Id, roles: &[Id]) -> Result<Option<Vec<crate::sites::db::CatalogEntry>>, String> {
+    let entries = app.db().site_catalog(&guild.to_string()).await?;
+    let cache = app.cache();
+    let (Some(server), Some(bot)) = (cache.guild(guild), cache.me) else { return Ok(None) };
+    Ok(Some(
+        entries
+            .into_iter()
+            .filter(|row| {
+                [&row.origin, &row.latest].into_iter().all(|channel| {
+                    channel.parse().ok().is_some_and(|id| cache.can_discover(server, id, user, Some(roles)) && cache.can_discover(server, id, bot, None))
+                })
+            })
+            .collect(),
+    ))
 }

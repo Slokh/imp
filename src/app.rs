@@ -91,6 +91,7 @@ pub struct Turn {
     pub asker: Option<Id>,
     /// The events and schedules made this turn.
     pub made: Mutex<Vec<Offer>>,
+    pub game_hub: Mutex<Option<String>>,
     /// Nobody asked for it, so it only looks things up and talks (tools::call).
     pub unprompted: bool,
     pub channel: Id,
@@ -347,6 +348,7 @@ impl App {
         let turn = Arc::new(Turn {
             asker,
             made: Mutex::default(),
+            game_hub: Mutex::default(),
             unprompted,
             channel,
             files: Mutex::new(Vec::new()),
