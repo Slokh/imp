@@ -17,7 +17,20 @@ main {
 main > * { grid-area: 1 / 1; }
 main.with-dock { grid-template-rows: minmax(0, 1fr) auto; }
 #activity-dock { grid-area: 2 / 1; }
-#activity-dock button[data-nav="/"]:only-child { justify-self: start; min-inline-size: 64px; }
+#activity-dock[data-back-only] {
+  border: 0;
+  background: var(--imp-color-canvas);
+  padding-inline: max(var(--imp-space-4), env(safe-area-inset-left)) max(var(--imp-space-4), env(safe-area-inset-right));
+}
+#activity-dock[data-back-only] button {
+  justify-self: start;
+  flex-direction: row;
+  gap: var(--imp-space-1);
+  padding-inline: var(--imp-space-3);
+  border-radius: var(--imp-radius-pill);
+  background: var(--imp-color-raised);
+  color: var(--imp-color-ink);
+}
 
 #launcher {
   display: grid;

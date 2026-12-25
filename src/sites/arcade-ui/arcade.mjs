@@ -59,6 +59,7 @@ function renderDock() {
     buttons.push(renderButton({ ...tab, active: tab.id === current.navigation.active, select: () => current.navPort.postMessage(tab.id) }));
   }
   dock.replaceChildren(...buttons);
+  dock.toggleAttribute('data-back-only', Boolean(current?.back) && buttons.length === 1);
   dock.hidden = !buttons.length || game.hidden;
   activity.classList.toggle('with-dock', !dock.hidden);
   if (focus) buttons.find(button => button.dataset.nav === focus)?.focus({ preventScroll: true });
