@@ -1869,12 +1869,7 @@ async fn switch_model(app: &App, turn: &Turn, input: &Value) -> Result<Value, St
 
 /// Whether the person this turn answers is imp's maintainer.
 async fn by_maintainer(app: &App, turn: &Turn) -> bool {
-    let maintainer = {
-        let cache = app.cache();
-        cache.guild_of(turn.channel).map(|guild| app.maintainer_of(guild).to_string())
-    };
-    let asker = requester(app, turn).await.map(|message| message.author_id);
-    maintainer.is_some() && asker == maintainer
+    requester(app, turn).await.is_some_and(|message| message.author_id == app.config.maintainer.to_string())
 }
 
 /// Says where ambient chime-ins are on in this server, sets where they are (the maintainer only), or pauses them.
@@ -1990,8 +1985,7 @@ async fn report_issue(app: &App, turn: &Turn, input: &Value) -> Result<Value, St
     let (guild, channel) = (turn.guild.to_string(), turn.channel.to_string());
     let now = crate::agent::now();
     if input["resolve"].as_bool() == Some(true) {
-        let maintainer = app.cache().guild(turn.guild).map(|guild| app.maintainer_of(guild).to_string());
-        if maintainer.as_deref() != Some(author.as_str()) {
+        if author != app.config.maintainer.to_string() {
             return Err("Only the maintainer can resolve feedback".into());
         }
         let id = existing.ok_or("id is required to resolve feedback")?;

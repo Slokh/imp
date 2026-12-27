@@ -20,6 +20,7 @@ mod noticer;
 mod postgres;
 mod reader;
 mod render;
+mod servers;
 mod sql_guard;
 mod text;
 mod tools;
@@ -41,7 +42,7 @@ use crate::{app::App, config::Config, db::Db, discord::Rest};
 /// Log lines worth keeping past the pod go here, to be saved in `imp.events`.
 static EVENTS: OnceLock<mpsc::Sender<(i64, String, String)>> = OnceLock::new();
 /// Lines too frequent and too ordinary to keep.
-const ROUTINE: [&str; 8] = ["crawl.channel", "catchup.done", "turn.completed", "web.call", "image.call", "backfill.guild", "llm.call", "llm.usage"];
+const ROUTINE: [&str; 7] = ["crawl.channel", "catchup.done", "turn.completed", "web.call", "image.call", "llm.call", "llm.usage"];
 
 fn private(message: &twilight_model::channel::Message) -> bool {
     message.flags.is_some_and(|flags| flags.contains(twilight_model::channel::message::MessageFlags::EPHEMERAL))
@@ -91,9 +92,8 @@ fn main() -> std::process::ExitCode {
             }
         };
     }
-    let backfill = args.iter().any(|arg| arg == "--backfill");
     let runtime = nanocode_executor::Builder::new_multi_thread().worker_threads(2).enable_all().build();
-    let outcome = runtime.map_err(|error| error.to_string()).and_then(|runtime| runtime.block_on(run(backfill)));
+    let outcome = runtime.map_err(|error| error.to_string()).and_then(|runtime| runtime.block_on(run()));
     match outcome {
         Ok(()) => std::process::ExitCode::SUCCESS,
         Err(error) => {
@@ -125,11 +125,8 @@ async fn save_channels(app: &App, event: &DispatchEvent, created: Option<discord
         _ => (None, None),
     };
     let Some(guild) = guild.map(|guild| guild.get()).or(created) else { return };
-    let rows = app.cache().channel_rows(guild, only.as_deref());
-    for row in rows {
-        if let Err(error) = app.db().save_channel(&row.id, &row.guild, &row.name, &row.kind, row.parent.as_deref()).await {
-            log(json!({ "event": "channel.unsaved", "channel": row.id, "error": error }));
-        }
+    if app.active(guild) {
+        servers::save_channels(app, guild, only.as_deref()).await;
     }
 }
 
@@ -142,7 +139,7 @@ fn reaction_emoji(emoji: &twilight_model::channel::message::EmojiReactionType) -
     }
 }
 
-async fn run(backfill: bool) -> Result<(), String> {
+async fn run() -> Result<(), String> {
     let mut config = Config::load(|name| std::env::var(name).ok())?;
     let (sql, options) = postgres::app(&config.database_url).await?;
     let db = Db::open(sql, options).await?;
@@ -175,7 +172,7 @@ async fn run(backfill: bool) -> Result<(), String> {
     }
     app.load_generations(app.db().generations().await?);
     app.load_ambient(app.db().servers().await?);
-    if !backfill && let Some(port) = app.config.web_port {
+    if let Some(port) = app.config.web_port {
         let imprints = imprints::Imprints::open(app.db()).await?;
         let _ = app.imprints.set(imprints);
         imprints::listen(Arc::clone(&app), port).await?;
@@ -190,13 +187,10 @@ async fn run(backfill: bool) -> Result<(), String> {
     let fallback = agent::fallback(&app, &sessions).await?;
     let backup = agent::backup(&app, &sessions).await?;
     let agents = agent::Agents::new(Arc::clone(&app), (runtime, sessions), fallback, backup);
-    if !backfill {
-        agents.run_schedules();
-    }
+    agents.run_schedules();
 
     let (events, mut inbox) = unbounded::channel();
     let gateway = nanocode_executor::spawn(discord::gateway::run(token, gateway_url, events, outbox));
-    let mut expected: Option<usize> = None;
     // Guilds caught up since the last READY: a fresh gateway session (not a resume)
     // may have missed messages, so every READY catches each guild up again.
     let mut caught_up = HashSet::new();
@@ -204,11 +198,16 @@ async fn run(backfill: bool) -> Result<(), String> {
     let mut resumed = HashSet::new();
 
     while let Some(event) = inbox.next().await {
-        let created = app.cache().apply(&event);
+        let (created, name) = {
+            let mut cache = app.cache();
+            // The cache drops a server imp was removed from.
+            let name = if let DispatchEvent::GuildDelete(gone) = &event { cache.guild(gone.id.get()).map(|guild| guild.name.clone()) } else { None };
+            (cache.apply(&event), name)
+        };
+        servers::on_event(&app, &event, created, name).await;
         save_channels(&app, &event, created).await;
         match &event {
             DispatchEvent::Ready(ready) => {
-                expected = Some(ready.guilds.len());
                 caught_up.clear();
                 log(json!({ "event": "ready", "user": ready.user.name, "guilds": ready.guilds.len() }));
                 // A fresh session starts with Discord's default presence: set the saved one again.
@@ -219,15 +218,13 @@ async fn run(backfill: bool) -> Result<(), String> {
                 }
                 let emojis_app = Arc::clone(&app);
                 let application = ready.application.id.get();
-                if !backfill {
-                    let app = Arc::clone(&app);
-                    nanocode_executor::spawn(async move {
-                        let commands = actions::commands(app.imprints.get().is_some());
-                        if let Err(error) = app.rest.register_commands(application, &commands).await {
-                            log(json!({ "event": "commands.unregistered", "error": error.to_string() }));
-                        }
-                    });
-                }
+                let commands_app = Arc::clone(&app);
+                nanocode_executor::spawn(async move {
+                    let commands = actions::commands(commands_app.imprints.get().is_some());
+                    if let Err(error) = commands_app.rest.register_commands(application, &commands).await {
+                        log(json!({ "event": "commands.unregistered", "error": error.to_string() }));
+                    }
+                });
                 nanocode_executor::spawn(async move {
                     match emojis_app.rest.application_emojis(application).await {
                         Ok(found) => *emojis_app.bot_emojis.lock().expect("bot emojis lock") = found,
@@ -238,29 +235,27 @@ async fn run(backfill: bool) -> Result<(), String> {
             // Only one person sees it, so it stays out of what everyone's questions search.
             DispatchEvent::MessageCreate(message) if private(message) => {}
             DispatchEvent::MessageUpdate(message) if private(&message.0) => {}
-            DispatchEvent::MessageCreate(message) if message.guild_id.is_some() => {
+            DispatchEvent::MessageCreate(message) if message.guild_id.is_some_and(|guild| app.active(guild.get())) => {
                 let (stored, addressed) = {
                     let cache = app.cache();
                     (cache.convert(message), cache.addresses_me(message))
                 };
                 let _ = app.db().save_message(&stored).await;
-                if addressed && !backfill {
+                if addressed {
                     agents.enqueue(message.0.clone());
                 }
-                if !backfill {
-                    let triggers = Arc::clone(&agents);
-                    let stickers: Vec<String> = message.sticker_items.iter().map(|sticker| sticker.id.to_string()).collect();
-                    nanocode_executor::spawn(async move {
-                        triggers.on_message(&stored).await;
-                        attention::on_message(triggers.app(), &stored, &stickers).await;
-                        hangout::on_message(&triggers, &stored, addressed).await;
-                    });
-                }
+                let triggers = Arc::clone(&agents);
+                let stickers: Vec<String> = message.sticker_items.iter().map(|sticker| sticker.id.to_string()).collect();
+                nanocode_executor::spawn(async move {
+                    triggers.on_message(&stored).await;
+                    attention::on_message(triggers.app(), &stored, &stickers).await;
+                    hangout::on_message(&triggers, &stored, addressed).await;
+                });
             }
-            DispatchEvent::InteractionCreate(used) if !backfill => {
+            DispatchEvent::InteractionCreate(used) => {
                 nanocode_executor::spawn(actions::on_interaction(Arc::clone(&agents), used.0.clone()));
             }
-            DispatchEvent::MessageUpdate(message) if message.guild_id.is_some() => {
+            DispatchEvent::MessageUpdate(message) if message.guild_id.is_some_and(|guild| app.active(guild.get())) => {
                 let stored = app.cache().convert(&message.0);
                 let _ = app.db().save_message(&stored).await;
             }
@@ -275,8 +270,8 @@ async fn run(backfill: bool) -> Result<(), String> {
                 }
             }
             // One on something imp brought up or said on its own says how it landed.
-            DispatchEvent::ReactionAdd(reaction) if !backfill => {
-                if let Some(guild) = reaction.guild_id {
+            DispatchEvent::ReactionAdd(reaction) => {
+                if let Some(guild) = reaction.guild_id.filter(|guild| app.active(guild.get())) {
                     let app = Arc::clone(&app);
                     let added = attention::Reaction {
                         message_id: reaction.message_id.to_string(),
@@ -291,31 +286,23 @@ async fn run(backfill: bool) -> Result<(), String> {
                     });
                 }
             }
+            DispatchEvent::GuildDelete(gone) => {
+                caught_up.remove(&gone.id.get());
+            }
             _ => {}
         }
 
-        let Some(guild) = created else { continue };
+        let Some(guild) = created.filter(|guild| app.active(*guild)) else { continue };
         if !caught_up.insert(guild) {
             continue;
         }
-        if backfill {
-            let saved = archive::crawl(&app, guild, true).await;
-            log(json!({ "event": "backfill.guild", "guild": guild, "saved": saved }));
-            if expected.is_some_and(|expected| caught_up.len() >= expected) {
-                log(json!({ "event": "backfill.done" }));
-                return Ok(());
-            }
-            continue;
-        }
-
         if resumed.insert(guild) {
             let resuming = Arc::clone(&agents);
             nanocode_executor::spawn(async move { resuming.resume(&guild.to_string()).await });
         }
         let crawl_app = Arc::clone(&app);
         nanocode_executor::spawn(async move {
-            let saved = archive::crawl(&crawl_app, guild, false).await;
-            log(json!({ "event": "catchup.done", "guild": guild, "saved": saved }));
+            archive::catch_up(&crawl_app, guild).await;
         });
     }
 

@@ -3,11 +3,10 @@
 # The destination makes the ephemeral key and keeps the private part on the host.
 set -euo pipefail
 
-: "${IMP_NAMESPACE:?}" "${IMP_INSTANCE:?}" "${DST:?}"
+: "${IMP_NAMESPACE:?}" "${IMP_INSTANCE:?}" "${DST:?}" "${IMP_MAINTAINER:?}"
 [[ "$IMP_NAMESPACE" =~ ^[a-z0-9]([a-z0-9-]*[a-z0-9])?$ ]]
 [[ "$DST" =~ ^[a-zA-Z0-9./:_-]+$ ]]
-maintainer=${IMP_MAINTAINER:-}
-[[ "$maintainer" =~ ^[0-9]*$ ]]
+[[ "$IMP_MAINTAINER" =~ ^[1-9][0-9]*$ ]]
 activity_guild=${IMP_ACTIVITY_GUILD:-}
 if [[ -n "$activity_guild" || -n "${IMP_DISCORD_CLIENT_SECRET:-}" ]]; then
   [[ "$activity_guild" =~ ^[1-9][0-9]{0,19}$ && -n "${IMP_DISCORD_CLIENT_SECRET:-}" ]] || {
@@ -61,7 +60,7 @@ if [[ -n "$activity_guild" ]]; then
     -pkeyopt rsa_padding_mode:oaep -pkeyopt rsa_oaep_md:sha256 -pkeyopt rsa_mgf1_md:sha256 | base64 -w0)
 fi
 # The Deployment is checked in; the image comes from this run's ECR copy.
-deployment=$(sed -e "s|__IMP_DEPLOY_IMAGE__|$DST|" -e "s|__IMP_MAINTAINER__|$maintainer|" deploy/imp.yaml | base64 -w0)
+deployment=$(sed -e "s|__IMP_DEPLOY_IMAGE__|$DST|" -e "s|__IMP_MAINTAINER__|$IMP_MAINTAINER|" deploy/imp.yaml | base64 -w0)
 
 ssm <<EOF_DEPLOY
 set -euo pipefail

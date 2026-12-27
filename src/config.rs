@@ -60,8 +60,8 @@ pub struct Config {
     pub mercator_run_usd: f64,
     pub mercator_turn_usd: f64,
     pub mercator_day_usd: f64,
-    /// Who maintains imp (a user id); the server owner when unset.
-    pub maintainer: Option<u64>,
+    /// Who maintains imp (a user id): approves servers, and has a moderator's say in all of them.
+    pub maintainer: u64,
     /// The model a refused turn is retried on (another family), such as openai/gpt-6.3-astra.
     pub fallback_model: Option<Model>,
     pub thinking: Thinking,
@@ -136,10 +136,7 @@ impl Config {
                 Some(model) => Some(Model::parse(&model).map_err(|error| format!("IMP_NOTICER_MODEL: {error}"))?),
                 None => Some(Model::parse(DEFAULT_NOTICER)?),
             },
-            maintainer: match number("IMP_MAINTAINER", 0)? {
-                0 => None,
-                user => Some(user),
-            },
+            maintainer: required("IMP_MAINTAINER")?.parse().ok().filter(|user| *user > 0).ok_or("IMP_MAINTAINER must be a Discord user id")?,
             mercator_oauth: env("MERCATOR_OAUTH").filter(|value| !value.is_empty()),
             mercator_run_usd: dollars("IMP_MERCATOR_RUN_USD", 0.50)?,
             mercator_turn_usd: dollars("IMP_MERCATOR_TURN_USD", 1.00)?,
@@ -185,13 +182,14 @@ mod tests {
             "GEMINI_API_KEY" => Some(" key\r\n".into()),
             "DATABASE_URL" => Some("postgres://u@h/d".into()),
             "DISCORD_TOKEN" => Some("t\n".into()),
+            "IMP_MAINTAINER" => Some("42\n".into()),
             "IMP_MODEL" => Some("gemini-helium\n".into()),
             _ => None,
         })
         .unwrap();
         assert_eq!(config.api_key, "sk-ant-x");
         assert_eq!(config.gemini_key.as_deref(), Some("key"));
-        assert_eq!(config.discord_token, "t");
+        assert_eq!((config.discord_token.as_str(), config.maintainer), ("t", 42));
         assert_eq!(config.model, Model::Gemini("gemini-helium".into()));
         // The noticer is pinned to a cheap model of its own.
         assert_eq!(config.noticer_model, Some(Model::parse(DEFAULT_NOTICER).unwrap()));
@@ -204,14 +202,14 @@ mod tests {
                 "ANTHROPIC_API_KEY" => Some("k".into()),
                 "DATABASE_URL" => Some("postgres://u@h/d".into()),
                 "DISCORD_TOKEN" => Some("t".into()),
-                _ => extra.iter().find(|(key, _)| *key == name).map(|(_, value)| (*value).to_owned()),
+                _ => extra.iter().find(|(key, _)| *key == name).map(|(_, value)| (*value).to_owned()).or((name == "IMP_MAINTAINER").then(|| "42".into())),
             })
         };
         assert_eq!(load(&[]).unwrap().noticer_model, Some(Model::parse(DEFAULT_NOTICER).unwrap()));
         assert_eq!(load(&[("IMP_NOTICER_MODEL", "off")]).unwrap().noticer_model, None);
         assert!(load(&[("IMP_NOTICER_MODEL", "x-ai/grok-mini")]).is_err());
-        assert_eq!(load(&[("IMP_MAINTAINER", "")]).unwrap().maintainer, None);
-        assert_eq!(load(&[("IMP_MAINTAINER", "42")]).unwrap().maintainer, Some(42));
+        assert!(load(&[("IMP_MAINTAINER", "")]).is_err());
+        assert!(load(&[("IMP_MAINTAINER", "0")]).is_err());
         assert!(load(&[("IMP_MAINTAINER", "someone")]).is_err());
         assert_eq!(
             load(&[("OPENROUTER_API_KEY", "o"), ("IMP_NOTICER_MODEL", "x-ai/grok-mini")]).unwrap().noticer_model,

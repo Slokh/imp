@@ -1,5 +1,5 @@
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     path::PathBuf,
     sync::{Arc, Mutex, MutexGuard, OnceLock},
 };
@@ -46,6 +46,8 @@ pub struct App {
     generations: Mutex<HashMap<String, u32>>,
     /// Each server's ambient: where the maintainer turned it on and where someone paused it, loaded on start.
     ambient: Mutex<HashMap<Id, crate::ambient::Ambient>>,
+    /// The servers imp is on in.
+    active: Mutex<HashSet<Id>>,
     /// Each server's roster and when it was made, so a busy channel doesn't rebuild it every turn.
     pub rosters: Mutex<HashMap<Id, (i64, String)>>,
     /// Who posted the images imp saved, by a hash of their bytes, so a copy or crop of a protected
@@ -137,6 +139,7 @@ impl App {
             scheduled: Mutex::new(HashMap::new()),
             generations: Mutex::new(HashMap::new()),
             ambient: Mutex::default(),
+            active: Mutex::default(),
             rosters: Mutex::default(),
             posted: Mutex::default(),
             hangouts: Mutex::default(),
@@ -203,14 +206,30 @@ impl App {
         self.places.lock().expect("places lock").entry(session.to_owned()).or_insert_with(|| (channel, thread.to_owned()));
     }
 
-    /// Who maintains imp: IMP_MAINTAINER, else the server owner.
-    pub fn maintainer_of(&self, guild: &crate::discord::cache::Guild) -> Id {
-        self.config.maintainer.unwrap_or(guild.owner())
+    /// Whether imp is on in a server: it is there, and approved (servers.rs).
+    pub fn active(&self, guild: Id) -> bool {
+        self.active.lock().expect("active lock").contains(&guild)
     }
 
-    /// A server owner's implicit local authority does not grant access to other servers.
-    pub fn global_maintainer(&self, user: Id) -> bool {
-        self.config.maintainer == Some(user)
+    pub fn set_active(&self, guild: Id, on: bool) {
+        let mut active = self.active.lock().expect("active lock");
+        if on {
+            active.insert(guild)
+        } else {
+            active.remove(&guild)
+        };
+    }
+
+    /// The servers imp is on in.
+    pub fn active_ids(&self) -> Vec<String> {
+        self.active.lock().expect("active lock").iter().map(Id::to_string).collect()
+    }
+
+    /// Forgets what is kept in memory of a server whose data was deleted.
+    pub fn forget_server(&self, guild: Id) {
+        self.ambient.lock().expect("ambient lock").remove(&guild);
+        self.rosters.lock().expect("rosters lock").remove(&guild);
+        self.memories_changed(&guild.to_string());
     }
 
     /// Each server's saved modes and pauses.

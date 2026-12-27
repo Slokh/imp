@@ -1,88 +1,112 @@
+//! What people said before imp was there, or while it was away: each channel is read back to where the last read got, and
+//! never further than HISTORY.
+
 use serde_json::json;
+use twilight_model::channel::Channel;
 
-use crate::{app::App, db::Message, discord::Id};
+use crate::{agent::now, app::App, db::Message, discord::Id};
 
-pub async fn crawl(app: &App, guild: Id, full: bool) -> usize {
+const HISTORY: i64 = 90 * 24 * 3_600_000;
+/// How far a read reaches into the last one, for messages sent while it started.
+const OVERLAP: i64 = 60_000;
+
+pub async fn catch_up(app: &App, guild: Id) {
+    let saved = crawl(app, guild).await;
+    crate::log(json!({ "event": "catchup.done", "guild": guild, "saved": saved }));
+}
+
+async fn crawl(app: &App, guild: Id) -> usize {
+    let started = now();
+    let oldest = started - HISTORY;
+    let server = guild.to_string();
+    let marks = match app.db().read_marks(&server).await {
+        Ok(marks) => marks,
+        Err(error) => {
+            crate::log(json!({ "event": "crawl.failed", "guild": guild, "error": error }));
+            return 0;
+        }
+    };
+    let since = |channel: Id| marks.get(&channel.to_string()).copied().unwrap_or_default().max(oldest);
+
     let mut channels = {
         let cache = app.cache();
         cache.guild(guild).map(|guild| cache.readable_by_me(guild)).unwrap_or_default()
     };
-    if let Ok(threads) = app.rest.active_threads(guild).await {
-        channels.extend(threads.iter().map(|thread| thread.id.get()));
+    match app.rest.active_threads(guild).await {
+        Ok(threads) => {
+            for thread in &threads {
+                save_thread(app, &server, thread).await;
+                channels.push(thread.id.get());
+            }
+        }
+        Err(error) => crate::log(json!({ "event": "crawl.failed", "guild": guild, "error": error.to_string() })),
     }
-    // A catch-up also reads the threads archived most recently, which may have had
-    // messages while imp was away; a backfill reads every archived thread.
-    {
-        let parents = app.cache().thread_parents(guild);
-        for parent in parents {
-            if let Ok(threads) = app.rest.archived_threads(parent, full).await {
-                for thread in &threads {
-                    app.cache().put_any(thread);
-                    let name = thread.name.clone().unwrap_or_default();
-                    let parent = parent.to_string();
-                    let _ = app.db().save_channel(&thread.id.to_string(), &guild.to_string(), &name, "thread", Some(&parent)).await;
-                    // A catch-up reads a thread only when its last message isn't archived yet.
-                    let missing = match thread.last_message_id {
-                        Some(last) => !matches!(app.db().message(&guild.to_string(), &last.to_string()).await, Ok(Some(_))),
-                        None => false,
-                    };
-                    if full || missing {
-                        channels.push(thread.id.get());
-                    }
-                }
+    let parents = app.cache().thread_parents(guild);
+    for parent in parents {
+        let Ok(threads) = app.rest.archived_threads(parent, oldest).await else { continue };
+        for thread in &threads {
+            app.cache().put_any(thread);
+            save_thread(app, &server, thread).await;
+            if thread.last_message_id.is_some_and(|last| sent_at(last.get()) >= since(thread.id.get())) {
+                channels.push(thread.id.get());
             }
         }
     }
+    channels.sort_unstable();
+    channels.dedup();
 
     let mut total = 0;
     for channel in channels {
-        total += crawl_channel(app, guild, channel, full).await;
+        // imp can be removed meanwhile.
+        if !app.active(guild) {
+            break;
+        }
+        match read(app, guild, channel, since(channel)).await {
+            Ok(saved) => {
+                total += saved;
+                // Not reached on an error, so the next connection reads that channel again.
+                let _ = app.db().mark_read(&server, &channel.to_string(), started - OVERLAP).await;
+                if saved > 0 {
+                    crate::log(json!({ "event": "crawl.channel", "channel": channel, "saved": saved }));
+                }
+            }
+            Err(error) => crate::log(json!({ "event": "crawl.failed", "channel": channel, "error": error })),
+        }
     }
     total
 }
 
-async fn crawl_channel(app: &App, guild: Id, channel: Id, full: bool) -> usize {
-    let guild = guild.to_string();
+async fn save_thread(app: &App, guild: &str, thread: &Channel) {
+    let parent = thread.parent_id.map(|parent| parent.to_string());
+    let _ = app.db().save_channel(&thread.id.to_string(), guild, thread.name.as_deref().unwrap_or_default(), "thread", parent.as_deref()).await;
+}
+
+/// Archives a channel's messages since a time, newest first, and gives how many were new.
+async fn read(app: &App, guild: Id, channel: Id, since: i64) -> Result<usize, String> {
+    let server = guild.to_string();
     let mut saved = 0;
-    let mut before: Option<Id> = None;
-
+    let mut before = None;
     loop {
-        let batch = match app.rest.messages(channel, before).await {
-            Ok(batch) => batch,
-            Err(error) => {
-                crate::log(json!({ "event": "crawl.failed", "channel": channel, "error": error.to_string() }));
-                break;
-            }
-        };
-        if batch.is_empty() {
-            break;
-        }
-
-        let converted: Vec<_> = {
+        let batch = app.rest.messages(channel, before).await.map_err(|error| error.to_string())?;
+        let recent: Vec<_> = {
             let cache = app.cache();
-            batch.iter().map(|message| Message { guild_id: guild.clone(), ..cache.convert(message) }).collect()
+            let recent = batch.iter().filter(|message| sent_at(message.id.get()) >= since);
+            recent.map(|message| Message { guild_id: server.clone(), ..cache.convert(message) }).collect()
         };
-        let mut known = false;
-        for message in &converted {
-            known |= matches!(app.db().save_message(message).await, Ok(false));
-            saved += 1;
+        for message in &recent {
+            saved += usize::from(app.db().save_message(message).await?);
         }
-
+        if batch.len() < 100 || recent.len() < batch.len() {
+            return Ok(saved);
+        }
+        if !app.active(guild) {
+            return Err("imp was removed from the server".to_owned());
+        }
         before = batch.last().map(|message| message.id.get());
-        if known && !full {
-            break;
-        }
-        if known && full {
-            let oldest = app.db().oldest(&guild, &channel.to_string()).await.ok().flatten();
-            before = oldest.and_then(|message| message.id.parse().ok()).or(before);
-        }
-        if batch.len() < 100 {
-            break;
-        }
     }
+}
 
-    if saved > 0 {
-        crate::log(json!({ "event": "crawl.channel", "channel": channel, "saved": saved }));
-    }
-    saved
+/// When Discord made an id, in ms.
+const fn sent_at(id: Id) -> i64 {
+    (id >> 22) as i64 + 1_420_070_400_000
 }

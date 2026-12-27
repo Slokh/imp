@@ -18,6 +18,7 @@ use crate::{
     app::App,
     discord::{Id, components},
     menu::{self, Form},
+    servers,
 };
 
 /// EPHEMERAL: only the person who acted sees the answer.
@@ -76,7 +77,7 @@ pub fn offer(made: &[Offer]) -> Option<Offer> {
     }
 }
 
-fn button(style: u8, label: &str, custom_id: String) -> Value {
+pub fn button(style: u8, label: &str, custom_id: String) -> Value {
     json!({ "type": 2, "style": style, "label": label, "custom_id": custom_id })
 }
 
@@ -90,7 +91,7 @@ pub fn library_row() -> Value {
     row(&[button(1, "Library", "library".into())])
 }
 
-fn row(buttons: &[Value]) -> Value {
+pub fn row(buttons: &[Value]) -> Value {
     json!({ "type": 1, "components": buttons })
 }
 
@@ -134,7 +135,7 @@ pub struct Used<'a> {
 
 impl Used<'_> {
     /// Answers Discord, which waits 3 seconds; gives the message the answer made. None when Discord didn't take it.
-    async fn respond(&self, answer: &Value) -> Option<Id> {
+    pub async fn respond(&self, answer: &Value) -> Option<Id> {
         match self.app.rest.answer_interaction(self.id, self.token, answer).await {
             Ok(made) => Some(made.unwrap_or(self.id)),
             Err(error) => {
@@ -169,7 +170,7 @@ impl Used<'_> {
 
     pub fn moderates(&self) -> bool {
         let cache = self.app.cache();
-        cache.guild(self.guild).is_some_and(|guild| self.app.maintainer_of(guild) == self.user || cache.can_moderate(guild, self.channel, self.user))
+        self.app.config.maintainer == self.user || cache.guild(self.guild).is_some_and(|guild| cache.can_moderate(guild, self.channel, self.user))
     }
 
     /// Whether imp can read this channel: its commands also show where it can't.
@@ -194,8 +195,18 @@ fn words(custom_id: &str, placeholder: &str, required: bool) -> Value {
 
 pub async fn on_interaction(agents: Arc<Agents>, interaction: Interaction) {
     let app = agents.app();
-    let (Some(user), Some(guild), Some(channel)) = (interaction.author(), interaction.guild_id, &interaction.channel) else { return };
-    let used = Used { app, id: interaction.id.get(), token: &interaction.token, guild: guild.get(), channel: channel.id.get(), user: user.id.get() };
+    let (Some(user), Some(channel)) = (interaction.author(), &interaction.channel) else { return };
+    let guild = interaction.guild_id.map_or(0, |guild| guild.get());
+    let used = Used { app, id: interaction.id.get(), token: &interaction.token, guild, channel: channel.id.get(), user: user.id.get() };
+    if guild == 0 {
+        if let (Some(InteractionData::MessageComponent(press)), Some(message)) = (&interaction.data, &interaction.message) {
+            servers::pressed(&used, &message.content, &press.custom_id).await;
+        }
+        return;
+    }
+    if !app.active(guild) {
+        return used.say("I'm not on in this server yet: my maintainer has to approve it first.").await;
+    }
     match &interaction.data {
         Some(InteractionData::ApplicationCommand(command)) if command.name == "imp" => {
             let admin = interaction.member.as_ref().and_then(|member| member.permissions).is_some_and(|p| p.contains(Permissions::ADMINISTRATOR))
@@ -379,7 +390,7 @@ async fn manage_imprints(used: &Used<'_>, admin: bool, command: &CommandData) {
         })
     };
     let global = action.name == "delete" && options.iter().any(|option| option.name == "server");
-    let maintainer = used.app.global_maintainer(used.user);
+    let maintainer = used.app.config.maintainer == used.user;
     if !(if global { maintainer } else { admin || maintainer }) {
         return used.say(if global { "Only imp's maintainer can do that." } else { "Only a server administrator can do that." }).await;
     }

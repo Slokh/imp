@@ -74,6 +74,14 @@ jobs:
         run: |
           createdb -h localhost -U postgres -O imp imp_isolation
           tests/smoke/run.sh
+      - name: Approve a server and leave it
+        env:
+          MODE: gate
+          DATABASE_URL: postgres://imp:imp@localhost:5432/imp_gate
+          PGPASSWORD: imp
+        run: |
+          createdb -h localhost -U postgres -O imp imp_gate
+          tests/smoke/run.sh
 
   image:
     runs-on: ubuntu-latest
@@ -119,11 +127,12 @@ jobs:
       IMP_ECR_REPOSITORY: ${{ vars.IMP_ECR_REPOSITORY }}
       IMP_CLOUDFLARE_ACCOUNT_ID: ${{ vars.IMP_CLOUDFLARE_ACCOUNT_ID }}
       IMP_CLOUDFLARE_ZONE_ID: ${{ vars.IMP_CLOUDFLARE_ZONE_ID }}
+      IMP_MAINTAINER: ${{ vars.IMP_MAINTAINER }}
       SRC: ghcr.io/slokh/imp:${{ github.sha }}
     steps:
       - name: Check the deploy variables are set
         run: |
-          for name in IMP_DEPLOY_ROLE IMP_INSTANCE IMP_NAMESPACE IMP_ECR_REPOSITORY IMP_CLOUDFLARE_ACCOUNT_ID IMP_CLOUDFLARE_ZONE_ID; do
+          for name in IMP_DEPLOY_ROLE IMP_INSTANCE IMP_NAMESPACE IMP_ECR_REPOSITORY IMP_CLOUDFLARE_ACCOUNT_ID IMP_CLOUDFLARE_ZONE_ID IMP_MAINTAINER; do
             if [ -z "${!name}" ]; then
               echo "::error::Set the repository variable $name to deploy"
               exit 1
@@ -149,7 +158,6 @@ jobs:
       - name: Reconcile the tunnel and roll out on the host
         env:
           IMP_CLOUDFLARE_API_TOKEN: ${{ secrets.IMP_CLOUDFLARE_API_TOKEN }}
-          IMP_MAINTAINER: ${{ vars.IMP_MAINTAINER }}
           IMP_ACTIVITY_GUILD: ${{ vars.IMP_ACTIVITY_GUILD }}
           IMP_DISCORD_CLIENT_SECRET: ${{ secrets.IMP_DISCORD_CLIENT_SECRET }}
         run: |

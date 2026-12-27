@@ -233,11 +233,6 @@ impl Cache {
         self.channel_guild.get(&channel_id).and_then(|guild| self.guilds.get(guild))
     }
 
-    /// The servers imp is in.
-    pub fn guild_ids(&self) -> Vec<String> {
-        self.guilds.keys().map(Id::to_string).collect()
-    }
-
     pub fn guild(&self, id: Id) -> Option<&Guild> {
         self.guilds.get(&id)
     }

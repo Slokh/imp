@@ -155,11 +155,12 @@ impl Db {
         Ok(saved.last().and_then(|rows| rows.first()).and_then(|row| Some((imprint(row), entry(row, 4).parse().ok()?))))
     }
 
+    /// An Imprint in a server imp is on in; the lookups by address answer the same way.
     pub async fn imprint_open(&self, guild: &str, id: &str) -> Result<Option<Imprint>, String> {
         self.query(
             SqlAccess::Read,
             "imprints.open",
-            select_imprint!(" FROM imprints i JOIN imprint_servers g ON g.guild=i.guild WHERE i.id=$1 AND i.guild=$2"),
+            select_imprint!(" FROM imprints i JOIN imprint_servers g ON g.guild=i.guild JOIN servers s ON s.guild_id=g.guild AND s.approved AND s.removed_at IS NULL WHERE i.id=$1 AND i.guild=$2"),
             &[id, guild],
         )
         .await
@@ -223,7 +224,7 @@ impl Db {
         self.query(
             SqlAccess::Read,
             "imprints.resolve",
-            select_imprint!(" FROM imprints i JOIN imprint_servers g ON g.guild=i.guild WHERE i.slug=$2 AND g.subdomain=$1"),
+            select_imprint!(" FROM imprints i JOIN imprint_servers g ON g.guild=i.guild JOIN servers s ON s.guild_id=g.guild AND s.approved AND s.removed_at IS NULL WHERE i.slug=$2 AND g.subdomain=$1"),
             &[subdomain, slug],
         )
         .await
@@ -231,9 +232,8 @@ impl Db {
     }
 
     pub async fn imprint_server(&self, subdomain: &str) -> Result<Option<String>, String> {
-        self.query(SqlAccess::Read, "imprints.server", "SELECT guild FROM imprint_servers WHERE subdomain=$1", &[subdomain])
-            .await
-            .map(|rows| rows.first().map(|row| entry(row, 0).to_owned()))
+        let sql = "SELECT guild FROM imprint_servers g JOIN servers s ON s.guild_id=g.guild AND s.approved AND s.removed_at IS NULL WHERE subdomain=$1";
+        self.query(SqlAccess::Read, "imprints.server", sql, &[subdomain]).await.map(|rows| rows.first().map(|row| entry(row, 0).to_owned()))
     }
 
     pub async fn imprint_address(&self, guild: &str) -> Result<Option<String>, String> {
@@ -441,11 +441,14 @@ pub async fn verify_quota(db: &Db) {
         Draft { guild, channel: "test", chain: "chain", slug: "toy", request, files: "{}", bytes, activity: None, metadata: "" }
     }
 
+    db.add_server(&guild).await.unwrap();
     let order = format!("{guild}.first");
     let (first, version) = db.publish_imprint(draft(&guild, &order, 4 * 1024 * 1024), &guild, &hostname).await.unwrap().unwrap();
     assert_eq!(version, 1);
     let renamed = format!("{hostname}-renamed");
     db.set_imprint_address(&guild, &renamed).await.unwrap();
+    assert!(db.imprint_route(&renamed, "toy").await.unwrap().is_none(), "a server waiting for approval serves nothing");
+    assert!(db.approve_server(&guild).await.unwrap());
     assert!(db.imprint_route(&hostname, "toy").await.unwrap().is_none());
     assert_eq!(db.imprint_route(&renamed, "toy").await.unwrap().unwrap().id, first.id);
     db.set_imprint_address(&guild, &hostname).await.unwrap();
@@ -521,6 +524,8 @@ pub async fn verify_revisions(db: &Db) {
     let files = r#"{"index.html":"b25l","art/a.txt":"b25l"}"#;
     let draft = Draft { guild, channel: "general", chain: "chain", slug: "toy", request: "1", files, bytes: 6, activity: None, metadata: "" };
     let (first, _) = db.publish_imprint(draft, "revised", &host).await.unwrap().unwrap();
+    db.add_server(guild).await.unwrap();
+    db.approve_server(guild).await.unwrap();
     db.set_imprint_state(&first.id, "best", "7").await.unwrap();
     let before = db.imprint_library(guild).await.unwrap().remove(0);
 

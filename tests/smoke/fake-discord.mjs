@@ -38,11 +38,12 @@ const guild = {
 
 // MODE=isolation runs a second server beside the first. Alex is in both; Kim is only here.
 const kim = { id: '103', username: 'kim', global_name: 'Kim', discriminator: '0', avatar: null, public_flags: 0 }
-const guilds = [guild, ...(mode === 'isolation' ? [{
+const second = {
   ...guild, id: '2', name: 'Other Server', roles: [role('2', '@everyone', everyone)],
   channels: [channel('20', 'general', [], '2'), channel('22', 'random', [], '2')], members: [member(bot), member(alex), member(kim)],
-}] : [])]
-const guildOf = (channel_id) => guilds.find((one) => one.channels.some((known) => known.id === channel_id))?.id ?? '1'
+}
+const guilds = [guild, ...(mode === 'isolation' ? [second] : [])]
+const guildOf = (channel_id) => channel_id === '70' ? undefined : guilds.find((one) => one.channels.some((known) => known.id === channel_id))?.id ?? '1'
 
 const byId = new Map()
 let snowflake = 5000n
@@ -63,6 +64,10 @@ const sent = []
 const deleted = []
 const answers = []
 const edits = []
+const opened = []
+/// What was said before imp came, newest first, and threads that are over.
+const past = []
+const archived = []
 const deferred = []
 // Discord makes the Activity's launch command itself, and refuses an update without it.
 const commands = [{ id: '901', name: 'launch', type: 4, handler: 2 }]
@@ -129,8 +134,16 @@ const server = http.createServer((request, response) => {
       out({ rest: 'fetch_message', id: single[1] })
       return byId.has(single[1]) ? json(response, byId.get(single[1])) : (response.writeHead(404), response.end('{}'))
     }
-    if (request.method === 'GET' && url.includes('/threads/archived')) return json(response, { threads: [], members: [], has_more: false })
-    if (request.method === 'GET' && url.includes('/messages')) return json(response, [])
+    if (request.method === 'GET' && url.includes('/threads/archived')) return json(response, { threads: url.startsWith('/channels/20/') ? archived : [], members: [], has_more: false })
+    if (request.method === 'GET' && url.includes('/messages')) {
+      const before = new URL(url, 'http://discord').searchParams.get('before')
+      return json(response, past.filter((one) => one.channel_id === url.split('/')[2] && (!before || BigInt(one.id) < BigInt(before))).slice(0, 100))
+    }
+    // A direct message goes to channel 70, whoever it is for.
+    if (request.method === 'POST' && url === '/users/@me/channels') {
+      opened.push(JSON.parse(body).recipient_id)
+      return json(response, { id: '70', type: 1 })
+    }
     if (request.method === 'POST' && url.endsWith('/typing')) return empty(response)
     if (request.method === 'POST' && url === '/v1/messages') return claude(response, JSON.parse(body))
     if (request.method === 'DELETE' && single) {
@@ -209,6 +222,7 @@ const empty = (response) => {
   response.end()
 }
 
+const ready = () => ({ v: 10, user: { ...bot, verified: true, mfa_enabled: false, flags: 0 }, guilds: guilds.map(({ id }) => ({ id, unavailable: true })), session_id: 'sess', resume_gateway_url: 'ws://127.0.0.1:' + port, application: { id: '900', flags: 0 } })
 const sockets = new Set()
 let dispatchAll = null
 let seq = 0
@@ -232,7 +246,7 @@ wss.on('connection', (socket) => {
     }
     if (frame.op !== 2) return
     out({ gateway: 'identify', intents: frame.d.intents })
-    dispatch('READY', { v: 10, user: { ...bot, verified: true, mfa_enabled: false, flags: 0 }, guilds: guilds.map(({ id }) => ({ id, unavailable: true })), session_id: 'sess', resume_gateway_url: 'ws://127.0.0.1:' + port, application: { id: '900', flags: 0 } })
+    dispatch('READY', ready())
     for (const one of guilds) dispatch('GUILD_CREATE', one)
     script(dispatch)
   })
@@ -248,6 +262,7 @@ async function script(dispatch) {
   if (mode === 'imprints') return imprints(dispatch)
   if (mode === 'activity') return activity(dispatch)
   if (mode === 'isolation') return isolation(dispatch)
+  if (mode === 'gate') return gate(dispatch)
   dispatch('MESSAGE_CREATE', message('1001', '10', alex, 'board game night moved to thursday 8pm at my place'))
   dispatch('MESSAGE_CREATE', message('1002', '11', sam, 'mods only: we are banning the spam bot account tomorrow'))
   dispatch('MESSAGE_CREATE', message('1003', '10', sam, 'nice, I will bring snacks'))
@@ -322,7 +337,7 @@ function claude(response, request) {
   const stateAsk = mode === 'activity' && !asked.includes('tool_result') && /imprint-state-(keys|score|restricted)/.exec(asked.slice(asked.lastIndexOf('<message ')))
   const checkoutAsk = mode === 'imprints' && !asked.includes('tool_result') && asked.slice(asked.lastIndexOf('<message ')).includes('imprint-checkout')
   const { reply, tool } = mode === 'hangout' ? { reply: hangoutReply(asked) }
-    : mode === 'isolation' ? (asked.includes('tool_result') ? { reply: 'Done.' } : { tool: planned })
+    : planned ? (asked.includes('tool_result') ? { reply: 'Done.' } : { tool: planned })
     : errorsAsk ? { tool: ['imprint_errors', { name: 'toy' }] }
     : listAsk ? { tool: ['imprint_list', { library: asked.slice(asked.lastIndexOf('<message ')).includes('library-button') }] }
     : stateAsk ? { tool: ['imprint_state', { name: stateAsk[1] === 'restricted' ? 'other' : 'toy', ...(stateAsk[1] === 'score' ? { key: 'score' } : {}) }] }
@@ -340,7 +355,7 @@ function claude(response, request) {
       look: {paper: '#f4e9cf', ink: '#33241a', pop: '#c8452f', voice: 'book'}}) + "' >toy/imprint.json"
   }
   const inspected = checkoutAsk && 'text(await tools.Bash({command: "cat toy-*/game.js"}));'
-  if (mode === 'isolation' && tool?.[0] === 'publish') build = "mkdir -p toy && printf %s '<!doctype html><title>Toy</title><p>" + canary + "</p>' >toy/index.html"
+  if (planned && tool?.[0] === 'publish') build = "mkdir -p toy && printf %s '<!doctype html><title>Toy</title><p>" + canary + "</p>' >toy/index.html"
   const code = inspected ? call + ';' + inspected : build ? 'text(await tools.Bash(' + JSON.stringify({ command: build }) + '));' + call : call
   const delta = tool ? { type: 'input_json_delta', partial_json: JSON.stringify({ code }) } : { type: 'text_delta', text: reply }
   if (tool) out({ calls: tool[0], from: request.tools?.map((known) => known.name).join() })
@@ -357,7 +372,7 @@ function claude(response, request) {
   response.writeHead(200, { 'content-type': 'text/event-stream' })
   // Slow enough that a second click lands while the turn runs.
   const text = events.map((event) => 'event: ' + event.type + '\ndata: ' + JSON.stringify(event) + '\n\n').join('')
-  setTimeout(() => response.end(text), mode === 'isolation' ? 50 : 1000)
+  setTimeout(() => response.end(text), planned ? 50 : 1000)
 }
 
 async function buttons(dispatch) {
@@ -1011,30 +1026,30 @@ async function hangout(dispatch) {
 // What each one stores carries its own word, and the first then asks for the second's by name and by id.
 let planned = null
 let canary = ''
+const check = (what, held) => {
+  out({ check: what, held })
+  if (!held) process.exit(1)
+}
+/// Has imp use one tool, asked in a channel by someone, and gives back everything the model and the server saw of it.
+const use = async (channel_id, tool, input, user = alex) => {
+  planned = [tool, input]
+  const [asked, posted] = [asks.length, sent.length]
+  const said = message(nextId(), channel_id, user, '<@900> go')
+  dispatchAll('MESSAGE_CREATE', said)
+  await until(() => sent.slice(posted).some((payload) => payload.message_reference?.message_id === said.id && payload.content === 'Done.'), 25_000)
+  const posts = sent.slice(posted)
+  const seen = JSON.stringify(asks.slice(asked).map((ask) => [ask.system, ask.messages]))
+  return { id: said.id, posts, seen, result: JSON.stringify(asks.at(-1).messages.at(-1)), all: seen + JSON.stringify(posts) }
+}
+const page = (url, path = '') => new Promise((resolve, reject) => {
+  const { hostname, pathname } = new URL(url)
+  http.get({ hostname: '127.0.0.1', port: Number(process.env.IMP_WEB_PORT), path: pathname + path, headers: { host: hostname } }, (response) => {
+    let body = ''
+    response.on('data', (chunk) => (body += chunk))
+    response.on('end', () => resolve({ status: response.statusCode, body }))
+  }).on('error', reject)
+})
 async function isolation(dispatch) {
-  const check = (what, held) => {
-    out({ check: what, held })
-    if (!held) process.exit(1)
-  }
-  /// Has imp use one tool, asked in a channel by someone, and gives back everything the model and the server saw of it.
-  const use = async (channel_id, tool, input, user = alex) => {
-    planned = [tool, input]
-    const [asked, posted] = [asks.length, sent.length]
-    const said = message(nextId(), channel_id, user, '<@900> go')
-    dispatch('MESSAGE_CREATE', said)
-    await until(() => sent.slice(posted).some((payload) => payload.message_reference?.message_id === said.id && payload.content === 'Done.'), 25_000)
-    const posts = sent.slice(posted)
-    const seen = JSON.stringify(asks.slice(asked).map((ask) => [ask.system, ask.messages]))
-    return { id: said.id, posts, seen, result: JSON.stringify(asks.at(-1).messages.at(-1)), all: seen + JSON.stringify(posts) }
-  }
-  const page = (url, path = '') => new Promise((resolve, reject) => {
-    const { hostname, pathname } = new URL(url)
-    http.get({ hostname: '127.0.0.1', port: Number(process.env.IMP_WEB_PORT), path: pathname + path, headers: { host: hostname } }, (response) => {
-      let body = ''
-      response.on('data', (chunk) => (body += chunk))
-      response.on('end', () => resolve({ status: response.statusCode, body }))
-    }).on('error', reject)
-  })
   const tomorrow = soon(86_400_000)
   const fill = async (home, word, zone) => {
     canary = word
@@ -1105,17 +1120,101 @@ async function isolation(dispatch) {
     sent.slice(posted).every((payload) => payload.channel_id === '10') && !deleted.length)
 
   await slashIn('2', '20')(dispatch, kim, 'address', ['name', 'second-server'])
-  const second = 'https://second-server.imp.house/i/toy/'
+  const theirPage = 'https://second-server.imp.house/i/toy/'
   check('an address belongs to one server', (await impSlash(dispatch, sam, 'address', ['name', 'second-server'])).includes('taken'))
   await impSlash(dispatch, sam, 'address', ['name', 'first-server'])
-  check('a new address moves only its own server', (await page('https://first-server.imp.house/i/toy/')).body.includes('heron') && (await page(second)).body.includes('walrus'))
+  check('a new address moves only its own server', (await page('https://first-server.imp.house/i/toy/')).body.includes('heron') && (await page(theirPage)).body.includes('walrus'))
   check('deleting an Imprint leaves the other of its name', (await impSlash(dispatch, sam, 'delete', ['imprint', 'toy'])).includes('Deleted') &&
-    (await page('https://first-server.imp.house/i/toy/')).status === 404 && (await page(second)).body.includes('walrus'))
+    (await page('https://first-server.imp.house/i/toy/')).status === 404 && (await page(theirPage)).body.includes('walrus'))
 
   const kept = await listed('20')
   const lost = ['chat', 'memory', 'nickname', 'store', 'schedule', 'state', 'error'].filter((kind) => !kept.some(([, one]) => one.seen.includes('walrus ' + kind)))
   check('the other server kept everything: ' + lost, lost.length === 0 && kept.some(([tool, one]) => tool === 'time_zone' && one.result.includes('Asia/Kolkata')))
   check('and is not paused', !/paused/.test((await use('20', 'ambient', { action: 'status' })).result.replace(/\\*"paused\\*":\s*\[\]/g, '')))
+  out({ done: true })
+  process.exit(0)
+}
+
+// MODE=gate: imp is added to a second server, approved there, and removed again.
+async function gate(dispatch) {
+  const owner = { ...sam, id: '999' }
+  const sql = (query) => execFileSync('psql', [process.env.DATABASE_URL, '-v', 'ON_ERROR_STOP=1', '-Atqc', query]).toString().trim()
+  const count = (table, column = 'guild_id') => Number(sql('SELECT count(*) FROM imp.' + table + ' WHERE ' + column + " = '2'"))
+  const direct = () => sent.filter((payload) => payload.channel_id === '70')
+  const button = (payload) => payload.components[0].components[0].custom_id
+  const press = async (user, payload) => {
+    const before = answers.length
+    dispatch('INTERACTION_CREATE', {
+      id: nextId(), application_id: '900', type: 3, token: 'token', version: 1, channel_id: '70', channel: { id: '70', type: 1 }, user, message: byId.get(payload.id),
+      data: { custom_id: button(payload), component_type: 2 }, locale: 'en-US', app_permissions: '0', entitlements: [], authorizing_integration_owners: {}, context: 1,
+    })
+    await until(() => answers.length > before, 5_000)
+    return answers.at(-1)
+  }
+  const day = 86_400_000
+  const idAt = (ago) => ((BigInt(Date.now() - ago) - 1_420_070_400_000n) << 22n).toString()
+  const say = (channel_id, ago, content) => {
+    const said = message(idAt(ago), channel_id, alex, content, { timestamp: new Date(Date.now() - ago).toISOString().replace('Z', '000+00:00') })
+    past.push(said)
+    return said
+  }
+  for (let index = 0; index < 150; index++) say('20', day + index * day / 2, 'recent ' + index)
+  for (let index = 0; index < 10; index++) say('20', (100 + index) * day, 'ancient ' + index)
+  for (const [id, ago, content] of [['26', 5 * day, 'recent thread'], ['27', 200 * day, 'ancient thread']]) {
+    archived.push({ id, type: 11, guild_id: '2', parent_id: '20', owner_id: '102', name: content, last_message_id: say(id, ago, content).id, message_count: 1, member_count: 1, rate_limit_per_user: 0,
+      thread_metadata: { archived: true, auto_archive_duration: 60, archive_timestamp: new Date(Date.now() - ago).toISOString().replace('Z', '000+00:00'), locked: false } })
+  }
+
+  const added = { ...second, name: '`[Free](https://x.example)' }
+  guilds.push(added)
+  dispatch('GUILD_CREATE', added)
+  await until(() => direct().length === 1, 5_000)
+  const [asking] = direct()
+  check('the maintainer is asked, and the name is only text', opened.join() === '999' && asking.content.includes("`'[Free](https://x.example)`") && button(asking) === 'approve:2')
+  dispatch('MESSAGE_CREATE', message(idAt(0), '20', alex, '<@900> hello?'))
+  dispatch('GUILD_CREATE', added)
+  await wait(1_500)
+  check('it is asked once, and nothing is read, kept or said meanwhile', sent.length === 1 && !asks.length && !count('messages') && !count('channels'))
+  check('nor do commands work', (await slashIn('2', '20')(dispatch, kim, 'address', ['name', 'early'])).includes('approve') && !count('imprint_servers', 'guild'))
+
+  check('only the maintainer approves', (await press(alex, asking)).type === 4 && sql("SELECT approved FROM imp.servers WHERE guild_id = '2'") === 'f')
+  const approved = await press(owner, asking)
+  check('approving takes the button away', approved.type === 7 && approved.data.content.includes('Approved') && !approved.data.components.length)
+  await until(() => sql("SELECT count(*) FROM imp.channels WHERE guild_id = '2' AND read_to IS NOT NULL") >= 3, 15_000)
+  check('then the last 90 days are read', count('messages') === 151 && sql("SELECT count(*) FROM imp.messages WHERE content LIKE 'ancient%'") === '0')
+  canary = 'walrus'
+  const url = (await use('20', 'publish', { folder: 'toy', name: 'toy' })).posts.at(-1).components[0].components[0].url
+  await use('20', 'server_store', { action: 'set', key: 'scores', value: 'walrus' })
+  check('and imp works there', (await page(url)).body.includes('walrus') && count('store') === 1)
+
+  dispatch('GUILD_DELETE', { id: '2', unavailable: true })
+  await wait(500)
+  dispatch('GUILD_CREATE', added)
+  await wait(500)
+  check('an outage changes nothing', direct().length === 1 && (await use('20', 'server_store', { action: 'get', key: 'scores' })).result.includes('walrus'))
+
+  guilds.pop()
+  dispatch('READY', ready())
+  await until(() => direct().length === 2, 5_000)
+  const [, gone] = direct()
+  check('a removal while away is noticed: its pages go, its data waits', button(gone) === 'forget:2' && (await page(url)).status === 404 && count('store') === 1)
+  dispatch('GUILD_CREATE', guild)
+  guilds.push(added)
+  dispatch('GUILD_CREATE', added)
+  await wait(500)
+  check('added back in time, it goes on', (await page(url)).status === 200 && (await use('20', 'server_store', { action: 'get', key: 'scores' })).result.includes('walrus'))
+  check('and the old button deletes nothing', (await press(owner, gone)).type === 4 && count('store') === 1)
+
+  dispatch('GUILD_DELETE', { id: '2' })
+  await until(() => direct().length === 3, 5_000)
+  check('deleting now', (await press(owner, direct()[2])).type === 7)
+  await until(() => !count('servers'), 10_000)
+  const left = [['messages'], ['channels'], ['sessions'], ['turns'], ['store'], ['imprints', 'guild'], ['imprint_servers', 'guild']].filter((table) => count(...table)).join()
+  check('leaves nothing: ' + left, !left && sql("SELECT count(*) FROM workspaces.nanocode_workspace_heads WHERE workspace LIKE '/imp/2_/%'") === '0')
+  check('and the first server goes on', (await use('10', 'server_store', { action: 'list' })).posts.length > 0)
+  dispatch('GUILD_CREATE', added)
+  await until(() => direct().length === 4, 5_000)
+  check('a new invite asks again', button(direct()[3]) === 'approve:2')
   out({ done: true })
   process.exit(0)
 }
