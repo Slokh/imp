@@ -365,7 +365,7 @@ mod tests {
 
     #[test]
     fn modes_read_the_setting_and_only_on_speaks() {
-        let modes = Modes::parse("1:on 2:on 3:react 5:loud 6:shadow x:on *y:on");
+        let modes = Modes::parse("1:on 2:on 3:react 5:loud x:on *y:on");
         assert_eq!(modes.channels(), [(1, Mode::On), (2, Mode::On), (3, Mode::React)]);
         assert_eq!((modes.get(8, 1, None), modes.get(8, 9, None), modes.server(8)), (Mode::On, Mode::Off, Mode::Off));
         assert_eq!(modes.saved(), "1:on 2:on 3:react");

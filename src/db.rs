@@ -122,7 +122,7 @@ const SCHEMA: &[&str] = &[
        prompt TEXT,
        images JSONB,
        created_at BIGINT NOT NULL,
-       thread_id TEXT,
+       thread_id TEXT NOT NULL,
        error TEXT,
        -- The model's run, and its sub-calls (web search, page reads, archive readers), with the tools it called.
        cost_usd DOUBLE PRECISION,
@@ -1355,27 +1355,27 @@ impl Db {
         .map(|rows| !rows.is_empty())
     }
 
-    pub async fn finish_turn(&self, request_id: &str, channel_id: &str, status: TurnStatus, now: i64) -> Result<()> {
+    pub async fn finish_turn(&self, turn: &PendingTurn, status: TurnStatus, now: i64) -> Result<()> {
         self.query(
             SqlAccess::Write,
             "imp.finish_turn",
-            "INSERT INTO turns (request_id, channel_id, status, created_at) VALUES ($1, $2, $3, $4::bigint)
+            "INSERT INTO turns (request_id, channel_id, thread_id, status, created_at) VALUES ($1, $2, $3, $4, $5::bigint)
              ON CONFLICT (request_id) DO UPDATE SET status = excluded.status, prompt = NULL, images = NULL",
-            &[request_id, channel_id, status.as_str(), &now.to_string()],
+            &[&turn.request_id, &turn.channel_id, &turn.thread_id, status.as_str(), &now.to_string()],
         )
         .await
         .map(drop)
     }
 
     /// Finishes a turn whose reply Discord refused, adding why to any error it already has.
-    pub async fn undelivered_turn(&self, request_id: &str, channel_id: &str, error: &str, now: i64) -> Result<()> {
+    pub async fn undelivered_turn(&self, turn: &PendingTurn, error: &str, now: i64) -> Result<()> {
         let error: String = error.chars().take(ROW_CHARS).collect();
         self.query(
             SqlAccess::Write,
             "imp.undelivered_turn",
-            "INSERT INTO turns (request_id, channel_id, status, error, created_at) VALUES ($1, $2, $3, $4, $5::bigint)
+            "INSERT INTO turns (request_id, channel_id, thread_id, status, error, created_at) VALUES ($1, $2, $3, $4, $5, $6::bigint)
              ON CONFLICT (request_id) DO UPDATE SET status = excluded.status, error = concat_ws('; then ', turns.error, excluded.error), prompt = NULL, images = NULL",
-            &[request_id, channel_id, TurnStatus::Undelivered.as_str(), &error, &now.to_string()],
+            &[&turn.request_id, &turn.channel_id, &turn.thread_id, TurnStatus::Undelivered.as_str(), &error, &now.to_string()],
         )
         .await
         .map(drop)
@@ -1420,7 +1420,7 @@ impl Db {
             .query(
                 SqlAccess::Read,
                 "imp.trace_turn",
-                "SELECT status, coalesce(error, ''), created_at::text, coalesce(thread_id, '') FROM turns WHERE request_id IN ($1, 'a' || $1) OR request_id LIKE $1 || '~%' ORDER BY turns.created_at DESC",
+                "SELECT status, coalesce(error, ''), created_at::text, thread_id FROM turns WHERE request_id IN ($1, 'a' || $1) OR request_id LIKE $1 || '~%' ORDER BY turns.created_at DESC",
                 &[request],
             )
             .await?;
@@ -1488,7 +1488,7 @@ impl Db {
             .query(
                 SqlAccess::Read,
                 "imp.pending_turns",
-                "SELECT request_id, channel_id, prompt, images::text, coalesce(thread_id, request_id) FROM turns WHERE status = 'pending' ORDER BY created_at",
+                "SELECT request_id, channel_id, prompt, images::text, thread_id FROM turns WHERE status = 'pending' ORDER BY created_at",
                 &[],
             )
             .await?;
@@ -1762,7 +1762,7 @@ mod tests {
                 PendingTurn { channel_id: "c".into(), images: vec!["data:x".into()], prompt: "hi".into(), request_id: "r".into(), thread_id: "t".into() };
             assert!(db.start_turn(&turn, 1).await.unwrap());
             assert!(!db.start_turn(&turn, 1).await.unwrap(), "a turn starts once");
-            let turn_to_refuse = turn.clone();
+            let started = turn.clone();
 
             let winter = 1_765_216_620_000; // 2025-12-08T17:57:00Z
             assert_eq!(db.local(winter, "America/New_York").await.unwrap(), "Mon 2025-12-08 12:57 UTC-05:00");
@@ -1778,14 +1778,16 @@ mod tests {
             db.clear_zone("u1").await.unwrap();
             assert_eq!(db.zone("u1").await.unwrap(), None);
             assert_eq!(db.pending_turns().await.unwrap(), [turn]);
-            db.finish_turn("r", "c", TurnStatus::Delivered, 2).await.unwrap();
+            db.finish_turn(&started, TurnStatus::Delivered, 2).await.unwrap();
             assert!(db.pending_turns().await.unwrap().is_empty());
             assert_eq!(db.turn_status("r").await.unwrap(), Some(TurnStatus::Delivered));
-            let refused = PendingTurn { request_id: "refused".into(), ..turn_to_refuse };
+            let refused = PendingTurn { request_id: "refused".into(), ..started.clone() };
             db.start_turn(&refused, 1).await.unwrap();
             db.fail_turn("refused", "HTTP 500").await.unwrap();
-            db.undelivered_turn("refused", "c", "403 Missing Permissions", 2).await.unwrap();
-            db.undelivered_turn("unstarted", "c", "403", 2).await.unwrap();
+            db.undelivered_turn(&refused, "403 Missing Permissions", 2).await.unwrap();
+            let unstarted = PendingTurn { request_id: "unstarted".into(), ..started };
+            db.undelivered_turn(&unstarted, "403", 2).await.unwrap();
+            assert_eq!(db.turn_thread("unstarted").await.unwrap().as_deref(), Some("t"));
             assert!(db.pending_turns().await.unwrap().is_empty());
             assert_eq!(db.turn_status("refused").await.unwrap(), Some(TurnStatus::Undelivered));
             let errors =

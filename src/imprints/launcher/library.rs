@@ -14,7 +14,7 @@ use crate::{
     agent::now,
     app::App,
     discord::Id,
-    imprints::{GRANT_SECONDS, Imprints, label, metadata, server_url},
+    imprints::{GRANT_SECONDS, Imprints, label, metadata, origin},
 };
 
 const CONTEXT: &str = "imp activity library";
@@ -61,7 +61,7 @@ pub(super) async fn list(app: &App, server: &str, user: Id) -> Result<Reply, Str
         return Ok(failure(Status::SERVICE_UNAVAILABLE, "Discord is still connecting. Try again shortly."));
     };
     let listings: Vec<_> = entries.iter().map(|entry| metadata::listing(entry, false)).collect();
-    Ok(json_reply(&json!({ "url": server_url(server), "server": identity(app, guild), "imprints": listings })))
+    Ok(json_reply(&json!({ "url": format!("{}/", origin(server)), "server": identity(app, guild), "imprints": listings })))
 }
 
 /// The server's name and icon, for the home button.

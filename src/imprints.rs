@@ -76,8 +76,9 @@ impl Imprints {
     }
 }
 
-pub fn server_url(subdomain: &str) -> String {
-    format!("https://{subdomain}.{DOMAIN}/")
+/// A server's own address, which its library and Imprints are under.
+fn origin(subdomain: &str) -> String {
+    format!("https://{subdomain}.{DOMAIN}")
 }
 
 pub(super) fn library_items(entries: impl Iterator<Item = db::LibraryEntry>) -> Vec<Value> {
@@ -109,7 +110,7 @@ async fn visible(app: &App, turn: &Turn, guild: &str) -> Result<Vec<db::LibraryE
 pub async fn list(app: &App, turn: &Turn, input: &Value) -> Result<Value, String> {
     let guild = server_of(app, turn)?;
     let hostname = app.db().imprint_address(&guild).await?;
-    let library = hostname.filter(|_| launcher::enabled(app)).map(|host| server_url(&host));
+    let library = hostname.filter(|_| launcher::enabled(app)).map(|host| format!("{}/", origin(&host)));
     if input["library"].as_bool() == Some(true)
         && !turn.unprompted
         && turn.asker.is_none()
@@ -144,7 +145,7 @@ pub async fn shared_state(app: &App, turn: &Turn, input: &Value) -> Result<Value
 }
 
 pub fn url(imprint: &db::Imprint) -> String {
-    format!("https://{}.{DOMAIN}/i/{}/", imprint.subdomain, imprint.slug)
+    format!("{}/i/{}/", origin(&imprint.subdomain), imprint.slug)
 }
 
 fn random<const N: usize>() -> Result<String, String> {
@@ -182,7 +183,7 @@ pub async fn publish(app: &App, turn: &Turn, input: &Value) -> Result<Value, Str
     let chain = turn.root.file_name().and_then(|path| path.to_str()).ok_or("Invalid workspace path")?;
     let activity = input["activity"].as_bool();
     if activity == Some(true) && !guild.parse().is_ok_and(|guild| launcher::available(app, guild)) {
-        return Err("Discord Activities aren't available in this server. Publish as a website instead.".into());
+        return Err("Discord Activities aren't available in this server. Publish as a browser Imprint instead.".into());
     }
     let request = turn.request.to_string();
     let author = app.db().message(&request).await?.filter(|m| m.channel_id == channel && !m.bot);

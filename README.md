@@ -132,7 +132,7 @@ The Discord SDK bundle is pinned and checked in, so Cargo and the running bot do
 
 [Hex](https://imp.house/hex/) shows the tokens, components and patterns that Imprints can share. A page opts in with `<link rel="stylesheet" href="/imp.css">` and an `imp-ui` wrapper; charts and other artifacts can use the same tokens from `/imp-tokens.json`.
 
-[`packages/ui`](packages/ui) holds the tokens and components. `apps/` holds the [homepage](apps/home) and the [Hex viewer](apps/stylebook). `npm run build` regenerates the checked-in assets the binary serves, `npm test` checks them, and `npm run preview` opens the viewer; production doesn't need Node. Font licenses sit beside the fonts.
+[`packages/ui`](packages/ui) holds the tokens and components. `apps/` holds the [homepage](apps/home) and the [Hex viewer](apps/hex). `npm run build` regenerates the checked-in assets the binary serves, `npm test` checks them, and `npm run preview` opens the viewer; production doesn't need Node. Font licenses sit beside the fonts.
 
 ## Deploy
 

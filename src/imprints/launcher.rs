@@ -63,14 +63,14 @@ pub(super) async fn serve(app: &App, request: Request) -> Result<Reply, String> 
         "/embed" => {
             let Some(id) = web::query(&request.target, "imprint").filter(|id| imprint_id(id)) else { return Ok(missing()) };
             let Some(imprint) = app.db().imprint_open(&guild.to_string(), id).await?.filter(|imprint| imprint.activity) else { return Ok(missing()) };
-            web::origin(&imprint.subdomain)
+            crate::imprints::origin(&imprint.subdomain)
         }
         "/library" => {
             let Some(server) = web::query(&request.target, "server") else { return Ok(missing()) };
             if library::lookup(app, server).await?.is_none() {
                 return Ok(missing());
             }
-            web::origin(server)
+            crate::imprints::origin(server)
         }
         _ => "'none'".into(),
     };
@@ -153,7 +153,7 @@ async fn serve_inner(app: &App, request: Request, guild: Id) -> Result<Reply, St
                     if library::member(app, guild, identity.user).await.is_none() {
                         return Ok(failure(Status::FORBIDDEN, "Only members of this Discord server can see its Imprints."));
                     }
-                    let mut reply = json_reply(&json!({ "canonical": crate::imprints::server_url(&server) }));
+                    let mut reply = json_reply(&json!({ "canonical": format!("{}/", crate::imprints::origin(&server)) }));
                     web::remember(&mut reply, imprints, identity.user, now() / 1000);
                     return Ok(reply);
                 }

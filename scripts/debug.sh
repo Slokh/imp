@@ -235,7 +235,7 @@ WITH t AS (SELECT * FROM imp.turns WHERE created_at > $cut),
 replies AS (SELECT reply_to, string_agg(regexp_replace(content, '\s+', ' ', 'g'), ' ⏎ ' ORDER BY created_at) AS reply,
                    sum(coalesce(jsonb_array_length(attachments::jsonb), 0)) AS files
             FROM imp.messages WHERE bot AND created_at > $cut - 60000 AND reply_to IS NOT NULL GROUP BY reply_to)
-SELECT coalesce(t.thread_id, '-') AS chain, to_char(to_timestamp(t.created_at / 1000) AT TIME ZONE 'America/New_York', 'MM-DD HH24:MI') AS et,
+SELECT t.thread_id AS chain, to_char(to_timestamp(t.created_at / 1000) AT TIME ZONE 'America/New_York', 'MM-DD HH24:MI') AS et,
        coalesce(c.name, t.channel_id) AS channel, t.request_id, t.status, round(coalesce(t.cost_usd, 0)::numeric, 3) AS usd, coalesce(t.tools, '') AS tools,
        coalesce(m.author_name, CASE WHEN t.request_id LIKE 's%' THEN '(schedule)' END) AS who,
        left(coalesce(p.author_name || ': ' || regexp_replace(p.content, '\s+', ' ', 'g'), ''), 300) AS replied_to,
@@ -244,7 +244,7 @@ SELECT coalesce(t.thread_id, '-') AS chain, to_char(to_timestamp(t.created_at / 
        left(coalesce(t.error, ''), 200) AS error
 FROM t LEFT JOIN imp.messages m ON m.id = ltrim(split_part(t.request_id, '~', 1), 'a') LEFT JOIN imp.messages p ON p.id = m.reply_to
 LEFT JOIN replies r ON r.reply_to = ltrim(t.request_id, 'a') LEFT JOIN imp.channels c ON c.id = t.channel_id
-ORDER BY min(t.created_at) OVER (PARTITION BY coalesce(t.thread_id, t.request_id)), t.created_at;
+ORDER BY min(t.created_at) OVER (PARTITION BY t.thread_id), t.created_at;
 SELECT 'next checkpoint: ' || coalesce(max(created_at), 0) FROM imp.turns WHERE created_at > $cut;" | run
     ;;
   sql)

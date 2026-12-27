@@ -421,13 +421,11 @@ fn session_tools(app: &Arc<App>, session: &str) -> Result<Tools, ToolsBuildError
     builder.build()
 }
 
-/// One session per reply chain: a top-level message starts one, and every reply
-/// under it, however deep, continues it. The instructions are part of the id, and so
-/// is an OpenRouter model, so switching backends starts fresh sessions (a saved
-/// session only resumes on the backend that wrote it). The Codex backend that runs
-/// OpenAI and OpenRouter models only takes UUIDv7 ids, so there the same name is hashed into one.
-/// A reply chain's session id. A new generation (after a refusal or a session that won't
-/// resume) gives the chain a fresh session.
+/// A reply chain's session id: a top-level message starts a session, and every reply under it,
+/// however deep, continues it. The instructions are part of the id, and so is an OpenAI or
+/// OpenRouter model, because a saved session only resumes on the backend that wrote it. The Codex
+/// backend that runs those models only takes UUIDv7 ids, so there the same name is hashed into one.
+/// A new generation (after a refusal or a session that won't resume) starts a fresh session.
 pub fn session_id(channel: Id, thread: &str, model: &str, generation: u32) -> String {
     let base = match generation {
         0 => instructions().to_owned(),
@@ -661,7 +659,7 @@ impl Agents {
                 Done::default()
             }
         };
-        let posted = self.deliver(channel, &turn.request_id, &text, files, Buttons::None).await.unwrap_or_default();
+        let posted = self.deliver(channel, turn, &text, files, Buttons::None).await.unwrap_or_default();
         hangout::finished(self, channel, target, turn, &posted).await;
     }
 
@@ -674,7 +672,7 @@ impl Agents {
             let Ok(channel) = turn.channel_id.parse::<Id>() else { continue };
             // The moment a turn nobody asked for was about is gone, and so is what an answer to a form is posted with.
             if unprompted(&turn.request_id).is_some() || menu::asked_in_form(&turn.request_id) {
-                let _ = self.app.db().undelivered_turn(&turn.request_id, &turn.channel_id, "cut short by a restart", now()).await;
+                let _ = self.app.db().undelivered_turn(&turn, "cut short by a restart", now()).await;
                 continue;
             }
             if guild_channels(channel) {
@@ -811,7 +809,7 @@ impl Agents {
                 (None, None, None) => Buttons::None,
             };
             let text = if matches!(&buttons, Buttons::Row(_)) && text.trim().is_empty() && files.is_empty() { "Done.".to_owned() } else { text };
-            let posted = self.deliver(channel, &turn.request_id, &text, files, buttons).await;
+            let posted = self.deliver(channel, &turn, &text, files, buttons).await;
             if failed.is_none() && posted.as_ref().is_ok_and(|posted| !posted.is_empty()) {
                 menu::remove(&self.app, channel, menu::replaces(&turn.request_id)).await;
             }
@@ -969,7 +967,7 @@ impl Agents {
         };
         for steer in steers {
             if seen.steered.contains(&steer.request_id) {
-                let _ = self.app.db().finish_turn(&steer.request_id, &steer.channel_id, TurnStatus::Steered, now()).await;
+                let _ = self.app.db().finish_turn(&steer, TurnStatus::Steered, now()).await;
             } else {
                 crate::log(json!({ "event": "steer.unread", "request": steer.request_id }));
                 let _ = self.app.db().start_turn(&steer, now()).await;
@@ -1040,7 +1038,8 @@ impl Agents {
     }
 
     /// Posts a turn's reply and keeps whether all of it reached Discord; the error is Discord's refusal.
-    async fn deliver(&self, channel: Id, request: &str, text: &str, mut files: Vec<File>, buttons: Buttons) -> Result<Vec<Id>, String> {
+    async fn deliver(&self, channel: Id, turn: &PendingTurn, text: &str, mut files: Vec<File>, buttons: Buttons) -> Result<Vec<Id>, String> {
+        let request = turn.request_id.as_str();
         let mut text = if matches!(buttons, Buttons::Library) {
             files.clear();
             String::new()
@@ -1058,8 +1057,8 @@ impl Agents {
         self.answers.lock().expect("answers lock").remove(request);
         let db = self.app.db();
         let saved = match &posted {
-            Ok(_) => db.finish_turn(request, &channel.to_string(), TurnStatus::Delivered, now()).await,
-            Err(error) => db.undelivered_turn(request, &channel.to_string(), error, now()).await,
+            Ok(_) => db.finish_turn(turn, TurnStatus::Delivered, now()).await,
+            Err(error) => db.undelivered_turn(turn, error, now()).await,
         };
         if let Err(error) = saved {
             crate::log(json!({ "event": "turn.unsaved", "request": request, "error": error }));

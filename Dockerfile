@@ -17,7 +17,7 @@ COPY Cargo.toml Cargo.lock ./
 COPY assets ./assets
 COPY src ./src
 COPY packages/ui/imp.css packages/ui/tokens.json packages/ui/imp-*-latin.woff2 ./packages/ui/
-COPY apps/stylebook/public ./apps/stylebook/public
+COPY apps/hex/public ./apps/hex/public
 COPY apps/home/public ./apps/home/public
 RUN cargo build --release --locked
 

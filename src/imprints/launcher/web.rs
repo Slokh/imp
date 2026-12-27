@@ -34,10 +34,6 @@ pub(super) fn query<'a>(target: &'a str, key: &str) -> Option<&'a str> {
     target.split_once('?')?.1.split('&').filter_map(|entry| entry.split_once('=')).find_map(|(name, value)| (name == key).then_some(value))
 }
 
-pub(in crate::imprints) fn origin(subdomain: &str) -> String {
-    format!("https://{subdomain}.{}", crate::imprints::DOMAIN)
-}
-
 pub(in crate::imprints) fn shell(id: &str, version: Option<i32>) -> Reply {
     let suffix = version.map_or_else(String::new, |n| format!("&v={n}"));
     frame(&format!("/embed?imprint={id}{suffix}"))
@@ -56,9 +52,10 @@ fn frame(path: &str) -> Reply {
     response.headers.remove("access-control-allow-origin");
     response.headers.insert(
         "content-security-policy",
-        HeaderValue::from_static(
-            "default-src 'none'; style-src 'unsafe-inline'; frame-src https://open.imp.house; frame-ancestors 'none'; base-uri 'none'; form-action 'none'",
-        ),
+        HeaderValue::from_str(&format!(
+            "default-src 'none'; style-src 'unsafe-inline'; frame-src {WEB}; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"
+        ))
+        .expect("valid launcher origin"),
     );
     response
 }

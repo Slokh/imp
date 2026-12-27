@@ -176,7 +176,7 @@ async fn serve(app: &App, request: Request) -> Result<Reply, String> {
         return Ok(if app.db().imprint_server(subdomain).await?.is_some() { launcher::web::library_shell(subdomain) } else { missing() });
     }
     let Some(route) = path.strip_prefix("/i").and_then(route) else { return Ok(missing()) };
-    serve_site(app, request, &path, route, Source::Server(subdomain)).await
+    serve_imprint(app, request, &path, route, Source::Server(subdomain)).await
 }
 
 fn redirect(request: &Request, location: &str) -> Reply {
@@ -204,7 +204,7 @@ impl Source<'_> {
     }
 }
 
-async fn serve_site(app: &App, request: Request, path: &str, route: Route<'_>, source: Source<'_>) -> Result<Reply, String> {
+async fn serve_imprint(app: &App, request: Request, path: &str, route: Route<'_>, source: Source<'_>) -> Result<Reply, String> {
     let db = app.db();
     let read = request.method == Method::GET || request.method == Method::HEAD;
     Ok(match route {
@@ -319,11 +319,12 @@ pub(super) async fn mounted(app: &App, request: Request, guild: crate::discord::
     }
     let relative = format!("/imprint/{rest}");
     let Some(route) = route(&relative) else { return Ok(missing()) };
-    let mut response = serve_site(app, request, &path, route, Source::Mounted(&imprint)).await?;
+    let mut response = serve_imprint(app, request, &path, route, Source::Mounted(&imprint)).await?;
     // Only this mount supports framing. Generated code remains opaque and cannot access the launcher.
-    let web_ancestor = launcher::web::origin(&imprint.subdomain);
+    let web_ancestor = super::origin(&imprint.subdomain);
     response.headers.insert("content-security-policy", HeaderValue::from_str(&format!(
-        "sandbox allow-scripts allow-pointer-lock; frame-ancestors https://open.imp.house https://discord.com https://*.discord.com https://*.discordsays.com {web_ancestor}; object-src 'none'; base-uri 'none'"
+        "sandbox allow-scripts allow-pointer-lock; frame-ancestors {} https://discord.com https://*.discord.com https://*.discordsays.com {web_ancestor}; object-src 'none'; base-uri 'none'",
+        launcher::WEB
     )).expect("validated Imprint origin"));
     Ok(response)
 }
@@ -354,12 +355,12 @@ fn home_asset(path: &str) -> Option<Reply> {
 
 fn design_asset(path: &str) -> Option<Reply> {
     let (mime, body) = match path {
-        "/hex/" => ("text/html; charset=utf-8", include_str!("../../apps/stylebook/public/index.html")),
-        "/hex/viewer.css" => ("text/css; charset=utf-8", include_str!("../../apps/stylebook/public/viewer.css")),
-        "/hex/viewer.mjs" => ("text/javascript; charset=utf-8", include_str!("../../apps/stylebook/public/viewer.mjs")),
-        "/hex/imp-mark.svg" => ("image/svg+xml", include_str!("../../apps/stylebook/public/imp-mark.svg")),
-        "/hex/chart-dark.svg" => ("image/svg+xml", include_str!("../../apps/stylebook/public/chart-dark.svg")),
-        "/hex/chart-light.svg" => ("image/svg+xml", include_str!("../../apps/stylebook/public/chart-light.svg")),
+        "/hex/" => ("text/html; charset=utf-8", include_str!("../../apps/hex/public/index.html")),
+        "/hex/viewer.css" => ("text/css; charset=utf-8", include_str!("../../apps/hex/public/viewer.css")),
+        "/hex/viewer.mjs" => ("text/javascript; charset=utf-8", include_str!("../../apps/hex/public/viewer.mjs")),
+        "/hex/imp-mark.svg" => ("image/svg+xml", include_str!("../../apps/hex/public/imp-mark.svg")),
+        "/hex/chart-dark.svg" => ("image/svg+xml", include_str!("../../apps/hex/public/chart-dark.svg")),
+        "/hex/chart-light.svg" => ("image/svg+xml", include_str!("../../apps/hex/public/chart-light.svg")),
         _ => return None,
     };
     Some(typed(Status::OK, mime, body))

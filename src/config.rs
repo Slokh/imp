@@ -136,7 +136,10 @@ impl Config {
                 Some(model) => Some(Model::parse(&model).map_err(|error| format!("IMP_NOTICER_MODEL: {error}"))?),
                 None => Some(Model::parse(DEFAULT_NOTICER)?),
             },
-            maintainer: env("IMP_MAINTAINER").and_then(|id| id.trim().parse().ok()),
+            maintainer: match number("IMP_MAINTAINER", 0)? {
+                0 => None,
+                user => Some(user),
+            },
             mercator_oauth: env("MERCATOR_OAUTH").filter(|value| !value.is_empty()),
             mercator_run_usd: dollars("IMP_MERCATOR_RUN_USD", 0.50)?,
             mercator_turn_usd: dollars("IMP_MERCATOR_TURN_USD", 1.00)?,
@@ -195,7 +198,7 @@ mod tests {
     }
 
     #[test]
-    fn the_noticer_model_is_cheap_by_default_and_can_be_changed_or_off() {
+    fn optional_settings_have_defaults_and_a_bad_value_is_an_error() {
         let load = |extra: &'static [(&'static str, &'static str)]| {
             Config::load(move |name| match name {
                 "ANTHROPIC_API_KEY" => Some("k".into()),
@@ -207,6 +210,9 @@ mod tests {
         assert_eq!(load(&[]).unwrap().noticer_model, Some(Model::parse(DEFAULT_NOTICER).unwrap()));
         assert_eq!(load(&[("IMP_NOTICER_MODEL", "off")]).unwrap().noticer_model, None);
         assert!(load(&[("IMP_NOTICER_MODEL", "x-ai/grok-mini")]).is_err());
+        assert_eq!(load(&[("IMP_MAINTAINER", "")]).unwrap().maintainer, None);
+        assert_eq!(load(&[("IMP_MAINTAINER", "42")]).unwrap().maintainer, Some(42));
+        assert!(load(&[("IMP_MAINTAINER", "someone")]).is_err());
         assert_eq!(
             load(&[("OPENROUTER_API_KEY", "o"), ("IMP_NOTICER_MODEL", "x-ai/grok-mini")]).unwrap().noticer_model,
             Some(Model::OpenRouter("x-ai/grok-mini".into()))

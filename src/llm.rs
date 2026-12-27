@@ -160,14 +160,19 @@ async fn claude(config: &Config, client: &Client, model: &str, ask: &Ask<'_>) ->
     Ok(out)
 }
 
+/// Google's search takes its domain limit in the query.
+fn google_sites(domains: &[String]) -> String {
+    let sites: Vec<String> = domains.iter().map(|domain| format!("site:{domain}")).collect();
+    sites.join(" OR ")
+}
+
 async fn gemini(config: &Config, client: &Client, model: &str, ask: &Ask<'_>) -> Result<Reply, String> {
     let key = config.gemini_key.as_deref().ok_or("GEMINI_API_KEY is required for a Gemini model")?;
     let mut user = ask.user.clone();
     let tools = match &ask.web {
         Some(Web::Search { domains }) => {
             if !domains.is_empty() {
-                let imprints: Vec<String> = domains.iter().map(|domain| format!("imprint:{domain}")).collect();
-                user = format!("{user}\n\nSearch only these imprints: {}", imprints.join(" OR "));
+                user = format!("{user}\n\nSearch only these sites: {}", google_sites(domains));
             }
             json!([{ "google_search": {} }])
         }
@@ -242,7 +247,7 @@ async fn openrouter(config: &Config, client: &Client, model: &str, ask: &Ask<'_>
     match &ask.web {
         Some(Web::Search { domains }) => {
             if !domains.is_empty() {
-                user = format!("{user}\n\nSearch only these imprints: {}", domains.join(", "));
+                user = format!("{user}\n\nSearch only these sites: {}", domains.join(", "));
             }
             body["plugins"] = json!([{ "id": "web", "max_results": MAX_SEARCHES }]);
         }
@@ -496,6 +501,11 @@ mod tests {
         assert_eq!(Model::parse("claude-opus-5-6"), Ok(Model::ClaudeId("claude-opus-5-6".into())));
         assert!(Model::parse("gpt-x").is_ok() && Model::parse("nonsense").is_err());
         assert_eq!(route(Model::OpenRouter("x-ai/grok-4.7".into()), true, true), Model::OpenRouter("x-ai/grok-4.7".into()));
+    }
+
+    #[test]
+    fn a_gemini_search_is_limited_with_googles_site_operator() {
+        assert_eq!(google_sites(&["docs.rs".into(), "rust-lang.org".into()]), "site:docs.rs OR site:rust-lang.org");
     }
 
     fn listed() -> HashMap<String, Price> {
