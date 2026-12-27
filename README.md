@@ -92,6 +92,8 @@ Ask imp in a Discord channel to make a public game, toy or page. It publishes a 
 
 Each server owns its Imprints. Publishing the same URL name from any conversation in that server updates the existing Imprint, keeping its URL, history, and state. Another name creates a separate Imprint. The latest lives at `https://<server>.imp.house/i/<site>/`; old versions live at `/i/<site>/v/<number>/`. Admins can choose their server's slug with `/sites subdomain`; otherwise it is random. Older URLs still work, and a rename keeps the previous subdomain pointing to the same Imprints. No republishing is required. `/sites delete` removes a site, its versions and state. `/sites delete-global` is available only to the explicitly configured imp maintainer.
 
+`scripts/revise.sh <server> <imprint> <folder> [--activity]` publishes a new version from a local folder without a Discord message or a model turn. Files missing from the folder keep their latest published contents. It only updates existing Imprints, and the usual limits apply. The new version doesn't change who can see the Imprint or where it sits in the library. `--activity` makes a browser-only Imprint open as an Activity.
+
 Open the server's subdomain directly to browse its Imprints. The catalog requires Discord sign-in, current server membership, and access to both the original and latest publishing channels. Private threads and unknown sources aren't listed. This protects the catalog, not previously published public content or links. In Discord, imp uses the same URLs with the reply channel's normal visibility rules.
 
 HTML runs in a sandbox with scripts, canvas, media, relative assets and CDN libraries, but no cookies, browser storage or service workers. `/imp.js` is loaded automatically on HTML pages. The [Imprint SDK declarations](https://imp.house/imp.d.ts) are also served as plain text.
@@ -176,7 +178,7 @@ unset cf_token
 
 CI reconciles the Cloudflare tunnel, ingress rules and proxied apex/wildcard CNAMEs. It passes the separate connector credential to k3s encrypted in transit through the SSM command and installs it as a Kubernetes Secret. The same rollout renders the ECR image into the checked-in k3s Deployment and applies it with the cloudflared sidecar. The pod only listens on loopback for the sidecar; it needs no Kubernetes Service, load balancer or open inbound ports.
 
-`scripts/prod.sh` and `scripts/debug.sh` need `IMP_NAMESPACE` in the environment (`IMP_INSTANCE` is optional; without it they look the host up by tag). `debug.sh replay` also needs `IMP_AWS_ACCOUNT` (the account holding the ECR registry), `IMP_ECR_REPOSITORY` and `IMP_PULL_SECRET` (the cluster's image pull secret for ECR).
+`scripts/prod.sh`, `scripts/debug.sh` and `scripts/revise.sh` need `IMP_NAMESPACE` in the environment (`IMP_INSTANCE` is optional; without it they look the host up by tag). `debug.sh replay` also needs `IMP_AWS_ACCOUNT` (the account holding the ECR registry), `IMP_ECR_REPOSITORY` and `IMP_PULL_SECRET` (the cluster's image pull secret for ECR).
 
 ## Development
 
