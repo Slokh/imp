@@ -37,7 +37,7 @@ pub async fn on_message(app: &App, message: &Message, stickers: &[String]) {
 }
 
 async fn track(app: &App, message: &Message, stickers: &[String]) -> Result<(), String> {
-    let Some(guild) = message.guild_id.as_deref() else { return Ok(()) };
+    let guild = message.guild_id.as_str();
     let me = app.cache().me.map(|id| id.to_string()).unwrap_or_default();
     let mine = !me.is_empty() && message.author_id == me;
     if message.bot && !mine {
@@ -46,7 +46,7 @@ async fn track(app: &App, message: &Message, stickers: &[String]) -> Result<(), 
     let db = app.db();
     if mine {
         for found in memory::mentioned(&server_memories(app, guild).await?, &Said::new(&message.content, stickers)) {
-            if db.save_use(&found.id, &message.channel_id, &message.id, "message", message.created_at).await? {
+            if db.save_use(guild, &found.id, &message.channel_id, &message.id, "message", message.created_at).await? {
                 crate::log(json!({ "event": "memory.used", "memory": found.id, "channel": message.channel_id, "message": message.id, "how": "message" }));
             }
         }
@@ -56,7 +56,7 @@ async fn track(app: &App, message: &Message, stickers: &[String]) -> Result<(), 
         && let Some(parent) = &message.reply_to
         && noticer::tired(&message.content)
     {
-        for found in db.uses_in(parent).await? {
+        for found in db.uses_in(guild, parent).await? {
             tire(app, guild, &found, &message.id).await?;
         }
     }
@@ -64,7 +64,7 @@ async fn track(app: &App, message: &Message, stickers: &[String]) -> Result<(), 
 }
 
 async fn tire(app: &App, guild: &str, memory: &str, by: &str) -> Result<(), String> {
-    if app.db().set_join_only(memory).await? {
+    if app.db().set_join_only(guild, memory).await? {
         app.memories_changed(guild);
         crate::log(json!({ "event": "memory.tired", "memory": memory, "message": by }));
     }
@@ -95,7 +95,7 @@ async fn reacted(app: &App, reaction: &Reaction, guild: &str) -> Result<(), Stri
         let Some(memory::Alias::Id(id)) = memory::alias(&reaction.emoji) else { return Ok(()) };
         let memories = server_memories(app, guild).await?;
         for found in memory::with_id(&memories, &id) {
-            if db.save_use(&found.id, &reaction.channel_id, &reaction.message_id, "reaction", crate::agent::now()).await? {
+            if db.save_use(guild, &found.id, &reaction.channel_id, &reaction.message_id, "reaction", crate::agent::now()).await? {
                 crate::log(
                     json!({ "event": "memory.used", "memory": found.id, "channel": reaction.channel_id, "message": reaction.message_id, "how": "reaction" }),
                 );
@@ -104,7 +104,7 @@ async fn reacted(app: &App, reaction: &Reaction, guild: &str) -> Result<(), Stri
         return Ok(());
     }
     if noticer::tired_reaction(&reaction.emoji) {
-        for found in db.uses_in(&reaction.message_id).await? {
+        for found in db.uses_in(guild, &reaction.message_id).await? {
             tire(app, guild, &found, &reaction.message_id).await?;
         }
     }

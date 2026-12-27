@@ -13,7 +13,8 @@ const COUNTING: i64 = 10 * 60_000;
 const PINGED: usize = 80;
 
 pub async fn tick(app: &App, now: i64) {
-    let due = match app.db().due_awaited(now).await {
+    let guilds = app.cache().guild_ids();
+    let due = match app.db().due_awaited(&guilds, now).await {
         Ok(due) => due,
         Err(error) => return crate::log(json!({ "event": "awaited.unread", "error": error })),
     };
@@ -28,7 +29,7 @@ pub async fn tick(app: &App, now: i64) {
             crate::log(json!({ "event": "awaited.failed", "id": awaited.id, "poll": awaited.poll, "error": error }));
             // What is gone, or still failing once it's late, is let go.
             if error.contains("returned 404") || now - awaited.due_at > LATE {
-                let _ = app.db().claim_awaited(&awaited.id).await;
+                let _ = app.db().claim_awaited(&awaited.guild_id, &awaited.id).await;
             }
         }
     }
@@ -39,7 +40,7 @@ async fn poll_closed(app: &App, awaited: &Awaited, channel: Id, message: Id, now
     if !found["poll"]["results"]["is_finalized"].as_bool().unwrap_or(false) && now - awaited.due_at < COUNTING {
         return Ok(());
     }
-    if !app.db().claim_awaited(&awaited.id).await? || now - awaited.due_at > LATE {
+    if !app.db().claim_awaited(&awaited.guild_id, &awaited.id).await? || now - awaited.due_at > LATE {
         return Ok(());
     }
     let Some((result, settled)) = result(&found["poll"]) else { return Ok(()) };
@@ -89,7 +90,7 @@ async fn event_starts(app: &App, awaited: &Awaited, channel: Id, id: Id, now: i6
     }
     // 1 is scheduled and 2 is on; it was called off or is over otherwise.
     let status = event["status"].as_u64();
-    if !app.db().claim_awaited(&awaited.id).await? || !matches!(status, Some(1 | 2)) || now - awaited.due_at > LATE {
+    if !app.db().claim_awaited(&awaited.guild_id, &awaited.id).await? || !matches!(status, Some(1 | 2)) || now - awaited.due_at > LATE {
         return Ok(());
     }
     // Discord starts an event held elsewhere by itself, but waits for someone to start one in a voice channel.

@@ -317,3 +317,58 @@ fn no_cloud_account_or_host_ids() {
         }
     }
 }
+
+/// The string literals of a source, comments left out.
+fn literals(source: &str) -> Vec<String> {
+    let code: String = source.lines().filter(|line| !line.trim_start().starts_with("//")).flat_map(|line| [line, "\n"]).collect();
+    let (mut found, mut open, mut escaped) = (Vec::new(), None::<String>, false);
+    for char in code.replace("'\"'", "''").chars() {
+        match &mut open {
+            Some(_) if char == '"' && !escaped => found.extend(open.take()),
+            Some(text) => {
+                text.push(char);
+                escaped = char == '\\' && !escaped;
+            }
+            None if char == '"' => (open, escaped) = (Some(String::new()), false),
+            None => {}
+        }
+    }
+    found
+}
+
+/// The tables a query touches.
+fn tables(sql: &str) -> Vec<&str> {
+    let words: Vec<&str> = sql.split(|char: char| !(char.is_ascii_alphanumeric() || matches!(char, '_' | '.'))).filter(|word| !word.is_empty()).collect();
+    words.windows(2).filter(|pair| matches!(pair[0], "FROM" | "INTO" | "UPDATE" | "JOIN")).map(|pair| pair[1]).collect()
+}
+
+/// Everything imp keeps belongs to one server, so each query over a table with a guild_id says whose rows it means.
+#[test]
+fn queries_name_their_server() {
+    // The start-up loads, and the spend cap all servers share.
+    let every_server = [
+        "SELECT guild_id, ambient, ambient_paused FROM servers",
+        "SELECT thread, generation::text FROM generations",
+        "SELECT coalesce(sum(usd), 0)::text FROM mercator_runs WHERE created_at > $1::bigint",
+    ];
+    let source = fs::read_to_string(root().join("src/db.rs")).unwrap();
+    let code = source.split("#[cfg(test)]").next().unwrap();
+    let (schema, queries) = code.split_once("\n];\n").expect("the end of SCHEMA");
+    let owned: Vec<String> = literals(schema)
+        .iter()
+        .filter(|text| text.contains("guild_id"))
+        .filter_map(|text| text.strip_prefix("CREATE TABLE IF NOT EXISTS ")?.split_whitespace().next().map(str::to_owned))
+        .collect();
+    assert!(owned.len() > 10, "only found {owned:?}");
+    let mut checked = 0;
+    for sql in literals(queries) {
+        // select_schedule! and select_memory! name the table, and what they are given names the server.
+        let names_table = tables(&sql).iter().any(|table| owned.iter().any(|name| name == table)) && !sql.ends_with(' ');
+        if (names_table || sql.starts_with("WHERE ")) && !every_server.contains(&sql.as_str()) {
+            let inserts = sql.split_once("INSERT INTO ").and_then(|(_, rest)| rest.split_once(')')).is_some_and(|(columns, _)| columns.contains("guild_id"));
+            assert!(inserts || sql.replace(' ', "").contains("guild_id="), "src/db.rs has a query that doesn't name its server: {sql}");
+            checked += 1;
+        }
+    }
+    assert!(checked > 50, "only {checked} queries checked");
+}

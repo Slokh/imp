@@ -174,7 +174,7 @@ async fn serve_inner(app: &App, request: Request, guild: Id) -> Result<Reply, St
             let Ok(identity) = exchange(app, application, secret, &code, verifier.as_deref()).await else {
                 return Ok(failure(Status::UNAUTHORIZED, "Discord sign-in didn't go through. Try again."));
             };
-            let selection = requested.or_else(|| activity.then(|| app.launched(identity.user)).flatten());
+            let selection = requested.or_else(|| activity.then(|| app.launched(guild, identity.user)).flatten());
             let Some(id) = selection.as_deref() else {
                 // Discord verifies the roster alongside the member check after SDK authentication.
                 let ticket = library::token(imprints, identity.user, &instance, now() / 1000);

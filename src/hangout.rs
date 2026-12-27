@@ -80,7 +80,7 @@ pub async fn on_message(agents: &Arc<Agents>, message: &Message, addressed: bool
     if addressed {
         let at = now();
         let to_line = |stay: &Stay| at < stay.until || message.reply_to.as_ref().is_some_and(|line| stay.lines.contains(line));
-        return answered(app, message.guild_id.as_deref().unwrap_or_default(), channel, &message.author_id, to_line).await;
+        return answered(app, &message.guild_id, channel, &message.author_id, to_line).await;
     }
     if app.ambient_mode(channel) != Mode::Off && app.config.noticer_model.is_some() {
         wake(agents, channel);
@@ -180,8 +180,8 @@ async fn consider(agents: &Arc<Agents>, channel: Id) -> Result<bool, String> {
         None => None,
     });
     let Some(model) = app.config.noticer_model.clone().filter(|_| !away) else { return Ok(false) };
-    let recent = app.db().recent(&channel.to_string(), None, None, RECENT).await?;
-    let Some(guild) = recent.last().and_then(|message| message.guild_id.clone()) else { return Ok(false) };
+    let Some(guild) = app.cache().guild_of(channel).map(|guild| guild.id.to_string()) else { return Ok(false) };
+    let recent = app.db().recent(&guild, &channel.to_string(), None, None, RECENT).await?;
     let boundaries = app.db().boundaries(&guild, &[], at).await?;
     let scene = Scene { agents, channel, guild, at, mode, model, recent, boundaries };
     match stay {
@@ -384,15 +384,15 @@ pub async fn still_welcome(agents: &Agents, channel: Id, since: i64, line: &str)
     if app.ambient_paused(channel, at) {
         return Err(Skip::Paused);
     }
+    let guild = app.cache().guild_of(channel).map(|guild| guild.id.to_string()).unwrap_or_default();
     // When these can't be read, imp says nothing.
-    let newer = app.db().recent(&channel.to_string(), Some(since), None, RECENT).await.map_err(|_| Skip::Late)?;
+    let newer = app.db().recent(&guild, &channel.to_string(), Some(since), None, RECENT).await.map_err(|_| Skip::Late)?;
     if newer.iter().any(|message| agents.was_asked(&message.id)) {
         return Err(Skip::Engaged);
     }
     if newer.iter().filter(|message| !message.bot).count() > LATE {
         return Err(Skip::Late);
     }
-    let guild = app.cache().guild_of(channel).map(|guild| guild.id.to_string()).unwrap_or_default();
     let boundaries = app.db().boundaries(&guild, &[], at).await.map_err(|_| Skip::Boundary)?;
     let cache = app.cache();
     let protected: Vec<(String, String)> = boundaries
@@ -431,10 +431,10 @@ pub async fn finished(agents: &Arc<Agents>, channel: Id, target: Id, turn: &Pend
         crate::log(json!({ "event": "hangout.silent", "channel": channel, "message": target }));
     } else {
         crate::log(json!({ "event": "hangout.spoke", "channel": channel, "message": target, "kind": kind.as_str() }));
-        let saved = match app.db().message(&target.to_string()).await {
+        let saved = match app.db().message(&turn.guild_id, &target.to_string()).await {
             Ok(message) => {
-                let (user, guild) = message.map(|message| (message.author_id, message.guild_id.unwrap_or_default())).unwrap_or_default();
-                app.db().save_chime(&guild, &Initiative { channel: channel.to_string(), kind, user, emoji: String::new(), at }, 0.0).await
+                let user = message.map(|message| message.author_id).unwrap_or_default();
+                app.db().save_chime(&turn.guild_id, &Initiative { channel: channel.to_string(), kind, user, emoji: String::new(), at }, 0.0).await
             }
             Err(error) => Err(error),
         };
@@ -459,7 +459,7 @@ mod tests {
             channel_id: "c".into(),
             content: String::new(),
             created_at: 0,
-            guild_id: None,
+            guild_id: "g1".into(),
             id: id.to_string(),
             reply_to: reply_to.map(str::to_owned),
         };

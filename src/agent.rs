@@ -549,17 +549,27 @@ impl Agents {
     async fn turn_for(&self, message: &DiscordMessage, stored: &crate::db::Message, thread: Option<String>) -> (String, PendingTurn) {
         let channel = message.channel_id.get();
         let ancestors = match stored.reply_to.as_deref() {
-            Some(parent) => self.app.db().ancestors(parent).await.unwrap_or_default(),
+            Some(parent) => self.app.db().ancestors(&stored.guild_id, parent).await.unwrap_or_default(),
             None => Vec::new(),
         };
         // A chain through something imp said on its own goes on in the session it said it in.
         let above: Vec<String> = stored.reply_to.iter().cloned().chain(ancestors.iter().map(|above| above.id.clone())).collect();
-        let joined = if above.is_empty() { None } else { self.app.db().joined_thread(&above).await.ok().flatten() };
+        let joined = if above.is_empty() { None } else { self.app.db().joined_thread(&stored.guild_id, &above).await.ok().flatten() };
         let thread = thread.or(joined).unwrap_or_else(|| thread_root(&stored.id, stored.reply_to.as_deref(), &ancestors));
         let session = self.session_of(channel, &thread);
         self.app.place(&session, channel, &thread);
         let (prompt, images) = self.prompt(message, stored, &session, &ancestors).await;
-        (session, PendingTurn { channel_id: channel.to_string(), images, prompt, request_id: stored.id.clone(), thread_id: thread })
+        (
+            session,
+            PendingTurn {
+                channel_id: channel.to_string(),
+                guild_id: stored.guild_id.clone(),
+                images,
+                prompt,
+                request_id: stored.id.clone(),
+                thread_id: thread,
+            },
+        )
     }
 
     /// Answers a message again, for someone who pressed Try again (menu.rs).
@@ -605,14 +615,14 @@ impl Agents {
         let message = self.app.rest.message(channel, id).await.map_err(|error| error.to_string())?;
         let session = self.session_of(channel, thread);
         self.app.place(&session, channel, thread);
-        let db = self.app.db();
-        let seen = db.seen_at(&session).await?;
-        let mut chat = db.recent(&channel.to_string(), seen, None, self.app.config.context_messages).await?;
+        let (db, guild) = (self.app.db(), target.guild_id.as_str());
+        let seen = db.seen_at(guild, &session).await?;
+        let mut chat = db.recent(guild, &channel.to_string(), seen, None, self.app.config.context_messages).await?;
         if let Some(last) = chat.last() {
-            db.save_seen_at(&session, last.created_at).await?;
+            db.save_seen_at(guild, &session, last.created_at).await?;
         }
         chat.retain(|entry| !own.contains(&entry.id));
-        let (mut lines, _) = self.header(channel, &session, &target.author_id).await;
+        let (mut lines, _) = self.header(guild, channel, &session, &target.author_id).await;
         lines.extend(chat.iter().map(|entry| text::render(entry, "chat")));
         let (mut saved, mut images) = self.save_files(&message, &session).await;
         if let Some(parent) = message.referenced_message.as_deref() {
@@ -628,8 +638,14 @@ impl Agents {
         let said = [crate::memory::Said::new(&target.content, &stickers)];
         lines.extend(crate::attention::recall(&self.app, channel, &target.author_id, &said).await);
         lines.push(note.to_owned());
-        let turn =
-            PendingTurn { channel_id: channel.to_string(), images, prompt: lines.join("\n"), request_id: format!("a{id}"), thread_id: thread.to_owned() };
+        let turn = PendingTurn {
+            channel_id: channel.to_string(),
+            guild_id: guild.to_owned(),
+            images,
+            prompt: lines.join("\n"),
+            request_id: format!("a{id}"),
+            thread_id: thread.to_owned(),
+        };
         let started = db.start_turn(&turn, now()).await?;
         if started {
             self.submit(channel, turn);
@@ -652,7 +668,7 @@ impl Agents {
             },
             Err(error) => {
                 crate::log(json!({ "event": "turn.failed", "session": session, "channel": channel, "request": turn.request_id, "error": error }));
-                let _ = self.app.db().fail_turn(&turn.request_id, &error).await;
+                let _ = self.app.db().fail_turn(&turn.guild_id, &turn.request_id, &error).await;
                 if let Some(open) = live.take() {
                     let _ = open.agent.shutdown().await;
                 }
@@ -663,8 +679,9 @@ impl Agents {
         hangout::finished(self, channel, target, turn, &posted).await;
     }
 
-    pub async fn resume(self: &Arc<Self>, guild_channels: impl Fn(Id) -> bool) {
-        let pending = match self.app.db().pending_turns().await {
+    /// Picks up a server's turns a restart cut short.
+    pub async fn resume(self: &Arc<Self>, guild: &str) {
+        let pending = match self.app.db().pending_turns(guild).await {
             Ok(pending) => pending,
             Err(error) => return crate::log(json!({ "event": "resume.failed", "error": error })),
         };
@@ -675,10 +692,8 @@ impl Agents {
                 let _ = self.app.db().undelivered_turn(&turn, "cut short by a restart", now()).await;
                 continue;
             }
-            if guild_channels(channel) {
-                crate::log(json!({ "event": "turn.resumed", "request": turn.request_id }));
-                self.submit(channel, turn);
-            }
+            crate::log(json!({ "event": "turn.resumed", "request": turn.request_id }));
+            self.submit(channel, turn);
         }
     }
 
@@ -728,7 +743,7 @@ impl Agents {
                 }
             };
 
-            if matches!(self.app.db().turn_status(&turn.request_id).await, Ok(Some(TurnStatus::Delivered | TurnStatus::Undelivered))) {
+            if matches!(self.app.db().turn_status(&turn.guild_id, &turn.request_id).await, Ok(Some(TurnStatus::Delivered | TurnStatus::Undelivered))) {
                 continue;
             }
 
@@ -782,7 +797,7 @@ impl Agents {
                 Ok(done) => done,
                 Err(error) => {
                     crate::log(json!({ "event": "turn.failed", "session": session, "channel": channel, "request": turn.request_id, "error": error }));
-                    let _ = self.app.db().fail_turn(&turn.request_id, &error).await;
+                    let _ = self.app.db().fail_turn(&turn.guild_id, &turn.request_id, &error).await;
                     if let Some(open) = live.take() {
                         let _ = open.agent.shutdown().await;
                     }
@@ -815,7 +830,7 @@ impl Agents {
             }
             let refused = posted.err();
             if let Some(schedule) = schedule_of(&turn.request_id) {
-                self.schedule_outcome(channel, schedule, failed.or(refused).as_deref()).await;
+                self.schedule_outcome(channel, &turn.guild_id, schedule, failed.or(refused).as_deref()).await;
             }
             self.restart_if_due().await;
         }
@@ -854,14 +869,14 @@ impl Agents {
     /// Counts a schedule's run, which also fails when Discord refuses its post: a success clears its
     /// failures; the third failure in a row ends it and tells whoever set it, so a broken schedule
     /// doesn't fail quietly forever.
-    async fn schedule_outcome(&self, channel: Id, schedule: &str, error: Option<&str>) {
+    async fn schedule_outcome(&self, channel: Id, guild: &str, schedule: &str, error: Option<&str>) {
         let db = self.app.db();
         let Some(error) = error else {
-            let _ = db.schedule_ok(schedule).await;
+            let _ = db.schedule_ok(guild, schedule).await;
             return;
         };
-        let Ok(Some((failures, author, prompt))) = db.schedule_failed(schedule).await else { return };
-        if failures < SCHEDULE_FAILURES || !matches!(db.end_schedule(schedule).await, Ok(true)) {
+        let Ok(Some((failures, author, prompt))) = db.schedule_failed(guild, schedule).await else { return };
+        if failures < SCHEDULE_FAILURES || !matches!(db.end_schedule(guild, schedule).await, Ok(true)) {
             return;
         }
         let why = if refused(error) { "the model refused it".to_owned() } else { error.chars().take(160).collect::<String>() };
@@ -880,7 +895,7 @@ impl Agents {
     /// one is set, an overloaded one on the same model through OpenRouter, and a session that won't
     /// resume runs again on the main one.
     async fn fresh(self: &Arc<Self>, channel: Id, turn: &PendingTurn, running: &Mutex<Running>, why: Fresh) -> Result<Done, String> {
-        let generation = self.app.next_generation(channel, &turn.thread_id).await;
+        let generation = self.app.next_generation(&turn.guild_id, channel, &turn.thread_id).await;
         let (runtime, model) = match (&why, &self.fallback, &self.backup) {
             (Fresh::Refused, Some((runtime, model)), _) => (runtime, model.as_str()),
             (Fresh::Refused, None, _) => return Err(format!("{REFUSAL} and no fallback model is set")),
@@ -891,6 +906,7 @@ impl Agents {
         let session = session_id(channel, &turn.thread_id, model, generation);
         crate::log(json!({ "event": "turn.fresh", "request": turn.request_id, "session": session, "refusal": refusal, "model": model }));
         self.app.place(&session, channel, &turn.thread_id);
+        self.app.db().save_session(&turn.guild_id, &session).await?;
         let retry = PendingTurn { prompt: format!("{}\n{FRESH}", turn.prompt), ..turn.clone() };
         let mut live = None;
         let outcome = self.run(runtime, &session, &format!("{}.g{generation}", turn.request_id), &retry, &mut live, running).await;
@@ -916,6 +932,7 @@ impl Agents {
         let form = menu::form(&turn.request_id);
         let request: Id = menu::answers(&turn.request_id).or(joining).unwrap_or_default();
         let channel: Id = turn.channel_id.parse().unwrap_or_default();
+        let guild: Id = turn.guild_id.parse().unwrap_or_default();
         if live.is_none() {
             *live = Some(self.open(runtime, session).await?);
         }
@@ -923,8 +940,10 @@ impl Agents {
         while events.try_recv().is_some() {}
 
         let web_budget = Arc::clone(&running.lock().expect("running lock").web_budget);
-        let state =
-            self.app.begin(session, channel, request, form.map(|(_, asker)| asker), joining.is_some(), web_budget).map_err(|error| error.to_string())?;
+        let state = self
+            .app
+            .begin(session, (guild, channel), request, form.map(|(_, asker)| asker), joining.is_some(), web_budget)
+            .map_err(|error| error.to_string())?;
         let mut seen = Seen::default();
         let outcome = async {
             let prompt = input(&turn.prompt, &turn.images);
@@ -955,7 +974,7 @@ impl Agents {
         let cost = seen.cost.as_ref().and_then(Value::as_f64).or(seen.priced);
         if cost.is_some() || spent > 0.0 {
             let tools = seen.tools.join(",");
-            if let Err(error) = self.app.db().cost_turn(&turn.request_id, cost, spent, &tools).await {
+            if let Err(error) = self.app.db().cost_turn(&turn.guild_id, &turn.request_id, cost, spent, &tools).await {
                 crate::log(json!({ "event": "turn.cost_unsaved", "request": turn.request_id, "error": error }));
             }
         }
@@ -1044,7 +1063,7 @@ impl Agents {
             files.clear();
             String::new()
         } else {
-            fix_links(&self.app, &text::strip_prompt_tags(text)).await
+            fix_links(&self.app, &turn.guild_id, &text::strip_prompt_tags(text)).await
         };
         if let Some(answer) = self.answer(request) {
             // The form waits for something, even when there is nothing to add.
@@ -1080,7 +1099,8 @@ impl Agents {
     async fn tick(self: &Arc<Self>) {
         let now = now();
         crate::awaited::tick(&self.app, now).await;
-        let due = match self.app.db().due_schedules(now).await {
+        let guilds = self.app.cache().guild_ids();
+        let due = match self.app.db().due_schedules(&guilds, now).await {
             Ok(due) => due,
             Err(error) => return crate::log(json!({ "event": "schedule.unread", "error": error })),
         };
@@ -1088,7 +1108,7 @@ impl Agents {
             let Ok(channel) = schedule.channel_id.parse::<Id>() else { continue };
             // A message trigger's due time is when it expires: it ends quietly.
             if schedule.on_message.is_some() {
-                if let Ok(true) = self.app.db().end_schedule(&schedule.id).await {
+                if let Ok(true) = self.app.db().end_schedule(&schedule.guild_id, &schedule.id).await {
                     crate::log(json!({ "event": "trigger.expired", "schedule": schedule.id }));
                 }
                 continue;
@@ -1124,7 +1144,7 @@ impl Agents {
         if message.bot {
             return;
         }
-        let triggers = match self.app.db().message_triggers(&message.channel_id).await {
+        let triggers = match self.app.db().message_triggers(&message.guild_id, &message.channel_id).await {
             Ok(triggers) => triggers,
             Err(error) => return crate::log(json!({ "event": "trigger.unread", "error": error })),
         };
@@ -1136,7 +1156,7 @@ impl Agents {
                 continue;
             }
             let cooldown = schedule.every_ms.unwrap_or(TRIGGER_COOLDOWN);
-            match self.app.db().fire_trigger(&schedule.id, cooldown, now).await {
+            match self.app.db().fire_trigger(&schedule.guild_id, &schedule.id, cooldown, now).await {
                 Ok(true) => {}
                 Ok(false) => continue,
                 Err(error) => {
@@ -1188,12 +1208,12 @@ impl Agents {
         match self.app.rest.send(channel, &payload, &[]).await {
             Ok(_) => {
                 crate::log(json!({ "event": "schedule.posted", "schedule": schedule.id }));
-                self.schedule_outcome(channel, &schedule.id, None).await;
+                self.schedule_outcome(channel, &schedule.guild_id, &schedule.id, None).await;
             }
             Err(error) => {
                 let error = error.to_string();
                 crate::log(json!({ "event": "schedule.post_failed", "schedule": schedule.id, "error": error }));
-                self.schedule_outcome(channel, &schedule.id, Some(&error)).await;
+                self.schedule_outcome(channel, &schedule.guild_id, &schedule.id, Some(&error)).await;
             }
         }
     }
@@ -1211,21 +1231,21 @@ impl Agents {
                 Ok(checked) if checked.fired => Some(format!("watch=\"met\" seen=\"{}\"", text::escape(&checked.seen))),
                 Ok(checked) => {
                     crate::log(json!({ "event": "watch.quiet", "schedule": schedule.id, "seen": checked.seen }));
-                    self.schedule_outcome(channel, &schedule.id, None).await;
-                    if let Err(error) = self.app.db().watched(&schedule.id, &checked.keep).await {
+                    self.schedule_outcome(channel, &schedule.guild_id, &schedule.id, None).await;
+                    if let Err(error) = self.app.db().watched(&schedule.guild_id, &schedule.id, &checked.keep).await {
                         crate::log(json!({ "event": "watch.unsaved", "schedule": schedule.id, "error": error }));
                     }
                     None
                 }
                 Err(error) => {
                     crate::log(json!({ "event": "watch.failed", "schedule": schedule.id, "error": error }));
-                    self.schedule_outcome(channel, &schedule.id, Some(&error)).await;
+                    self.schedule_outcome(channel, &schedule.guild_id, &schedule.id, Some(&error)).await;
                     None
                 }
             }
         };
         let Some(result) = result else { return };
-        match self.app.db().end_schedule(&schedule.id).await {
+        match self.app.db().end_schedule(&schedule.guild_id, &schedule.id).await {
             Ok(true) => self.run_schedule(channel, &schedule, None, Some(result), now).await,
             Ok(false) => {}
             Err(error) => crate::log(json!({ "event": "watch.unended", "schedule": schedule.id, "error": error })),
@@ -1237,7 +1257,7 @@ impl Agents {
     async fn check_live(&self, channel: Id, schedule: &crate::db::Schedule, watch: &crate::watch::Watch, now: i64) {
         let posted: Option<LivePost> = schedule.last_value.as_deref().and_then(|kept| serde_json::from_str(kept).ok());
         if schedule.expires_at.is_some_and(|at| at <= now) {
-            if let Ok(true) = self.app.db().end_schedule(&schedule.id).await
+            if let Ok(true) = self.app.db().end_schedule(&schedule.guild_id, &schedule.id).await
                 && let Some(posted) = posted
                 && let Ok(message) = posted.message.parse::<Id>()
             {
@@ -1278,15 +1298,15 @@ impl Agents {
                 if let Some((message, text)) = changed {
                     crate::log(json!({ "event": "live.updated", "schedule": schedule.id, "message": message }));
                     let kept = serde_json::to_string(&LivePost { message, text }).unwrap_or_default();
-                    if let Err(error) = self.app.db().watched(&schedule.id, &kept).await {
+                    if let Err(error) = self.app.db().watched(&schedule.guild_id, &schedule.id, &kept).await {
                         crate::log(json!({ "event": "watch.unsaved", "schedule": schedule.id, "error": error }));
                     }
                 }
-                self.schedule_outcome(channel, &schedule.id, None).await;
+                self.schedule_outcome(channel, &schedule.guild_id, &schedule.id, None).await;
             }
             Err(error) => {
                 crate::log(json!({ "event": "live.failed", "schedule": schedule.id, "error": error }));
-                self.schedule_outcome(channel, &schedule.id, Some(&error)).await;
+                self.schedule_outcome(channel, &schedule.guild_id, &schedule.id, Some(&error)).await;
             }
         }
     }
@@ -1306,6 +1326,7 @@ impl Agents {
         let prompt = self.scheduled_prompt(channel, &session, schedule, next, watched.as_deref()).await;
         let turn = PendingTurn {
             channel_id: schedule.channel_id.clone(),
+            guild_id: schedule.guild_id.clone(),
             images: Vec::new(),
             prompt,
             request_id: format!(
@@ -1325,7 +1346,7 @@ impl Agents {
     }
 
     async fn scheduled_prompt(&self, channel: Id, session: &str, schedule: &crate::db::Schedule, next: Option<i64>, watched: Option<&str>) -> String {
-        let (mut lines, _) = self.header(channel, session, &schedule.author_id).await;
+        let (mut lines, _) = self.header(&schedule.guild_id, channel, session, &schedule.author_id).await;
         let repeats = match (schedule.every_ms, next) {
             (Some(every), Some(next)) => format!(" every_minutes=\"{}\" next=\"{}\"", every / 60_000, text::timestamp(next)),
             _ => String::new(),
@@ -1352,8 +1373,9 @@ impl Agents {
     /// The custom emojis imp can use: its own, then the server's, most used in the
     /// last 90 days first, so the ones the server actually uses come first.
     pub async fn emojis(&self, channel: u64) -> String {
-        let mut server = self.app.cache().guild_of(channel).map(|guild| guild.emojis.clone()).unwrap_or_default();
-        if let Ok(counts) = self.app.db().emoji_counts(now() - 90 * 24 * 3_600_000).await {
+        let found = self.app.cache().guild_of(channel).map(|guild| (guild.id.to_string(), guild.emojis.clone()));
+        let (guild, mut server) = found.unwrap_or_default();
+        if let Ok(counts) = self.app.db().emoji_counts(&guild, now() - 90 * 24 * 3_600_000).await {
             let used = |emoji: &String| emoji.trim_end_matches('>').rsplit(':').next().and_then(|id| counts.get(id)).copied().unwrap_or(0);
             server.sort_by_key(|emoji| std::cmp::Reverse(used(emoji)));
         }
@@ -1364,8 +1386,8 @@ impl Agents {
     }
 
     /// The asker's zone and where it came from: set by them, guessed from when they post, or the server default.
-    async fn zone(&self, user: &str) -> (String, String) {
-        match self.app.db().zone(user).await {
+    async fn zone(&self, guild: &str, user: &str) -> (String, String) {
+        match self.app.db().zone(guild, user).await {
             Ok(Some(found)) => found,
             _ => (self.app.config.time_zone.clone(), "default".to_owned()),
         }
@@ -1373,7 +1395,7 @@ impl Agents {
 
     /// What every prompt starts with: the time in the asker's zone, the place, and the emojis and
     /// roster when they changed since the session last saw them. Also gives the asker's zone.
-    async fn header(&self, channel: Id, session: &str, asker: &str) -> (Vec<String>, String) {
+    async fn header(&self, guild: &str, channel: Id, session: &str, asker: &str) -> (Vec<String>, String) {
         let place = {
             let cache = self.app.cache();
             let guild = cache.guild_of(channel);
@@ -1390,7 +1412,7 @@ impl Agents {
             )
         };
         let at = now();
-        let (zone, from) = self.zone(asker).await;
+        let (zone, from) = self.zone(guild, asker).await;
         let now_line = match self.app.db().local(at, &zone).await {
             Ok(local) => format!("<now utc=\"{}\" zone=\"{}\" zone_from=\"{from}\">{local}</now>", text::timestamp(at), text::escape(&zone)),
             Err(_) => format!("<now>{}</now>", text::timestamp(at)),
@@ -1398,15 +1420,15 @@ impl Agents {
         let mut lines = vec![now_line, place];
         let db = self.app.db();
         let emojis = self.emojis(channel).await;
-        if !emojis.is_empty() && db.emojis_seen(session).await.ok().as_deref() != Some(emojis.as_str()) {
+        if !emojis.is_empty() && db.emojis_seen(guild, session).await.ok().as_deref() != Some(emojis.as_str()) {
             lines.push(format!("<server_emojis>Custom emojis you can use, yours first, then the server's most used first. Write one as shown in a reply, or give it to discord_react: {emojis}</server_emojis>"));
-            let _ = db.save_emojis_seen(session, &emojis).await;
+            let _ = db.save_emojis_seen(guild, session, &emojis).await;
         }
         if let Some(roster) = self.roster(channel).await
-            && db.roster_seen(session).await.ok().as_deref() != Some(roster.as_str())
+            && db.roster_seen(guild, session).await.ok().as_deref() != Some(roster.as_str())
         {
             lines.push(roster.clone());
-            let _ = db.save_roster_seen(session, &roster).await;
+            let _ = db.save_roster_seen(guild, session, &roster).await;
         }
         (lines, zone)
     }
@@ -1447,16 +1469,16 @@ impl Agents {
         let me = self.app.cache().me.map(|id| id.to_string()).unwrap_or_default();
         let created = stored.created_at;
 
-        let db = self.app.db();
+        let (db, guild) = (self.app.db(), stored.guild_id.as_str());
         let key = session;
-        let seen = db.seen_at(key).await.ok().flatten();
+        let seen = db.seen_at(guild, key).await.ok().flatten();
         let limit = self.app.config.context_messages;
         // A later turn also catches up on what others posted in the channel since the last one
         // (not only replies in the chain), so a reply that leans on a plain message isn't misread.
         let recent = match seen {
-            None => db.recent(&channel.to_string(), None, Some(created), limit).await.unwrap_or_default(),
+            None => db.recent(guild, &channel.to_string(), None, Some(created), limit).await.unwrap_or_default(),
             Some(seen) => db
-                .recent(&channel.to_string(), Some(seen), Some(created), limit)
+                .recent(guild, &channel.to_string(), Some(seen), Some(created), limit)
                 .await
                 .unwrap_or_default()
                 .into_iter()
@@ -1464,7 +1486,7 @@ impl Agents {
                 .collect(),
         };
         // A message answered again is older than what the session has seen since.
-        let _ = db.save_seen_at(key, seen.map_or(created, |seen| seen.max(created))).await;
+        let _ = db.save_seen_at(guild, key, seen.map_or(created, |seen| seen.max(created))).await;
         let chat = context(recent, ancestors, seen, &me, limit);
 
         let (saved, mut images) = self.save_files(message, session).await;
@@ -1474,7 +1496,7 @@ impl Agents {
         };
         images.extend(above_images);
         images.truncate(SHOWN_IMAGES);
-        let (mut lines, zone) = self.header(channel, key, &stored.author_id).await;
+        let (mut lines, zone) = self.header(guild, channel, key, &stored.author_id).await;
         lines.extend(chat.iter().map(|entry| text::render(entry, "chat")));
         lines.push(text::render_in(stored, "message", Some(&zone)));
         if !saved.is_empty() {
@@ -1716,9 +1738,9 @@ fn scheduled_mentions(request: &str) -> Vec<&str> {
     found
 }
 
-/// Rewrites every Discord link in a reply from the archive, so a link the model wrote with
-/// @me, a missing channel or the wrong server still opens the message (or channel) it meant.
-pub async fn fix_links(app: &App, text: &str) -> String {
+/// Rewrites every Discord link in a reply to one of the server's messages (or channels) from the
+/// archive, so one the model wrote with @me, a missing channel or the wrong server still opens it.
+pub async fn fix_links(app: &App, guild: &str, text: &str) -> String {
     let links = text::discord_links(text);
     if links.is_empty() {
         return text.to_owned();
@@ -1727,12 +1749,13 @@ pub async fn fix_links(app: &App, text: &str) -> String {
     let mut fixed = String::with_capacity(text.len());
     let mut last = 0;
     for (span, id) in links {
-        let canonical = match db.message(&id).await.ok().flatten() {
-            Some(message) => message.guild_id.map(|guild| format!("https://discord.com/channels/{guild}/{}/{id}", message.channel_id)),
+        let canonical = match db.message(guild, &id).await.ok().flatten() {
+            Some(message) => Some(format!("https://discord.com/channels/{guild}/{}/{id}", message.channel_id)),
             None => id
                 .parse::<Id>()
                 .ok()
-                .and_then(|channel| app.cache().guild_of(channel).map(|guild| format!("https://discord.com/channels/{}/{channel}", guild.id))),
+                .filter(|channel| app.cache().guild_of(*channel).is_some_and(|found| found.id.to_string() == guild))
+                .map(|channel| format!("https://discord.com/channels/{guild}/{channel}")),
         };
         fixed.push_str(&text[last..span.start]);
         match canonical {
@@ -1861,7 +1884,7 @@ mod tests {
             channel_id: "c".into(),
             content: String::new(),
             created_at: at,
-            guild_id: None,
+            guild_id: "g1".into(),
             id: id.into(),
             reply_to: reply_to.map(str::to_owned),
         }

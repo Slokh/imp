@@ -66,6 +66,14 @@ jobs:
         run: |
           createdb -h localhost -U postgres -O imp imp_activity
           tests/smoke/run.sh
+      - name: Run two servers side by side
+        env:
+          MODE: isolation
+          DATABASE_URL: postgres://imp:imp@localhost:5432/imp_isolation
+          PGPASSWORD: imp
+        run: |
+          createdb -h localhost -U postgres -O imp imp_isolation
+          tests/smoke/run.sh
 
   image:
     runs-on: ubuntu-latest

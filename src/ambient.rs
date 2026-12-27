@@ -69,22 +69,36 @@ impl Mode {
     }
 }
 
-/// Where ambient is on: each server's own mode (off unless set) and the channels that differ from it.
-#[derive(Debug, Default, PartialEq, Eq)]
+/// One server's ambient: where it is on, and where it is paused.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Ambient {
+    pub modes: Modes,
+    pub pauses: Pauses,
+}
+
+impl Ambient {
+    pub fn parse(modes: &str, pauses: &str) -> Self {
+        Self { modes: Modes::parse(modes), pauses: Pauses::parse(pauses) }
+    }
+}
+
+/// Where ambient is on in a server: its own mode (off unless set) and the channels that differ from it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Modes {
-    servers: BTreeMap<u64, Mode>,
+    server: Mode,
     channels: BTreeMap<u64, Mode>,
 }
 
 impl Modes {
-    /// Reads the saved setting: channel:mode and *server:mode pairs separated by spaces.
+    /// Reads the saved setting: channel:mode pairs separated by spaces, with * for the server's own.
     pub fn parse(saved: &str) -> Self {
         let mut modes = Self::default();
         for entry in saved.split_whitespace() {
             let Some((id, mode)) = entry.split_once(':').and_then(|(id, mode)| Some((id, Mode::parse(mode)?))) else { continue };
-            let (id, into) = id.strip_prefix('*').map_or((id, &mut modes.channels), |id| (id, &mut modes.servers));
-            if let Ok(id) = id.parse() {
-                into.insert(id, mode);
+            if id == "*" {
+                modes.server = mode;
+            } else if let Ok(id) = id.parse() {
+                modes.channels.insert(id, mode);
             }
         }
         modes
@@ -92,29 +106,29 @@ impl Modes {
 
     /// The setting to save.
     pub fn saved(&self) -> String {
-        let servers = self.servers.iter().map(|(id, mode)| format!("*{id}:{}", mode.as_str()));
-        servers.chain(self.channels.iter().map(|(id, mode)| format!("{id}:{}", mode.as_str()))).collect::<Vec<_>>().join(" ")
+        let server = Some(self.server).filter(|mode| *mode != Mode::Off).map(|mode| format!("*:{}", mode.as_str()));
+        server.into_iter().chain(self.channels.iter().map(|(id, mode)| format!("{id}:{}", mode.as_str()))).collect::<Vec<_>>().join(" ")
     }
 
     /// The mode of a server's channels that aren't set on their own.
-    pub fn server(&self, server: u64) -> Mode {
-        self.servers.get(&server).copied().unwrap_or_default()
+    pub const fn server(&self) -> Mode {
+        self.server
     }
 
     /// A channel's mode. Where the server's isn't off, a thread follows its parent channel, so
     /// turning a channel off covers its threads; elsewhere only what was named is on.
-    pub fn get(&self, server: u64, channel: u64, parent: Option<u64>) -> Mode {
+    pub fn get(&self, channel: u64, parent: Option<u64>) -> Mode {
         let own = self.channels.get(&channel);
-        match self.server(server) {
+        match self.server {
             Mode::Off => own.copied().unwrap_or_default(),
             mode => own.or_else(|| self.channels.get(&parent?)).copied().unwrap_or(mode),
         }
     }
 
     /// Sets some channels' mode, leaving the rest as they are.
-    pub fn set(&mut self, server: u64, channels: &[u64], mode: Mode) {
+    pub fn set(&mut self, channels: &[u64], mode: Mode) {
         for channel in channels {
-            if mode == Mode::Off && self.server(server) == Mode::Off {
+            if mode == Mode::Off && self.server == Mode::Off {
                 self.channels.remove(channel);
             } else {
                 self.channels.insert(*channel, mode);
@@ -122,25 +136,22 @@ impl Modes {
         }
     }
 
-    /// Sets the whole server's mode. No channel keeps its own; ours says which channels are the server's.
-    pub fn set_everywhere(&mut self, server: u64, mode: Mode, ours: impl Fn(u64) -> bool) {
-        self.channels.retain(|channel, _| !ours(*channel));
-        match mode {
-            Mode::Off => drop(self.servers.remove(&server)),
-            mode => drop(self.servers.insert(server, mode)),
-        }
+    /// Sets the whole server's mode. No channel keeps its own.
+    pub fn set_everywhere(&mut self, mode: Mode) {
+        self.channels.clear();
+        self.server = mode;
     }
 
     /// Sets a mode in these channels alone: on or react only here means off elsewhere, and off only
     /// here means the server's mode elsewhere (on, when it was off).
-    pub fn set_only(&mut self, server: u64, channels: &[u64], mode: Mode, ours: impl Fn(u64) -> bool) {
-        let elsewhere = match (mode, self.server(server)) {
+    pub fn set_only(&mut self, channels: &[u64], mode: Mode) {
+        let elsewhere = match (mode, self.server) {
             (Mode::Off, Mode::Off) => Mode::On,
             (Mode::Off, mode) => mode,
             _ => Mode::Off,
         };
-        self.set_everywhere(server, elsewhere, ours);
-        self.set(server, channels, mode);
+        self.set_everywhere(elsewhere);
+        self.set(channels, mode);
     }
 
     /// The channels set on their own, with their modes.
@@ -308,7 +319,7 @@ pub fn pause_until(hours: Option<f64>, now: i64) -> Result<i64, String> {
 }
 
 /// The channels where someone paused chime-ins, and when each pause ends.
-#[derive(Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Pauses(BTreeMap<u64, i64>);
 
 impl Pauses {
@@ -327,14 +338,17 @@ impl Pauses {
         self.0.get(&channel).is_some_and(|until| *until > now)
     }
 
-    /// Pauses a channel until a time (None lifts its pause), returning the setting to save, which
-    /// keeps only pauses still running.
-    pub fn set(&mut self, channel: u64, until: Option<i64>, now: i64) -> String {
+    /// Pauses a channel until a time (None lifts its pause), keeping only pauses still running.
+    pub fn set(&mut self, channel: u64, until: Option<i64>, now: i64) {
         match until {
             Some(until) => drop(self.0.insert(channel, until)),
             None => drop(self.0.remove(&channel)),
         }
         self.0.retain(|_, until| *until > now);
+    }
+
+    /// The setting to save.
+    pub fn saved(&self) -> String {
         self.0.iter().map(|(channel, until)| format!("{channel}:{until}")).collect::<Vec<_>>().join(" ")
     }
 
@@ -367,7 +381,7 @@ mod tests {
     fn modes_read_the_setting_and_only_on_speaks() {
         let modes = Modes::parse("1:on 2:on 3:react 5:loud x:on *y:on");
         assert_eq!(modes.channels(), [(1, Mode::On), (2, Mode::On), (3, Mode::React)]);
-        assert_eq!((modes.get(8, 1, None), modes.get(8, 9, None), modes.server(8)), (Mode::On, Mode::Off, Mode::Off));
+        assert_eq!((modes.get(1, None), modes.get(9, None), modes.server()), (Mode::On, Mode::Off, Mode::Off));
         assert_eq!(modes.saved(), "1:on 2:on 3:react");
         // React only reacts; on does both.
         for kind in [Kind::Line, Kind::React] {
@@ -378,34 +392,32 @@ mod tests {
 
     #[test]
     fn the_maintainer_sets_channels_or_the_whole_server() {
-        // Channels 1 to 9 are server 100's; 50 is another server's.
-        let ours = |channel: u64| channel < 10;
-        let mut modes = Modes::parse("1:on 50:on");
-        let on = |modes: &Modes| (1..5).filter(|channel| modes.get(100, *channel, None) == Mode::On).collect::<Vec<_>>();
+        let mut modes = Modes::parse("1:on");
+        let on = |modes: &Modes| (1..5).filter(|channel| modes.get(*channel, None) == Mode::On).collect::<Vec<_>>();
         // "Enable everywhere", then "disable in 2".
-        modes.set_everywhere(100, Mode::On, ours);
-        assert_eq!((on(&modes), modes.saved().as_str()), (vec![1, 2, 3, 4], "*100:on 50:on"));
-        modes.set(100, &[2], Mode::Off);
+        modes.set_everywhere(Mode::On);
+        assert_eq!((on(&modes), modes.saved().as_str()), (vec![1, 2, 3, 4], "*:on"));
+        modes.set(&[2], Mode::Off);
         assert_eq!((on(&modes), Modes::parse(&modes.saved()) == modes), (vec![1, 3, 4], true));
         // A thread follows its channel, unless it was set itself.
-        assert_eq!((modes.get(100, 7, Some(2)), modes.get(100, 7, Some(1))), (Mode::Off, Mode::On));
-        modes.set(100, &[7], Mode::On);
-        assert_eq!(modes.get(100, 7, Some(2)), Mode::On);
+        assert_eq!((modes.get(7, Some(2)), modes.get(7, Some(1))), (Mode::Off, Mode::On));
+        modes.set(&[7], Mode::On);
+        assert_eq!(modes.get(7, Some(2)), Mode::On);
         // "Disable only in 3" turns 2 back on.
-        modes.set_only(100, &[3], Mode::Off, ours);
+        modes.set_only(&[3], Mode::Off);
         assert_eq!(on(&modes), [1, 2, 4]);
         // "Enable only in 1 and 4"; their threads weren't named.
-        modes.set_only(100, &[1, 4], Mode::On, ours);
-        assert_eq!((on(&modes), modes.get(100, 7, Some(1))), (vec![1, 4], Mode::Off));
+        modes.set_only(&[1, 4], Mode::On);
+        assert_eq!((on(&modes), modes.get(7, Some(1))), (vec![1, 4], Mode::Off));
         // From off, "disable only in 3" means on elsewhere; from react, it stays react.
-        modes.set_only(100, &[3], Mode::Off, ours);
+        modes.set_only(&[3], Mode::Off);
         assert_eq!(on(&modes), [1, 2, 4]);
-        modes.set_everywhere(100, Mode::React, ours);
-        modes.set_only(100, &[3], Mode::Off, ours);
-        assert_eq!((modes.get(100, 1, None), modes.get(100, 3, None)), (Mode::React, Mode::Off));
-        // "Disable everywhere" leaves the other server alone.
-        modes.set_everywhere(100, Mode::Off, ours);
-        assert_eq!((on(&modes), modes.saved().as_str()), (vec![], "50:on"));
+        modes.set_everywhere(Mode::React);
+        modes.set_only(&[3], Mode::Off);
+        assert_eq!((modes.get(1, None), modes.get(3, None)), (Mode::React, Mode::Off));
+        // "Disable everywhere" leaves nothing on.
+        modes.set_everywhere(Mode::Off);
+        assert_eq!((on(&modes), modes.saved().as_str()), (vec![], ""));
     }
 
     #[test]
@@ -415,12 +427,14 @@ mod tests {
         assert!(pause_until(Some(6.5), 0).is_err());
         assert!(pause_until(Some(0.0), 0).is_err());
         let mut pauses = Pauses::default();
-        let saved = pauses.set(1, Some(2 * HOUR), 0);
+        pauses.set(1, Some(2 * HOUR), 0);
         assert!(pauses.paused(1, 2 * HOUR - 1) && !pauses.paused(1, 2 * HOUR) && !pauses.paused(2, 0));
-        assert_eq!(Pauses::parse(&saved), pauses);
-        assert_eq!(pauses.set(2, Some(5 * HOUR), 3 * HOUR), format!("2:{}", 5 * HOUR));
+        assert_eq!(Pauses::parse(&pauses.saved()), pauses);
+        pauses.set(2, Some(5 * HOUR), 3 * HOUR);
+        assert_eq!(pauses.saved(), format!("2:{}", 5 * HOUR));
         assert_eq!(pauses.running(3 * HOUR), [(2, 5 * HOUR)]);
-        assert_eq!(pauses.set(2, None, 3 * HOUR), "");
+        pauses.set(2, None, 3 * HOUR);
+        assert_eq!(pauses.saved(), "");
         assert_eq!(Pauses::parse("bad 3:x 4:9"), Pauses([(4, 9)].into_iter().collect()));
     }
 
@@ -448,7 +462,7 @@ mod tests {
             channel_id: "c".into(),
             content: String::new(),
             created_at: at,
-            guild_id: None,
+            guild_id: "g1".into(),
             id: at.to_string(),
             reply_to: None,
         }

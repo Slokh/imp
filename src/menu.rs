@@ -115,7 +115,8 @@ pub async fn on_pick(agents: &Arc<Agents>, used: &Used<'_>, reply: Id, custom_id
     let Some((pick, request, earlier)) = read(custom_id) else {
         return used.say("I don't have that one anymore. Reply to me with what you'd like instead.").await;
     };
-    let asker = app.db().author(&request.to_string()).await.ok().flatten().and_then(|author| author.author_id.parse::<Id>().ok());
+    let guild = &used.guild.to_string();
+    let asker = app.db().author(guild, &request.to_string()).await.ok().flatten().and_then(|author| author.author_id.parse::<Id>().ok());
     match pick {
         Pick::Delete => {
             if asker != Some(used.user) && !used.moderates() {
@@ -130,7 +131,7 @@ pub async fn on_pick(agents: &Arc<Agents>, used: &Used<'_>, reply: Id, custom_id
                 return used.say("Only whoever asked can pick that. Reply to me with what you'd like instead.").await;
             }
             let turn = request_id(request, reply, &earlier);
-            if !matches!(app.db().turn_status(&turn).await, Ok(None)) {
+            if !matches!(app.db().turn_status(guild, &turn).await, Ok(None)) {
                 return used.say("I'm already on that one.").await;
             }
             used.accept().await;

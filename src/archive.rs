@@ -1,6 +1,6 @@
 use serde_json::json;
 
-use crate::{app::App, discord::Id};
+use crate::{app::App, db::Message, discord::Id};
 
 pub async fn crawl(app: &App, guild: Id, full: bool) -> usize {
     let mut channels = {
@@ -23,7 +23,7 @@ pub async fn crawl(app: &App, guild: Id, full: bool) -> usize {
                     let _ = app.db().save_channel(&thread.id.to_string(), &guild.to_string(), &name, "thread", Some(&parent)).await;
                     // A catch-up reads a thread only when its last message isn't archived yet.
                     let missing = match thread.last_message_id {
-                        Some(last) => !matches!(app.db().message(&last.to_string()).await, Ok(Some(_))),
+                        Some(last) => !matches!(app.db().message(&guild.to_string(), &last.to_string()).await, Ok(Some(_))),
                         None => false,
                     };
                     if full || missing {
@@ -36,12 +36,13 @@ pub async fn crawl(app: &App, guild: Id, full: bool) -> usize {
 
     let mut total = 0;
     for channel in channels {
-        total += crawl_channel(app, channel, full).await;
+        total += crawl_channel(app, guild, channel, full).await;
     }
     total
 }
 
-async fn crawl_channel(app: &App, channel: Id, full: bool) -> usize {
+async fn crawl_channel(app: &App, guild: Id, channel: Id, full: bool) -> usize {
+    let guild = guild.to_string();
     let mut saved = 0;
     let mut before: Option<Id> = None;
 
@@ -59,7 +60,7 @@ async fn crawl_channel(app: &App, channel: Id, full: bool) -> usize {
 
         let converted: Vec<_> = {
             let cache = app.cache();
-            batch.iter().map(|message| cache.convert(message)).collect()
+            batch.iter().map(|message| Message { guild_id: guild.clone(), ..cache.convert(message) }).collect()
         };
         let mut known = false;
         for message in &converted {
@@ -72,7 +73,7 @@ async fn crawl_channel(app: &App, channel: Id, full: bool) -> usize {
             break;
         }
         if known && full {
-            let oldest = app.db().oldest(&channel.to_string()).await.ok().flatten();
+            let oldest = app.db().oldest(&guild, &channel.to_string()).await.ok().flatten();
             before = oldest.and_then(|message| message.id.parse().ok()).or(before);
         }
         if batch.len() < 100 {

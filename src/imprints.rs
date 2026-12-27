@@ -186,7 +186,7 @@ pub async fn publish(app: &App, turn: &Turn, input: &Value) -> Result<Value, Str
         return Err("Discord Activities aren't available in this server. Publish as a browser Imprint instead.".into());
     }
     let request = turn.request.to_string();
-    let author = app.db().message(&request).await?.filter(|m| m.channel_id == channel && !m.bot);
+    let author = app.db().message(&guild, &request).await?.filter(|m| m.channel_id == channel && !m.bot);
     if turn.asker.is_some() || turn.unprompted || author.is_none() {
         return Err("Only publish an Imprint when asked directly in a server conversation".into());
     }

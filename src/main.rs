@@ -174,8 +174,7 @@ async fn run(backfill: bool) -> Result<(), String> {
         nanocode_executor::spawn(keep_events(Arc::clone(&app), kept));
     }
     app.load_generations(app.db().generations().await?);
-    app.load_ambient(app.db().setting("ambient").await?);
-    app.load_pauses(app.db().setting("ambient_paused").await?);
+    app.load_ambient(app.db().servers().await?);
     if !backfill && let Some(port) = app.config.web_port {
         let imprints = imprints::Imprints::open(app.db()).await?;
         let _ = app.imprints.set(imprints);
@@ -266,11 +265,13 @@ async fn run(backfill: bool) -> Result<(), String> {
                 let _ = app.db().save_message(&stored).await;
             }
             DispatchEvent::MessageDelete(deleted) => {
-                let _ = app.db().delete_message(&deleted.id.to_string()).await;
+                let guild = deleted.guild_id.map(|guild| guild.to_string()).unwrap_or_default();
+                let _ = app.db().delete_message(&guild, &deleted.id.to_string()).await;
             }
             DispatchEvent::MessageDeleteBulk(deleted) => {
+                let guild = deleted.guild_id.map(|guild| guild.to_string()).unwrap_or_default();
                 for id in &deleted.ids {
-                    let _ = app.db().delete_message(&id.to_string()).await;
+                    let _ = app.db().delete_message(&guild, &id.to_string()).await;
                 }
             }
             // One on something imp brought up or said on its own says how it landed.
@@ -308,11 +309,8 @@ async fn run(backfill: bool) -> Result<(), String> {
         }
 
         if resumed.insert(guild) {
-            let cache_app = Arc::clone(&app);
             let resuming = Arc::clone(&agents);
-            nanocode_executor::spawn(async move {
-                resuming.resume(move |channel| cache_app.cache().guild_of(channel).is_some_and(|found| found.id == guild)).await;
-            });
+            nanocode_executor::spawn(async move { resuming.resume(&guild.to_string()).await });
         }
         let crawl_app = Arc::clone(&app);
         nanocode_executor::spawn(async move {

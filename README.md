@@ -38,6 +38,7 @@ Discord gateway event
 - **Buttons, only where they help.** An ordinary answer has none. A reply that just made one event or schedule has Change and Cancel, a one-off reminder for one person has Snooze and Done, and a failed turn has Try again and Delete (src/actions.rs, src/menu.rs).
 - **Any message's Apps menu.** Right-click (or hold) a message and pick Ask imp, which can answer so only the asker sees it, or Remind me. imp registers both when it connects.
 - **Polls and events finish themselves.** When a poll imp made closes, it says what won, and offers to make the winner of a plan an event. When an event it made starts, it pings whoever marked Interested (src/awaited.rs).
+- **One server at a time.** Everything imp keeps belongs to one server: the archive, memories, nicknames, boundaries, time zones, the store, schedules, reports, Imprints, their address, and where ambient is on. A turn reads and changes only its own server's, even for someone who is in several (src/db.rs).
 - **Costs.** Every turn logs what it cost in dollars, with the tools it called.
 
 ### Tools
@@ -171,6 +172,7 @@ MODE=buttons tests/smoke/run.sh   # the Apps menu, buttons, polls and events, wi
 MODE=hangout tests/smoke/run.sh   # joining a conversation unasked, the same way (needs psql too)
 MODE=imprints tests/smoke/run.sh  # publish, open, serve, update and moderate (needs only DATABASE_URL and Node)
 MODE=activity tests/smoke/run.sh  # publishing, launching and shared Activity state (needs psql)
+MODE=isolation tests/smoke/run.sh # two servers side by side, each keeping to its own (needs psql)
 ```
 
 ## License

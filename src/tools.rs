@@ -8,6 +8,7 @@ use serde_json::{Value, json};
 
 use crate::{
     actions::Made,
+    ambient::Ambient,
     app::{App, Turn},
     db::{Author, Message, SearchFilter},
     discord::{Id, cache::Readable, rest::File},
@@ -933,7 +934,7 @@ async fn react(app: &App, turn: &Turn, input: &Value) -> Result<Value, String> {
         None if turn.request == 0 => return Err("This turn answers no message; give a message_id".into()),
         None => (turn.channel, turn.request),
     };
-    let author = author_of(app, channel, message).await;
+    let author = author_of(app, turn.guild, channel, message).await;
     if let Some(refusal) = held(app, turn, author.as_deref(), crate::memory::Kind::NoReact).await {
         return Err(refusal.into());
     }
@@ -1518,7 +1519,7 @@ async fn own_message(app: &App, turn: &Turn, input: &Value) -> Result<Value, Str
         Some("delete") => app.rest.delete(channel, message).await.map_err(|error| error.to_string())?,
         Some("edit") => {
             let content = string(input, "text").ok_or("text is required to edit")?;
-            let content = crate::agent::fix_links(app, &text::strip_prompt_tags(content)).await;
+            let content = crate::agent::fix_links(app, &turn.guild.to_string(), &text::strip_prompt_tags(content)).await;
             app.rest.rewrite(channel, message, &content).await.map_err(|error| error.to_string())?;
         }
         _ => return Err("action must be edit, delete or forward".into()),
@@ -1552,13 +1553,13 @@ async fn emoji(app: &App, turn: &Turn, input: &Value) -> Result<Value, String> {
 /// Who asked for this turn: whoever filled in its form, or wrote the message it answers; None for a turn nobody started.
 async fn requester(app: &App, turn: &Turn) -> Option<Author> {
     if let Some(asker) = turn.asker {
-        let name = app.cache().guild_of(turn.channel).and_then(|guild| guild.member_name(asker)).unwrap_or_default().to_owned();
+        let name = app.cache().guild(turn.guild).and_then(|guild| guild.member_name(asker)).unwrap_or_default().to_owned();
         return Some(Author { author_id: asker.to_string(), author_name: name });
     }
     if turn.request == 0 {
         return None;
     }
-    app.db().author(&turn.request.to_string()).await.ok().flatten()
+    app.db().author(&turn.guild.to_string(), &turn.request.to_string()).await.ok().flatten()
 }
 
 async fn zone(app: &App, turn: &Turn, input: &Value) -> Result<Value, String> {
@@ -1573,19 +1574,19 @@ async fn zone(app: &App, turn: &Turn, input: &Value) -> Result<Value, String> {
         }
         None => requester(app, turn).await.map(|message| message.author_id).ok_or("No one asked in this turn; name the person")?,
     };
-    let db = app.db();
+    let (db, guild) = (app.db(), turn.guild.to_string());
     let now = crate::agent::now();
     match string(input, "action") {
         Some("set") => {
             let zone = string(input, "zone").ok_or("zone is required to set")?;
-            db.set_zone(&person, zone, "set", now).await?;
+            db.set_zone(&guild, &person, zone, "set", now).await?;
             crate::log(json!({ "event": "zone.set", "user": person, "zone": zone, "request": turn.request }));
         }
-        Some("clear") => db.clear_zone(&person).await?,
+        Some("clear") => db.clear_zone(&guild, &person).await?,
         Some("get") => {}
         _ => return Err("action must be get, set or clear".into()),
     }
-    let (zone, from) = db.zone(&person).await?.unwrap_or_else(|| (app.config.time_zone.clone(), "default".to_owned()));
+    let (zone, from) = db.zone(&guild, &person).await?.unwrap_or_else(|| (app.config.time_zone.clone(), "default".to_owned()));
     let local = db.local(now, &zone).await?;
     Ok(json!({ "user_id": person, "zone": zone, "from": from, "local": local }))
 }
@@ -1744,8 +1745,8 @@ async fn held(app: &App, turn: &Turn, person: Option<&str>, kind: crate::memory:
 }
 
 /// Who wrote a message: from the archive, else from Discord.
-async fn author_of(app: &App, channel: Id, message: Id) -> Option<String> {
-    if let Ok(Some(found)) = app.db().author(&message.to_string()).await {
+async fn author_of(app: &App, guild: Id, channel: Id, message: Id) -> Option<String> {
+    if let Ok(Some(found)) = app.db().author(&guild.to_string(), &message.to_string()).await {
         return Some(found.author_id);
     }
     app.rest.message(channel, message).await.ok().map(|found| found.author.id.to_string())
@@ -1756,7 +1757,7 @@ async fn poster(app: &App, turn: &Turn, path: &str, bytes: &[u8]) -> Option<Stri
     let root = turn.root.display().to_string();
     let relative = path.strip_prefix(root.as_str()).unwrap_or(path);
     let by_path = match crate::memory::posted(relative) {
-        Some(crate::memory::Posted::Message(id)) => app.db().author(&id).await.ok().flatten().map(|message| message.author_id),
+        Some(crate::memory::Posted::Message(id)) => app.db().author(&turn.guild.to_string(), &id).await.ok().flatten().map(|message| message.author_id),
         Some(crate::memory::Posted::Avatar(user)) => Some(user),
         None => None,
     };
@@ -1882,9 +1883,9 @@ async fn ambient(app: &App, turn: &Turn, input: &Value) -> Result<Value, String>
     let wrong = "action must be status, off, react, on or pause";
     let action = string(input, "action").ok_or(wrong)?;
     // Every channel is found before anything changes.
-    let (server, targets) = {
+    let targets = {
         let cache = app.cache();
-        let guild = cache.guild_of(turn.channel).ok_or("Ambient is only for servers")?;
+        let guild = cache.guild(turn.guild).ok_or("Ambient is only for servers")?;
         let mut targets = Vec::new();
         for reference in input["channels"].as_array().into_iter().flatten().filter_map(Value::as_str) {
             targets.push(guild.find_channel(reference).ok_or(format!("No channel {reference} here"))?);
@@ -1892,26 +1893,23 @@ async fn ambient(app: &App, turn: &Turn, input: &Value) -> Result<Value, String>
         if targets.is_empty() {
             targets.push(turn.channel);
         }
-        (guild.id, targets)
+        targets
     };
-    // Channels of no server imp knows were deleted, or are old threads.
-    let ours = |channel: Id| app.cache().guild_of(channel).is_none_or(|guild| guild.id == server);
-    let status = || {
-        let (mode, channels) = {
-            let modes = app.ambient();
-            (modes.server(server), modes.channels())
-        };
-        let pauses = app.ambient_pauses(now);
+    let status = |ambient: Ambient| {
         let cache = app.cache();
-        let name = |channel: Id| cache.guild(server).and_then(|guild| guild.channel_name(channel)).map(|name| format!("#{name}"));
+        let name = |channel: Id| cache.guild(turn.guild).and_then(|guild| guild.channel_name(channel)).map(|name| format!("#{name}"));
         let channels: Vec<Value> =
-            channels.into_iter().filter_map(|(channel, mode)| Some(json!({ "channel": name(channel)?, "mode": mode.as_str() }))).collect();
-        let paused: Vec<Value> =
-            pauses.into_iter().filter_map(|(channel, until)| Some(json!({ "channel": name(channel)?, "until": text::timestamp(until) }))).collect();
-        json!({ "server": mode.as_str(), "channels": channels, "paused": paused })
+            ambient.modes.channels().into_iter().filter_map(|(channel, mode)| Some(json!({ "channel": name(channel)?, "mode": mode.as_str() }))).collect();
+        let paused: Vec<Value> = ambient
+            .pauses
+            .running(now)
+            .into_iter()
+            .filter_map(|(channel, until)| Some(json!({ "channel": name(channel)?, "until": text::timestamp(until) })))
+            .collect();
+        json!({ "server": ambient.modes.server().as_str(), "channels": channels, "paused": paused })
     };
     if action == "status" {
-        return Ok(status());
+        return Ok(status(app.ambient(turn.guild)));
     }
     let scope = string(input, "scope").unwrap_or("channels");
     // Anyone can ask for a break.
@@ -1920,10 +1918,9 @@ async fn ambient(app: &App, turn: &Turn, input: &Value) -> Result<Value, String>
             return Err("pause takes channels, not a scope".into());
         }
         let until = crate::ambient::pause_until(input["hours"].as_f64(), now)?;
-        let saved = targets.iter().map(|channel| app.pause_ambient(*channel, Some(until), now)).next_back().unwrap_or_default();
-        app.db().save_setting("ambient_paused", &saved).await?;
+        let paused = app.change_ambient(turn.guild, |ambient| targets.iter().for_each(|channel| ambient.pauses.set(*channel, Some(until), now))).await?;
         crate::log(json!({ "event": "ambient.paused", "channels": targets, "until": until, "request": turn.request }));
-        return Ok(status());
+        return Ok(status(paused));
     }
     let mode = crate::ambient::Mode::parse(action).ok_or(wrong)?;
     if !by_maintainer(app, turn).await {
@@ -1932,23 +1929,25 @@ async fn ambient(app: &App, turn: &Turn, input: &Value) -> Result<Value, String>
     if scope == "everywhere" && input["channels"].as_array().is_some_and(|channels| !channels.is_empty()) {
         return Err("everywhere takes no channels; to leave some out, use scope only".into());
     }
-    let mut modes = crate::ambient::Modes::parse(&app.ambient().saved());
-    match scope {
-        "channels" => modes.set(server, &targets, mode),
-        "only" => modes.set_only(server, &targets, mode, ours),
-        "everywhere" => modes.set_everywhere(server, mode, ours),
-        _ => return Err("scope must be channels, only or everywhere".into()),
-    }
-    app.db().save_setting("ambient", &modes.saved()).await?;
-    *app.ambient() = modes;
     // Changing a channel's mode ends any pause there.
-    let paused: Vec<Id> = app.ambient_pauses(now).into_iter().map(|(channel, _)| channel).collect();
-    for channel in paused.into_iter().filter(|channel| if scope == "channels" { targets.contains(channel) } else { ours(*channel) }) {
-        let saved = app.pause_ambient(channel, None, now);
-        app.db().save_setting("ambient_paused", &saved).await?;
-    }
+    let change: &(dyn Fn(&mut Ambient) + Send + Sync) = match scope {
+        "channels" => &|ambient| {
+            ambient.modes.set(&targets, mode);
+            targets.iter().for_each(|channel| ambient.pauses.set(*channel, None, now));
+        },
+        "only" => &|ambient| {
+            ambient.modes.set_only(&targets, mode);
+            ambient.pauses = Default::default();
+        },
+        "everywhere" => &|ambient| {
+            ambient.modes.set_everywhere(mode);
+            ambient.pauses = Default::default();
+        },
+        _ => return Err("scope must be channels, only or everywhere".into()),
+    };
+    let changed = app.change_ambient(turn.guild, change).await?;
     crate::log(json!({ "event": "ambient.set", "scope": scope, "channels": targets, "mode": mode.as_str(), "request": turn.request }));
-    Ok(status())
+    Ok(status(changed))
 }
 
 /// Whether OpenRouter lists a model id, so a typo can't leave imp on a model that fails every turn.
@@ -1970,12 +1969,13 @@ async fn debug(app: &App, turn: &Turn, input: &Value) -> Result<Value, String> {
         _ => message.id.clone(),
     };
     // Or it was one nobody asked for, about that message.
-    let thread = match app.db().turn_thread(&request).await? {
+    let guild = turn.guild.to_string();
+    let thread = match app.db().turn_thread(&guild, &request).await? {
         Some(thread) => thread,
-        None => app.db().turn_thread(&format!("a{request}")).await?.unwrap_or_default(),
+        None => app.db().turn_thread(&guild, &format!("a{request}")).await?.unwrap_or_default(),
     };
     let prefix = if thread.is_empty() { String::new() } else { format!("imp-{}-{thread}-%", message.channel_id) };
-    let mut trace = app.db().trace(&request, &prefix).await?;
+    let mut trace = app.db().trace(&guild, &request, &prefix).await?;
     trace["request"] = json!(request);
     Ok(trace)
 }
@@ -1987,15 +1987,15 @@ async fn report_issue(app: &App, turn: &Turn, input: &Value) -> Result<Value, St
         .map(|id| id.as_str().and_then(|id| id.parse::<i64>().ok()).filter(|id| *id > 0).ok_or("id must be a positive report number as a string"))
         .transpose()?;
     let author = requester(app, turn).await.map(|message| message.author_id).unwrap_or_default();
-    let channel = turn.channel.to_string();
+    let (guild, channel) = (turn.guild.to_string(), turn.channel.to_string());
     let now = crate::agent::now();
     if input["resolve"].as_bool() == Some(true) {
-        let guild = app.cache().guild_of(turn.channel).map(|guild| app.maintainer_of(guild).to_string());
-        if guild.as_deref() != Some(author.as_str()) {
+        let maintainer = app.cache().guild(turn.guild).map(|guild| app.maintainer_of(guild).to_string());
+        if maintainer.as_deref() != Some(author.as_str()) {
             return Err("Only the maintainer can resolve feedback".into());
         }
         let id = existing.ok_or("id is required to resolve feedback")?;
-        if !app.db().resolve_feedback(id, &channel, report, now).await? {
+        if !app.db().resolve_feedback(&guild, id, &channel, report, now).await? {
             return Err("No open report with that number in this channel".into());
         }
         crate::log(json!({ "event": "feedback.resolved", "id": id, "request": turn.request }));
@@ -2003,9 +2003,9 @@ async fn report_issue(app: &App, turn: &Turn, input: &Value) -> Result<Value, St
     }
     let request = turn.request.to_string();
     let (id, follow_up) = if let Some(id) = existing {
-        app.db().follow_up_feedback(id, &channel, &author, &request, report, now).await?.ok_or("No report with that number in this channel")?
+        app.db().follow_up_feedback((&guild, &channel), id, &author, &request, report, now).await?.ok_or("No report with that number in this channel")?
     } else {
-        (app.db().save_feedback(&channel, &author, &request, report, now).await?, false)
+        (app.db().save_feedback(&guild, &channel, &author, &request, report, now).await?, false)
     };
     let related_to = existing.filter(|_| !follow_up).map(|id| id.to_string());
     crate::log(json!({ "event": "feedback.saved", "id": id, "request": turn.request, "follow_up": follow_up, "related_to": related_to }));
@@ -2317,12 +2317,6 @@ fn channel(app: &App, turn: &Turn, allowed: &Readable, reference: &str) -> Resul
 
 fn view(app: &App, message: &Message, text: &str) -> Value {
     let channel_id: Id = message.channel_id.parse().unwrap_or_default();
-    let guild = message
-        .guild_id
-        .clone()
-        .filter(|guild| !guild.is_empty())
-        .or_else(|| app.cache().guild_of(channel_id).map(|guild| guild.id.to_string()))
-        .unwrap_or_default();
     let channel =
         app.cache().guild_of(channel_id).and_then(|guild| guild.channel_name(channel_id).map(str::to_owned)).unwrap_or_else(|| message.channel_id.clone());
     json!({
@@ -2334,7 +2328,7 @@ fn view(app: &App, message: &Message, text: &str) -> Value {
         "message_id": message.id,
         "reply_to": message.reply_to,
         "text": text,
-        "url": format!("https://discord.com/channels/{guild}/{}/{}", message.channel_id, message.id),
+        "url": format!("https://discord.com/channels/{}/{}/{}", message.guild_id, message.channel_id, message.id),
     })
 }
 
