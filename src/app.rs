@@ -23,9 +23,9 @@ pub struct App {
     pub rest: Rest,
     pub store: Arc<dyn Store>,
     pub web: Arc<crate::web::Web>,
-    pub sites: OnceLock<crate::sites::Sites>,
-    arcade_launches: Mutex<HashMap<Id, (String, i64)>>,
-    arcade_shares: Mutex<HashMap<Id, i64>>,
+    pub imprints: OnceLock<crate::imprints::Imprints>,
+    launches: Mutex<HashMap<Id, (Option<String>, i64)>>,
+    shares: Mutex<HashMap<Id, i64>>,
     pub images: Option<crate::image::Images>,
     /// Paid outside APIs, when the maintainer connected Mercator (mercator.rs).
     pub mercator: OnceLock<crate::mercator::Mercator>,
@@ -35,16 +35,10 @@ pub struct App {
     pub gateway: nanocode_sync::unbounded::Sender<serde_json::Value>,
     turns: Mutex<HashMap<String, Arc<Turn>>>,
     workspaces: Mutex<HashMap<String, (PathBuf, Workspace)>>,
-    /// The channel and reply chain of each session, for ids that don't spell them out.
+    /// The channel and reply chain of each session.
     places: Mutex<HashMap<String, (Id, String)>>,
     /// The schedule behind each scheduled turn's session, so that turn can set one follow-up.
     scheduled: Mutex<HashMap<String, Scheduled>>,
-    /// Replay sessions and when their original message was sent (see Turn::as_of).
-    replay_times: Mutex<HashMap<String, i64>>,
-    /// What this process's replayed turns have cost, in USD (replay.rs stops at its cap).
-    pub replay_usd: Mutex<f64>,
-    /// The maintainer kept in the `maintainer` setting, loaded on start.
-    maintainer: Mutex<Option<u64>>,
     /// Each reply chain's session generation ("channel:thread"), loaded on start.
     generations: Mutex<HashMap<String, u32>>,
     /// Where ambient is on, as the maintainer set it (the ambient setting), loaded on start.
@@ -101,9 +95,6 @@ pub struct Turn {
     pub session: String,
     pub workspace: Workspace,
     searchable: OnceLock<Readable>,
-    /// In a replay, when the original message was sent: archive reads see nothing newer, so
-    /// the rerun can't find the reply people saw or notes made later.
-    pub as_of: Option<i64>,
     /// How many times each exact tool call (name and input) failed this turn.
     pub failures: Mutex<HashMap<u32, u32>>,
     /// What Mercator runs spent this turn, in USD.
@@ -128,9 +119,9 @@ impl App {
             gateway,
             images,
             mercator: OnceLock::new(),
-            sites: OnceLock::new(),
-            arcade_launches: Mutex::default(),
-            arcade_shares: Mutex::default(),
+            imprints: OnceLock::new(),
+            launches: Mutex::default(),
+            shares: Mutex::default(),
             web,
             cache: Mutex::new(Cache::default()),
             config,
@@ -142,40 +133,37 @@ impl App {
             places: Mutex::new(HashMap::new()),
             scheduled: Mutex::new(HashMap::new()),
             generations: Mutex::new(HashMap::new()),
-            maintainer: Mutex::new(None),
             ambient: Mutex::default(),
             pauses: Mutex::default(),
             rosters: Mutex::default(),
             posted: Mutex::default(),
             hangouts: Mutex::default(),
             memories: Mutex::default(),
-            replay_times: Mutex::new(HashMap::new()),
-            replay_usd: Mutex::default(),
             restart: std::sync::atomic::AtomicBool::new(false),
         }
     }
 
-    /// Discord's Activity callback launches the app, but doesn't pass the selected game.
-    pub fn arcade_launch(&self, user: Id, site: &str) -> bool {
+    /// Discord's Activity callback opens the launcher, but doesn't say which Imprint was pressed. None is the library.
+    pub fn launch(&self, user: Id, imprint: Option<String>) -> bool {
         let now = crate::agent::now();
-        let mut launches = self.arcade_launches.lock().expect("arcade launches lock");
+        let mut launches = self.launches.lock().expect("launches lock");
         launches.retain(|_, (_, expires)| *expires > now);
         if launches.len() >= 128 && !launches.contains_key(&user) {
             return false;
         }
-        launches.insert(user, (site.to_owned(), now + 180_000));
+        launches.insert(user, (imprint, now + 180_000));
         true
     }
 
-    pub fn arcade_game(&self, user: Id) -> Option<String> {
+    pub fn launched(&self, user: Id) -> Option<String> {
         let now = crate::agent::now();
-        let launches = self.arcade_launches.lock().expect("arcade launches lock");
-        launches.get(&user).filter(|(_, expires)| *expires > now).map(|(site, _)| site.clone())
+        let launches = self.launches.lock().expect("launches lock");
+        launches.get(&user).filter(|(_, expires)| *expires > now).and_then(|(imprint, _)| imprint.clone())
     }
 
     /// Bound chat traffic from Activity pages without adding any work when nobody shares.
-    pub fn allow_arcade_share(&self, user: Id, now: i64) -> bool {
-        let mut shares = self.arcade_shares.lock().expect("arcade shares lock");
+    pub fn allow_share(&self, user: Id, now: i64) -> bool {
+        let mut shares = self.shares.lock().expect("shares lock");
         shares.retain(|_, until| *until > now);
         if shares.len() >= 256 || shares.contains_key(&user) {
             return false;
@@ -202,8 +190,7 @@ impl App {
             return Ok(found.clone());
         }
         let place = self.places.lock().expect("places lock").get(session).cloned();
-        let (channel, thread) =
-            place.unwrap_or_else(|| (crate::agent::channel_of(session).unwrap_or_default(), crate::agent::thread_of(session).unwrap_or_default().to_owned()));
+        let (channel, thread) = place.ok_or_else(|| std::io::Error::other("the session has no channel"))?;
         let root = crate::workspace::root(channel, &thread);
         let workspace = crate::workspace::start(Arc::clone(&self.store), &root)?;
         workspaces.insert(session.to_owned(), (root.clone(), workspace.clone()));
@@ -214,33 +201,14 @@ impl App {
         self.places.lock().expect("places lock").entry(session.to_owned()).or_insert_with(|| (channel, thread.to_owned()));
     }
 
-    /// The server imp is in and its maintainer's user id (see maintainer_of).
-    pub fn maintainer(&self) -> Option<(Id, Id)> {
-        let cache = self.cache();
-        let guild = cache.guilds().next()?;
-        Some((guild.id, self.maintainer_of(guild)))
-    }
-
-    /// Who maintains imp: IMP_MAINTAINER, else the `maintainer` setting, else the server owner.
+    /// Who maintains imp: IMP_MAINTAINER, else the server owner.
     pub fn maintainer_of(&self, guild: &crate::discord::cache::Guild) -> Id {
-        self.config.maintainer.or(*self.maintainer.lock().expect("maintainer lock")).unwrap_or(guild.owner())
+        self.config.maintainer.unwrap_or(guild.owner())
     }
 
     /// A server owner's implicit local authority does not grant access to other servers.
     pub fn global_maintainer(&self, user: Id) -> bool {
-        self.config.maintainer.or(*self.maintainer.lock().expect("maintainer lock")) == Some(user)
-    }
-
-    pub fn set_replay_time(&self, session: &str, at: i64) {
-        self.replay_times.lock().expect("replay times lock").insert(session.to_owned(), at);
-    }
-
-    pub fn replay_time(&self, session: &str) -> Option<i64> {
-        self.replay_times.lock().expect("replay times lock").get(session).copied()
-    }
-
-    pub fn load_maintainer(&self, saved: Option<String>) {
-        *self.maintainer.lock().expect("maintainer lock") = saved.and_then(|id| id.trim().parse().ok());
+        self.config.maintainer == Some(user)
     }
 
     /// The ambient setting, as ambient::Modes reads it.
@@ -358,7 +326,6 @@ impl App {
             session: session.to_owned(),
             workspace,
             searchable: OnceLock::new(),
-            as_of: self.replay_time(session),
             failures: Mutex::new(HashMap::new()),
             mercator_spent: Mutex::new(0.0),
             web_budget,
@@ -381,15 +348,6 @@ impl Turn {
 
     pub fn unmade(&self, made: Made, id: &str) {
         self.made.lock().expect("made lock").retain(|offer| offer.made != made || offer.id != id);
-    }
-
-    /// An archive read's upper time bound, capped at as_of in a replay.
-    pub fn before(&self, before: Option<i64>) -> Option<i64> {
-        match (before, self.as_of) {
-            (Some(before), Some(at)) => Some(before.min(at + 1)),
-            (None, Some(at)) => Some(at + 1),
-            (before, None) => before,
-        }
     }
 
     /// What this turn's reply may draw on: every tool that returns server content goes through it.

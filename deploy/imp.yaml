@@ -14,7 +14,7 @@ spec:
   template:
     metadata:
       annotations:
-        imp.house/arcade-config: "__IMP_ARCADE_REVISION__"
+        imp.house/activity-config: "__IMP_ACTIVITY_REVISION__"
       labels:
         app: imp
     spec:
@@ -27,13 +27,15 @@ spec:
               value: claude-opus-5-5
             - name: IMP_THINKING
               value: medium
-            - name: IMP_SITES_PORT
+            - name: IMP_MAINTAINER
+              value: "__IMP_MAINTAINER__"
+            - name: IMP_WEB_PORT
               value: "8080"
           envFrom:
             - secretRef:
                 name: imp-env
             - secretRef:
-                name: imp-arcade
+                name: imp-activity
                 optional: true
           resources:
             limits:

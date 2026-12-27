@@ -6,7 +6,7 @@ type ImpJson = null | boolean | number | string | ImpJson[] | { [key: string]: I
 interface ImpProfile {
   readonly displayName: string;
   readonly username: string;
-  /** Short, site-local PNG URL, or null. Store the URL, not the image. */
+  /** Short, Imprint-local PNG URL, or null. Store the URL, not the image. */
   readonly avatarUrl: string | null;
 }
 
@@ -31,17 +31,17 @@ interface ImpNavigation {
 }
 
 interface ImpSDK {
-  /** Site-specific player ID. Null without a player grant. Not a Discord ID. */
+  /** Player ID in this Imprint. Null without a player grant. Not a Discord ID. */
   readonly me: string | null;
   /** Signed-in Activity profile; initially null. Listen for the imp:profile event. */
   readonly profile: ImpProfile | null;
   /** Returns the stored value, or null for a missing key. */
   get(key: string): Promise<ImpJson>;
-  /** Upserts a value. Max 4096 UTF-8 JSON bytes and 64 keys per site. */
+  /** Upserts a value. Max 4096 UTF-8 JSON bytes and 64 keys per Imprint. */
   set(key: string, value: ImpJson): Promise<true>;
   /** Returns an object mapping keys to values, or {} when empty. */
   list(): Promise<Record<string, ImpJson>>;
-  /** Loads this signed-in player's progress for this site, or null. */
+  /** Loads this signed-in player's progress for this Imprint, or null. */
   loadProgress(): Promise<ImpJson>;
   /** Replaces this player's save (up to 4096 UTF-8 JSON bytes); null clears it. */
   saveProgress(value: ImpJson): Promise<true>;
@@ -53,14 +53,14 @@ interface ImpSDK {
   navigation(options: ImpNavigation | null): void;
   /** True inside a signed-in Discord Activity, not in the standalone browser view. */
   readonly canShare: boolean;
-  /** From a click/tap, preview an Imprint card and confirm to post to this Discord channel. Returns whether it was posted. A string becomes the detail. */
-  share(message?: string | ImpShareCard): Promise<boolean>;
+  /** From a click/tap, preview an Imprint card and confirm to post to this Discord channel. Returns whether it was posted. */
+  share(card?: ImpShareCard): Promise<boolean>;
 }
 
 // All state calls need a player grant and reject with Error on failure.
 // Keys: 1–64 ASCII letters, digits, dots, underscores or hyphens; no leading dot.
 // get/set/list are shared across signed-in players. Progress saves are per player,
-// separate from those 64 shared keys, with up to 64 player saves per site. Don't store secrets.
+// separate from those 64 shared keys, with up to 64 player saves per Imprint. Don't store secrets.
 declare global {
   const imp: ImpSDK;
   interface Window {

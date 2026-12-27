@@ -2,7 +2,7 @@ use std::fmt::Write as _;
 
 use super::metadata::{Card, Look};
 
-// The workspace cannot publish files under _imp. Generated covers use this path; older versions also stored one here.
+// The workspace cannot publish files under _imp, so a generated cover can use this path.
 pub(super) const FILE: &str = "_imp/cover.svg";
 
 fn seed(slug: &str) -> u32 {
@@ -74,7 +74,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn rendered_cover_is_stable_small_and_varies_by_site() {
+    fn rendered_cover_is_stable_small_and_varies_by_name() {
         let first = render("paper-planes", None);
         assert_eq!(first, render("paper-planes", None));
         assert_ne!(first, render("paper-boats", None));

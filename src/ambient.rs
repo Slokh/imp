@@ -77,13 +77,11 @@ pub struct Modes {
 }
 
 impl Modes {
-    /// Reads the saved setting: channel:mode and *server:mode pairs separated by spaces. A bare
-    /// channel id (the setting from before modes) is on.
+    /// Reads the saved setting: channel:mode and *server:mode pairs separated by spaces.
     pub fn parse(saved: &str) -> Self {
         let mut modes = Self::default();
         for entry in saved.split_whitespace() {
-            let (id, mode) = entry.split_once(':').unwrap_or((entry, "on"));
-            let Some(mode) = Mode::parse(mode) else { continue };
+            let Some((id, mode)) = entry.split_once(':').and_then(|(id, mode)| Some((id, Mode::parse(mode)?))) else { continue };
             let (id, into) = id.strip_prefix('*').map_or((id, &mut modes.channels), |id| (id, &mut modes.servers));
             if let Ok(id) = id.parse() {
                 into.insert(id, mode);
@@ -366,8 +364,8 @@ mod tests {
     const HOUR: i64 = 3_600_000;
 
     #[test]
-    fn modes_read_the_old_setting_and_only_on_speaks() {
-        let modes = Modes::parse("1 2:on 3:react 5:loud 6:shadow x:on *y:on");
+    fn modes_read_the_setting_and_only_on_speaks() {
+        let modes = Modes::parse("1:on 2:on 3:react 5:loud 6:shadow x:on *y:on");
         assert_eq!(modes.channels(), [(1, Mode::On), (2, Mode::On), (3, Mode::React)]);
         assert_eq!((modes.get(8, 1, None), modes.get(8, 9, None), modes.server(8)), (Mode::On, Mode::Off, Mode::Off));
         assert_eq!(modes.saved(), "1:on 2:on 3:react");

@@ -7,15 +7,8 @@ use serde_json::{Value, json};
 use crate::{
     db::Db,
     discord::Id,
-    sites::{db::Site, metadata, path_part},
+    imprints::{db::Imprint, metadata, path_part},
 };
-
-#[derive(Deserialize)]
-#[serde(untagged)]
-pub(super) enum Input {
-    Text(String),
-    Card(Fields),
-}
 
 #[derive(Default, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -68,13 +61,9 @@ fn line(value: Option<String>, max: usize, multiline: bool) -> Result<Option<Str
 }
 
 impl Card {
-    pub(super) async fn read(db: &Db, site: &Site, input: Option<Input>) -> Result<Self, Status> {
-        let fields = match input {
-            None => Fields::default(),
-            Some(Input::Text(text)) => Fields { detail: Some(text), ..Fields::default() },
-            Some(Input::Card(fields)) => fields,
-        };
-        let title = line(fields.title, 100, false)?.unwrap_or_else(|| metadata::title(&site.slug));
+    pub(super) async fn read(db: &Db, imprint: &Imprint, fields: Option<Fields>) -> Result<Self, Status> {
+        let fields = fields.unwrap_or_default();
+        let title = line(fields.title, 100, false)?.unwrap_or_else(|| metadata::title(&imprint.slug));
         let headline = line(fields.headline, 100, false)?.filter(|h| !h.eq_ignore_ascii_case(&title));
         let detail =
             line(fields.detail, 400, true)?.filter(|d| !d.eq_ignore_ascii_case(&title) && !headline.as_ref().is_some_and(|h| h.eq_ignore_ascii_case(d)));
@@ -85,20 +74,20 @@ impl Card {
             if path.len() > 256 || !path.split('/').all(path_part) {
                 return Err(Status::BAD_REQUEST);
             }
-            let Some((_, data)) = db.site_file(&site.id, Some(version), path).await.map_err(|_| Status::SERVICE_UNAVAILABLE)? else {
+            let Some((_, data)) = db.imprint_file(&imprint.id, Some(version), path).await.map_err(|_| Status::SERVICE_UNAVAILABLE)? else {
                 return Err(Status::BAD_REQUEST);
             };
             if !metadata::artwork(path, &data) {
                 return Err(Status::BAD_REQUEST);
             }
-            Some(Artwork { path: format!("/_game/{}/v/{version}/{path}", site.id), alt })
+            Some(Artwork { path: format!("/_imprint/{}/v/{version}/{path}", imprint.id), alt })
         } else {
             None
         };
         Ok(Self { title, headline, detail, image, open: matches!(fields.action, Some(Action::Open)) })
     }
 
-    pub(super) fn discord(&self, site: &Site, user: Option<Id>, nonce: &str) -> Value {
+    pub(super) fn discord(&self, imprint: &Imprint, user: Option<Id>, nonce: &str) -> Value {
         // Each component owns its formatting; neither titles nor results can add another card heading.
         let literal = |text: &str| {
             let mut out = String::new();
@@ -123,8 +112,8 @@ impl Card {
         if let Some(user) = user {
             blocks.push(json!({"type":10,"content":format!("-# Shared by <@{user}>")}));
         }
-        let mut actions = crate::actions::open_site_row(site, true);
-        if self.open && site.activity {
+        let mut actions = crate::actions::open_row(imprint, true);
+        if self.open && imprint.activity {
             actions["components"][0]["label"] = json!("Open");
         }
         blocks.push(actions);

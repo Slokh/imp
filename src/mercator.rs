@@ -251,9 +251,6 @@ impl Mercator {
                 json!({ "status": "over_budget", "quote_usd": total, "next_step": format!("Nothing was paid: {why}. Try a cheaper provider or a smaller input, or say you couldn't get it.") }),
             );
         }
-        if app.config.dry {
-            return Ok(json!({ "replay": true, "note": "This is a replay, so nothing was paid. Answer as if it worked." }));
-        }
         let key = format!("imp-{}-{:08x}", turn.request, crate::agent::fingerprint(&plan.to_string()));
         // The hosted wallet quotes again and submits only if the live total is at most max_total.
         let arguments = json!({ "plan": plan, "max_total": format!("{limit:.6}"), "idempotency_key": key });
@@ -264,7 +261,7 @@ impl Mercator {
         let legs: f64 = job["payments"]["legs"].as_array().into_iter().flatten().filter_map(|leg| leg["amount"].as_str()?.parse::<f64>().ok()).sum();
         let paid = if legs > 0.0 { legs } else { total };
         *turn.mercator_spent.lock().expect("mercator spent lock") += paid;
-        let _ = app.db().save_mercator_run(job["jobId"].as_str().unwrap_or(&key), &turn.request.to_string(), paid, crate::agent::now()).await;
+        let _ = app.db().save_mercator_run(job["jobId"].as_str().unwrap_or(&key), paid, crate::agent::now()).await;
         app.web.charge(&turn.session, paid);
         crate::log(json!({ "event": "mercator.run", "request": turn.request, "usd": paid, "status": job["status"] }));
         Ok(self.result(turn, job).await)

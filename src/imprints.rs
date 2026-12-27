@@ -1,8 +1,8 @@
 //! Public static snapshots from a server's conversations. Discord is the only issuer of player grants.
 
-pub mod arcade;
 pub mod db;
 mod http;
+pub mod launcher;
 mod metadata;
 mod thumbnail;
 pub use http::listen;
@@ -28,14 +28,14 @@ const GRANT_SECONDS: i64 = 60 * 60 * 12;
 /// Longer than any token imp signs.
 const TOKEN_BYTES: usize = 270;
 
-pub struct Sites {
+pub struct Imprints {
     key: Vec<u8>,
 }
 
-impl Sites {
+impl Imprints {
     pub async fn open(db: &Db) -> Result<Self, String> {
-        let key = db.sites_signing_key(&random::<32>()?).await?;
-        let key = BASE64.decode(key).map_err(|_| "Invalid site signing key")?;
+        let key = db.signing_key(&random::<32>()?).await?;
+        let key = BASE64.decode(key).map_err(|_| "Invalid signing key")?;
         Ok(Self { key })
     }
 
@@ -64,20 +64,15 @@ impl Sites {
             .then_some(claims)
     }
 
-    fn grant(&self, site: &str, user: Id, now: i64) -> (String, String) {
-        let player = BASE64.encode(self.mac("imp player v1", &format!("{site}:{user}")).finish().as_ref());
-        let token = self.sign(GRANT, &format!("{site}.{player}"), now + GRANT_SECONDS);
+    fn grant(&self, imprint: &str, user: Id, now: i64) -> (String, String) {
+        let player = BASE64.encode(self.mac("imp player v1", &format!("{imprint}:{user}")).finish().as_ref());
+        let token = self.sign(GRANT, &format!("{imprint}.{player}"), now + GRANT_SECONDS);
         (player, token)
     }
 
-    fn authorized_player<'a>(&self, token: &'a str, site: &str, now: i64) -> Option<&'a str> {
+    fn authorized_player<'a>(&self, token: &'a str, imprint: &str, now: i64) -> Option<&'a str> {
         let (granted, player) = self.verify(GRANT, token, now)?.split_once('.')?;
-        (granted == site).then_some(player)
-    }
-
-    pub fn player_url(&self, site: &db::Site, user: Id) -> String {
-        let (_, grant) = self.grant(&site.id, user, crate::agent::now() / 1000);
-        format!("{}#imp={grant}", url(site))
+        (granted == imprint).then_some(player)
     }
 }
 
@@ -85,19 +80,19 @@ pub fn server_url(subdomain: &str) -> String {
     format!("https://{subdomain}.{DOMAIN}/")
 }
 
-pub(super) fn catalog_items(entries: impl Iterator<Item = db::CatalogEntry>) -> Vec<Value> {
+pub(super) fn library_items(entries: impl Iterator<Item = db::LibraryEntry>) -> Vec<Value> {
     entries
         .map(|entry| {
             json!({
-                "name": entry.site.slug, "url": url(&entry.site), "activity": entry.site.activity, "version": entry.version
+                "name": entry.imprint.slug, "url": url(&entry.imprint), "activity": entry.imprint.activity, "version": entry.version
             })
         })
         .collect()
 }
 
-async fn visible(app: &App, turn: &Turn, guild: &str) -> Result<Vec<db::CatalogEntry>, String> {
+async fn visible(app: &App, turn: &Turn, guild: &str) -> Result<Vec<db::LibraryEntry>, String> {
     let scope = turn.searchable(app);
-    let entries = app.db().site_catalog(guild).await?;
+    let entries = app.db().imprint_library(guild).await?;
     let cache = app.cache();
     let server = cache.guild_of(turn.channel).ok_or("Use this tool in a server conversation")?;
     Ok(entries
@@ -112,48 +107,44 @@ async fn visible(app: &App, turn: &Turn, guild: &str) -> Result<Vec<db::CatalogE
 
 /// Supply canonical links without searching chat or widening the reply's visibility.
 pub async fn list(app: &App, turn: &Turn, input: &Value) -> Result<Value, String> {
-    let guild = site_guild(app, turn)?;
-    let hostname = app.db().site_hostname(&guild).await?;
-    let catalog = hostname.filter(|_| arcade::enabled(app)).map(|host| server_url(&host));
-    if input["hub"].as_bool() == Some(true)
+    let guild = server_of(app, turn)?;
+    let hostname = app.db().imprint_address(&guild).await?;
+    let library = hostname.filter(|_| launcher::enabled(app)).map(|host| server_url(&host));
+    if input["library"].as_bool() == Some(true)
         && !turn.unprompted
         && turn.asker.is_none()
-        && turn.as_of.is_none()
         && turn.request != 0
-        && guild.parse().is_ok_and(|id| arcade::available(app, id))
-        && catalog.is_some()
+        && guild.parse().is_ok_and(|id| launcher::available(app, id))
+        && library.is_some()
     {
         *turn.library.lock().expect("library lock") = true;
-        return Ok(json!({ "hub_button": true }));
+        return Ok(json!({ "library_button": true }));
     }
     let entries = visible(app, turn, &guild).await?;
-    Ok(json!({ "catalog": catalog, "imprints": catalog_items(entries.into_iter()), "hub_button": false }))
+    Ok(json!({ "library": library, "imprints": library_items(entries.into_iter()), "library_button": false }))
 }
 
 pub async fn shared_state(app: &App, turn: &Turn, input: &Value) -> Result<Value, String> {
-    if turn.as_of.is_some() {
-        return Err("Live Imprint state is not available in replays.".into());
-    }
-    let guild = site_guild(app, turn)?;
-    let slug = site_slug(input)?;
+    let guild = server_of(app, turn)?;
+    let slug = name_of(input)?;
     let entry = visible(app, turn, &guild)
         .await?
         .into_iter()
-        .find(|entry| entry.site.slug == slug)
+        .find(|entry| entry.imprint.slug == slug)
         .ok_or("No readable Imprint with that name in this conversation.")?;
-    let site = &entry.site;
+    let imprint = &entry.imprint;
     if let Some(key) = input.get("key") {
         let key = key.as_str().filter(|key| http::state_key(key)).ok_or("Use a valid shared state key.")?;
-        let value = app.db().site_state(&site.id, Some(key)).await?;
-        Ok(json!({ "name": site.slug, "url": url(site), "key": key, "value": value }))
+        let value = app.db().imprint_state(&imprint.id, Some(key)).await?;
+        Ok(json!({ "name": imprint.slug, "url": url(imprint), "key": key, "value": value }))
     } else {
-        let keys = app.db().site_state_keys(&site.id).await?;
-        Ok(json!({ "name": site.slug, "url": url(site), "keys": keys }))
+        let keys = app.db().imprint_state_keys(&imprint.id).await?;
+        Ok(json!({ "name": imprint.slug, "url": url(imprint), "keys": keys }))
     }
 }
 
-pub fn url(site: &db::Site) -> String {
-    format!("https://{}.{DOMAIN}/i/{}/", site.subdomain, site.slug)
+pub fn url(imprint: &db::Imprint) -> String {
+    format!("https://{}.{DOMAIN}/i/{}/", imprint.subdomain, imprint.slug)
 }
 
 fn random<const N: usize>() -> Result<String, String> {
@@ -174,34 +165,31 @@ fn path_part(s: &str) -> bool {
     (1..=96).contains(&s.len()) && !s.starts_with('.') && s.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_'))
 }
 
-fn site_guild(app: &App, turn: &Turn) -> Result<String, String> {
+fn server_of(app: &App, turn: &Turn) -> Result<String, String> {
     app.cache().guild_of(turn.channel).map(|guild| guild.id.to_string()).ok_or_else(|| "Use this tool in a server conversation".into())
 }
 
-fn site_slug(input: &Value) -> Result<&str, String> {
+fn name_of(input: &Value) -> Result<&str, String> {
     input["name"].as_str().filter(|s| label(s)).ok_or_else(|| "Use a lowercase URL name with letters, digits or hyphens (up to 40)".into())
 }
 
 pub async fn publish(app: &App, turn: &Turn, input: &Value) -> Result<Value, String> {
-    if app.sites.get().is_none() || app.config.dry {
-        return Err("Site publishing is off".into());
+    if app.imprints.get().is_none() {
+        return Err("Publishing is off".into());
     }
-    let guild = site_guild(app, turn)?;
+    let guild = server_of(app, turn)?;
     let channel = turn.channel.to_string();
     let chain = turn.root.file_name().and_then(|path| path.to_str()).ok_or("Invalid workspace path")?;
     let activity = input["activity"].as_bool();
-    if activity == Some(true) && !guild.parse().is_ok_and(|guild| arcade::available(app, guild)) {
+    if activity == Some(true) && !guild.parse().is_ok_and(|guild| launcher::available(app, guild)) {
         return Err("Discord Activities aren't available in this server. Publish as a website instead.".into());
     }
     let request = turn.request.to_string();
     let author = app.db().message(&request).await?.filter(|m| m.channel_id == channel && !m.bot);
     if turn.asker.is_some() || turn.unprompted || author.is_none() {
-        return Err("Only publish a public site when asked directly in a server conversation".into());
+        return Err("Only publish an Imprint when asked directly in a server conversation".into());
     }
-    let slug = site_slug(input)?;
-    if app.db().site_is_hub_redirect(&guild, slug).await? {
-        return Err("That address opens the server library. Use the built-in Games button instead.".into());
-    }
+    let slug = name_of(input)?;
     let folder = input["folder"].as_str().ok_or("Give a folder relative to your workspace")?;
     let (files, bytes) = snapshot(&turn.workspace, turn.root.to_str().ok_or("Invalid workspace path")?, folder).await?;
     let metadata = metadata::read(&files)?;
@@ -210,21 +198,22 @@ pub async fn publish(app: &App, turn: &Turn, input: &Value) -> Result<Value, Str
     // Use a random DNS label, independent of the server's name or ID.
     let default = format!("s-{}", random::<12>()?.replace('_', "0").replace('-', "1").to_ascii_lowercase());
     let draft = db::Draft { guild: &guild, channel: &channel, chain, slug, request: &request, files: &files, bytes, activity, metadata: &metadata };
-    let (site, version) = app.db().publish_site(draft, &id, &default).await?.ok_or("The server hit a site, version, storage or daily publish limit")?;
-    Ok(json!({ "url": url(&site), "version": version, "activity": site.activity }))
+    let (imprint, version) =
+        app.db().publish_imprint(draft, &id, &default).await?.ok_or("The server hit an Imprint, version, storage or daily publish limit")?;
+    Ok(json!({ "url": url(&imprint), "version": version, "activity": imprint.activity }))
 }
 
 /// Publishes changed files over an existing Imprint's latest version, for the operator and without a Discord message:
 /// `imp revise <server> <imprint> [--activity]` with a JSON object of paths to URL-safe base64 on stdin.
 pub async fn revise(db: &Db, server: &str, slug: &str, activity: bool, changes: &str) -> Result<Value, String> {
     let changes: BTreeMap<String, String> = serde_json::from_str(changes).map_err(|e| e.to_string())?;
-    let (guild, _) = db.site_host(server).await?.ok_or("No server has that subdomain")?;
-    let (_, files) = db.site_snapshot(&guild, slug).await?.ok_or("No Imprint with that name in this server")?;
+    let guild = db.imprint_server(server).await?.ok_or("No server has that subdomain")?;
+    let (_, files) = db.imprint_snapshot(&guild, slug).await?.ok_or("No Imprint with that name in this server")?;
     let mut files: BTreeMap<String, String> = serde_json::from_str(&files).map_err(|e| e.to_string())?;
     for (path, data) in changes {
         let parts: Vec<_> = path.split('/').collect();
         if parts.len() > 8 || !parts.iter().all(|part| path_part(part)) || matches!(parts[0], "v" | "_imp") {
-            return Err(format!("Unsupported site path: {path}"));
+            return Err(format!("Unsupported path: {path}"));
         }
         files.insert(path, data);
     }
@@ -250,21 +239,18 @@ pub async fn revise(db: &Db, server: &str, slug: &str, activity: bool, changes: 
         activity: activity.then_some(true),
         metadata: &metadata,
     };
-    let (site, version) = db.publish_site(draft, "", server).await?.ok_or("The server hit a version, storage or daily publish limit")?;
-    Ok(json!({ "url": url(&site), "version": version, "activity": site.activity }))
+    let (imprint, version) = db.publish_imprint(draft, "", server).await?.ok_or("The server hit a version, storage or daily publish limit")?;
+    Ok(json!({ "url": url(&imprint), "version": version, "activity": imprint.activity }))
 }
 
 pub async fn checkout(app: &App, turn: &Turn, input: &Value) -> Result<Value, String> {
-    let guild = site_guild(app, turn)?;
-    let slug = site_slug(input)?;
-    let (version, files) = app.db().site_snapshot(&guild, slug).await?.ok_or("No Imprint with that name in this server")?;
+    let guild = server_of(app, turn)?;
+    let slug = name_of(input)?;
+    let (version, files) = app.db().imprint_snapshot(&guild, slug).await?.ok_or("No Imprint with that name in this server")?;
     let files: BTreeMap<String, String> = serde_json::from_str(&files).map_err(|e| e.to_string())?;
     let folder = format!("{slug}-{}", random::<9>()?);
     let root = turn.root.to_str().ok_or("Invalid workspace path")?;
     for (path, data) in files {
-        if path == thumbnail::FILE {
-            continue;
-        }
         if !path.split('/').all(path_part) {
             return Err("Invalid path in published Imprint".into());
         }
@@ -275,8 +261,8 @@ pub async fn checkout(app: &App, turn: &Turn, input: &Value) -> Result<Value, St
 }
 
 pub async fn errors(app: &App, turn: &Turn, input: &Value) -> Result<Value, String> {
-    let guild = site_guild(app, turn)?;
-    Ok(json!({ "browser_errors": app.db().site_errors(&guild, site_slug(input)?).await? }))
+    let guild = server_of(app, turn)?;
+    Ok(json!({ "browser_errors": app.db().imprint_errors(&guild, name_of(input)?).await? }))
 }
 
 async fn snapshot(workspace: &nanocode_workspace::Workspace, root: &str, folder: &str) -> Result<(BTreeMap<String, String>, usize), String> {
@@ -306,11 +292,11 @@ async fn snapshot(workspace: &nanocode_workspace::Workspace, root: &str, folder:
         for (name, kind) in entries {
             count += 1;
             if count > MAX_ENTRIES || depth >= 8 {
-                return Err("A site can contain at most 128 files and folders, up to 8 levels deep".into());
+                return Err("An Imprint can contain at most 128 files and folders, up to 8 levels deep".into());
             }
             let part = std::str::from_utf8(&name).map_err(|_| "Use ASCII file names")?;
             if !path_part(part) || (relative.is_empty() && matches!(part, "v" | "_imp")) {
-                return Err(format!("Unsupported site path: {relative}{part}"));
+                return Err(format!("Unsupported path: {relative}{part}"));
             }
             let path = format!("{relative}{part}");
             match kind {
@@ -323,7 +309,7 @@ async fn snapshot(workspace: &nanocode_workspace::Workspace, root: &str, folder:
                     }
                     out.insert(path, BASE64.encode(data));
                 }
-                Kind::Symlink => return Err("Site folders can't contain symlinks".into()),
+                Kind::Symlink => return Err("Folders can't contain symlinks".into()),
             }
         }
     }
@@ -344,27 +330,27 @@ mod tests {
             let workspace = crate::workspace::start(std::sync::Arc::new(nanocode_workspace_fs::MemStore::new()), std::path::Path::new(root)).unwrap();
             let html = b"<!doctype html>";
             let cap = 20 * 1024 * 1024;
-            workspace.write(b"/imp/1/test/site/index.html", html).await.unwrap();
-            workspace.write(b"/imp/1/test/site/generated.bin", &vec![42; cap - html.len()]).await.unwrap();
-            let (files, bytes) = snapshot(&workspace, root, "site").await.unwrap();
+            workspace.write(b"/imp/1/test/page/index.html", html).await.unwrap();
+            workspace.write(b"/imp/1/test/page/generated.bin", &vec![42; cap - html.len()]).await.unwrap();
+            let (files, bytes) = snapshot(&workspace, root, "page").await.unwrap();
             assert_eq!(bytes, cap);
             assert_eq!(files.len(), 2);
             drop(files);
-            workspace.write(b"/imp/1/test/site/one-more.txt", b"!").await.unwrap();
-            assert_eq!(snapshot(&workspace, root, "site").await.unwrap_err(), "A published version can be at most 20 MiB");
+            workspace.write(b"/imp/1/test/page/one-more.txt", b"!").await.unwrap();
+            assert_eq!(snapshot(&workspace, root, "page").await.unwrap_err(), "A published version can be at most 20 MiB");
         });
     }
 
     #[test]
-    fn grants_expire_and_belong_to_one_site_and_player() {
-        let sites = Sites { key: vec![42; 32] };
-        let (one, token) = sites.grant("site1", 1, 5);
-        assert_eq!(sites.authorized_player(&token, "site1", 8), Some(one.as_str()));
-        assert_eq!(sites.authorized_player(&token, "site2", 8), None);
-        assert_eq!(sites.authorized_player(&token, "site1", 5 + GRANT_SECONDS), None);
-        assert_eq!(sites.authorized_player(&token.replace("site1", "site2"), "site2", 8), None);
-        assert_eq!(sites.grant("site1", 1, 7).0, one);
-        assert_ne!(sites.grant("site2", 1, 5).0, one);
-        assert_ne!(sites.grant("site1", 2, 5).0, one);
+    fn grants_expire_and_belong_to_one_imprint_and_player() {
+        let imprints = Imprints { key: vec![42; 32] };
+        let (one, token) = imprints.grant("one", 1, 5);
+        assert_eq!(imprints.authorized_player(&token, "one", 8), Some(one.as_str()));
+        assert_eq!(imprints.authorized_player(&token, "two", 8), None);
+        assert_eq!(imprints.authorized_player(&token, "one", 5 + GRANT_SECONDS), None);
+        assert_eq!(imprints.authorized_player(&token.replace("one", "two"), "two", 8), None);
+        assert_eq!(imprints.grant("one", 1, 7).0, one);
+        assert_ne!(imprints.grant("two", 1, 5).0, one);
+        assert_ne!(imprints.grant("one", 2, 5).0, one);
     }
 }

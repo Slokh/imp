@@ -4,16 +4,7 @@ use base64::Engine as _;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use super::{BASE64, db::CatalogEntry, path_part};
-
-#[derive(Clone, Copy, Deserialize, Serialize)]
-#[serde(rename_all = "lowercase")]
-enum Kind {
-    Game,
-    Tool,
-    Guide,
-    Site,
-}
+use super::{BASE64, db::LibraryEntry, path_part};
 
 #[derive(Clone, Copy, Deserialize, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -71,7 +62,6 @@ fn luminance(color: &str) -> Option<f64> {
 pub(super) struct Card {
     pub title: String,
     summary: String,
-    kind: Kind,
     cover: Option<String>,
     pub look: Option<Look>,
 }
@@ -99,8 +89,8 @@ pub(super) fn read(files: &BTreeMap<String, String>) -> Result<String, String> {
     if raw.len() > 4096 {
         return Err("imprint.json must be at most 4 KiB.".into());
     }
-    let mut card: Card =
-        serde_json::from_slice(&raw).map_err(|_| "Use title, summary, kind (game, tool, guide or site), and an optional cover and look (paper, ink, pop, and voice: block, round, book or pixel) in imprint.json.")?;
+    let mut card: Card = serde_json::from_slice(&raw)
+        .map_err(|_| "Use title, summary, and an optional cover and look (paper, ink, pop, and voice: block, round, book or pixel) in imprint.json.")?;
     let clean = |text: &str, max| !text.is_empty() && text.chars().count() <= max && !text.chars().any(char::is_control);
     card.title = card.title.trim().to_owned();
     card.summary = card.summary.trim().to_owned();
@@ -130,21 +120,20 @@ pub(super) fn title(slug: &str) -> String {
         .join(" ")
 }
 
-pub(super) fn listing(entry: &CatalogEntry, activity_origin: bool) -> Value {
+pub(super) fn listing(entry: &LibraryEntry, activity_origin: bool) -> Value {
     let card = entry.metadata.as_ref();
-    let title = card.map(|card| card.title.clone()).unwrap_or_else(|| title(&entry.site.slug));
-    let kind = card.map(|card| card.kind).unwrap_or(if entry.site.activity { Kind::Game } else { Kind::Site });
+    let title = card.map(|card| card.title.clone()).unwrap_or_else(|| title(&entry.imprint.slug));
     let path = card.and_then(|card| card.cover.as_deref()).unwrap_or(super::thumbnail::FILE);
-    let url = super::url(&entry.site);
-    let cover = if activity_origin { format!("/_game/{}/v/{}/{path}", entry.site.id, entry.version) } else { format!("{url}v/{}/{path}", entry.version) };
-    let mut view = json!({ "name": entry.site.slug, "title": title, "summary": card.map(|card| &card.summary), "kind":kind,
-      "cover":cover, "look": super::thumbnail::look(&entry.site.slug, card), "activity": entry.site.activity, "updated": entry.updated, "url": url, "version": entry.version });
+    let url = super::url(&entry.imprint);
+    let cover = if activity_origin { format!("/_imprint/{}/v/{}/{path}", entry.imprint.id, entry.version) } else { format!("{url}v/{}/{path}", entry.version) };
+    let mut view = json!({ "name": entry.imprint.slug, "title": title, "summary": card.map(|card| &card.summary),
+      "cover":cover, "look": super::thumbnail::look(&entry.imprint.slug, card), "activity": entry.imprint.activity, "updated": entry.updated, "url": url });
     if let Some(tile) = &entry.tile {
-        let face = tile.face.as_ref().map(|player| format!("/_game/{}/_imp/avatar/{player}", entry.site.id));
+        let face = tile.face.as_ref().map(|player| format!("/_imprint/{}/_imp/avatar/{player}", entry.imprint.id));
         view["tile"] = json!({ "text": tile.text, "face": face });
     }
     if activity_origin {
-        view["id"] = json!(entry.site.id);
+        view["id"] = json!(entry.imprint.id);
     }
     view
 }
@@ -157,15 +146,15 @@ mod tests {
     fn listing_manifest_rejects_external_or_unsupported_artwork() {
         let mut files = BTreeMap::new();
         assert_eq!(read(&files).unwrap(), "");
-        files.insert("imprint.json".into(), BASE64.encode(br#"{"title":" Paper   Planes ","summary":"Fold and fly.","kind":"game"}"#));
+        files.insert("imprint.json".into(), BASE64.encode(br#"{"title":" Paper   Planes ","summary":"Fold and fly."}"#));
         let parsed: Value = serde_json::from_str(&read(&files).unwrap()).unwrap();
         assert_eq!(parsed["title"], "Paper   Planes");
         files.insert("cover.webp".into(), BASE64.encode(b"RIFFabcdWEBP"));
-        files.insert("imprint.json".into(), BASE64.encode(br#"{"title":"Planes","summary":"Fly.","kind":"game","cover":"cover.webp"}"#));
+        files.insert("imprint.json".into(), BASE64.encode(br#"{"title":"Planes","summary":"Fly.","cover":"cover.webp"}"#));
         let parsed: Value = serde_json::from_str(&read(&files).unwrap()).unwrap();
         assert_eq!(parsed["cover"], "cover.webp");
 
-        files.insert("imprint.json".into(), BASE64.encode(br#"{"title":"Planes","summary":"Fly.","kind":"game","cover":"https://elsewhere.test/art.png"}"#));
+        files.insert("imprint.json".into(), BASE64.encode(br#"{"title":"Planes","summary":"Fly.","cover":"https://elsewhere.test/art.png"}"#));
         assert!(read(&files).is_err());
         assert_eq!(title("paper-planes"), "Paper Planes");
     }
@@ -173,7 +162,7 @@ mod tests {
     #[test]
     fn a_look_needs_real_colors_a_known_voice_and_readable_text() {
         let with = |look: &str| {
-            let card = format!(r#"{{"title":"Planes","summary":"Fly.","kind":"game","look":{look}}}"#);
+            let card = format!(r#"{{"title":"Planes","summary":"Fly.","look":{look}}}"#);
             read(&BTreeMap::from([("imprint.json".to_owned(), BASE64.encode(card))]))
         };
         let parsed: Value = serde_json::from_str(&with(r##"{"paper":"#8fd0ff","ink":"#0b2540","pop":"#ffffff","voice":"round"}"##).unwrap()).unwrap();

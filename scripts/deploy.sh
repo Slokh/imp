@@ -6,10 +6,12 @@ set -euo pipefail
 : "${IMP_NAMESPACE:?}" "${IMP_INSTANCE:?}" "${DST:?}"
 [[ "$IMP_NAMESPACE" =~ ^[a-z0-9]([a-z0-9-]*[a-z0-9])?$ ]]
 [[ "$DST" =~ ^[a-zA-Z0-9./:_-]+$ ]]
-arcade_guild=${IMP_ARCADE_GUILD:-}
-if [[ -n "$arcade_guild" || -n "${IMP_DISCORD_CLIENT_SECRET:-}" ]]; then
-  [[ "$arcade_guild" =~ ^[1-9][0-9]{0,19}$ && -n "${IMP_DISCORD_CLIENT_SECRET:-}" ]] || {
-    echo "Set both IMP_ARCADE_GUILD and IMP_DISCORD_CLIENT_SECRET to enable Arcade." >&2
+maintainer=${IMP_MAINTAINER:-}
+[[ "$maintainer" =~ ^[0-9]*$ ]]
+activity_guild=${IMP_ACTIVITY_GUILD:-}
+if [[ -n "$activity_guild" || -n "${IMP_DISCORD_CLIENT_SECRET:-}" ]]; then
+  [[ "$activity_guild" =~ ^[1-9][0-9]{0,19}$ && -n "${IMP_DISCORD_CLIENT_SECRET:-}" ]] || {
+    echo "Set both IMP_ACTIVITY_GUILD and IMP_DISCORD_CLIENT_SECRET to enable Activities." >&2
     exit 1
   }
 fi
@@ -42,7 +44,7 @@ ssm() {
 ssm >"$temp/host.pem" <<EOF_KEY
 set -eu
 umask 077
-base=/run/imp-sites-deploy
+base=/run/imp-deploy
 mkdir -p "\$base"
 find "\$base" -mindepth 1 -maxdepth 1 -type d -mmin +60 -exec rm -rf -- {} +
 work=\$base/$key_id
@@ -51,21 +53,21 @@ openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:3072 -out "\$work/key" 2
 openssl pkey -in "\$work/key" -pubout
 EOF_KEY
 
-encrypted=$(python3 scripts/cloudflare-sites.py | openssl pkeyutl -encrypt -pubin -inkey "$temp/host.pem" \
+encrypted=$(python3 scripts/cloudflare.py | openssl pkeyutl -encrypt -pubin -inkey "$temp/host.pem" \
   -pkeyopt rsa_padding_mode:oaep -pkeyopt rsa_oaep_md:sha256 -pkeyopt rsa_mgf1_md:sha256 | base64 -w0)
-arcade_encrypted=
-if [[ -n "$arcade_guild" ]]; then
-  arcade_encrypted=$(printf '%s' "$IMP_DISCORD_CLIENT_SECRET" | openssl pkeyutl -encrypt -pubin -inkey "$temp/host.pem" \
+activity_encrypted=
+if [[ -n "$activity_guild" ]]; then
+  activity_encrypted=$(printf '%s' "$IMP_DISCORD_CLIENT_SECRET" | openssl pkeyutl -encrypt -pubin -inkey "$temp/host.pem" \
     -pkeyopt rsa_padding_mode:oaep -pkeyopt rsa_oaep_md:sha256 -pkeyopt rsa_mgf1_md:sha256 | base64 -w0)
 fi
 # The Deployment is checked in; the image comes from this run's ECR copy.
-deployment=$(sed "s|__IMP_DEPLOY_IMAGE__|$DST|" deploy/imp.yaml | base64 -w0)
+deployment=$(sed -e "s|__IMP_DEPLOY_IMAGE__|$DST|" -e "s|__IMP_MAINTAINER__|$maintainer|" deploy/imp.yaml | base64 -w0)
 
 ssm <<EOF_DEPLOY
 set -euo pipefail
 umask 077
 export KUBECONFIG=/etc/rancher/k3s/k3s.yaml
-work=/run/imp-sites-deploy/$key_id
+work=/run/imp-deploy/$key_id
 trap 'rm -rf "\$work"' EXIT
 k() { /usr/local/bin/k3s kubectl -n '$IMP_NAMESPACE' "\$@"; }
 printf '%s' '$deployment' | base64 -d >"\$work/deployment.yaml"
@@ -82,26 +84,26 @@ if ! (
 fi
 # Secret-backed environment variables are read only when a pod starts. Use the
 # reconciled Secret's version so rerunning the same image also loads changes.
-arcade_revision=disabled
-if [[ -n '$arcade_guild' ]]; then
-  if ! arcade_revision=\$(
-    printf '%s' '$arcade_encrypted' | base64 -d |
+activity_revision=disabled
+if [[ -n '$activity_guild' ]]; then
+  if ! activity_revision=\$(
+    printf '%s' '$activity_encrypted' | base64 -d |
       openssl pkeyutl -decrypt -inkey "\$work/key" -pkeyopt rsa_padding_mode:oaep -pkeyopt rsa_oaep_md:sha256 -pkeyopt rsa_mgf1_md:sha256 |
-      k create secret generic imp-arcade --from-literal=IMP_ARCADE_GUILD='$arcade_guild' \
+      k create secret generic imp-activity --from-literal=IMP_ACTIVITY_GUILD='$activity_guild' \
         --from-file=IMP_DISCORD_CLIENT_SECRET=/dev/stdin --dry-run=client -o yaml |
       k apply --server-side --field-manager=imp-deploy -f - -o jsonpath='{.metadata.resourceVersion}'
   ) 2>/dev/null; then
-    echo "Could not install the Arcade credentials." >&2
+    echo "Could not install the Activity credentials." >&2
     exit 1
   fi
-  if [[ ! "\$arcade_revision" =~ ^[a-zA-Z0-9._-]+$ ]]; then
-    echo "Could not read the Arcade configuration version." >&2
+  if [[ ! "\$activity_revision" =~ ^[a-zA-Z0-9._-]+$ ]]; then
+    echo "Could not read the Activity configuration version." >&2
     exit 1
   fi
 else
-  k delete secret imp-arcade --ignore-not-found >/dev/null
+  k delete secret imp-activity --ignore-not-found >/dev/null
 fi
-sed -i "s|__IMP_ARCADE_REVISION__|\$arcade_revision|" "\$work/deployment.yaml"
+sed -i "s|__IMP_ACTIVITY_REVISION__|\$activity_revision|" "\$work/deployment.yaml"
 apply
 if ! k rollout status deployment/imp --timeout=300s; then
   k rollout undo deployment/imp

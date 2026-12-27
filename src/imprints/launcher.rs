@@ -1,8 +1,7 @@
 //! The trusted launcher for Discord Activities and the web. Published pages still run under their separate sandbox policy.
 
 mod card;
-mod catalog;
-mod hub;
+mod library;
 mod share;
 pub(super) mod web;
 
@@ -23,23 +22,14 @@ use super::http::{failure, json_reply, missing, read_json, typed};
 use crate::{agent::now, app::App, db::Db, discord::Id, text};
 
 pub const WEB: &str = "https://open.imp.house";
-const LEGACY_WEB: &str = "https://arcade.imp.house";
-
-pub fn web_origin(host: &str) -> Option<&'static str> {
-    match host {
-        "open.imp.house" => Some(WEB),
-        "arcade.imp.house" => Some(LEGACY_WEB),
-        _ => None,
-    }
-}
 const TIMEOUT: Duration = Duration::from_secs(5);
 
 pub fn enabled(app: &App) -> bool {
-    app.sites.get().is_some() && app.config.arcade_guild.is_some() && app.config.discord_client_secret.is_some() && !app.config.dry
+    app.imprints.get().is_some() && app.config.activity_guild.is_some() && app.config.discord_client_secret.is_some()
 }
 
-pub fn site_id(site: &str) -> bool {
-    site.len() == 22 && opaque(site)
+pub fn imprint_id(id: &str) -> bool {
+    id.len() == 22 && opaque(id)
 }
 
 pub(super) fn player_id(player: &str) -> bool {
@@ -47,7 +37,7 @@ pub(super) fn player_id(player: &str) -> bool {
 }
 
 pub fn available(app: &App, guild: Id) -> bool {
-    enabled(app) && app.config.arcade_guild == Some(guild)
+    enabled(app) && app.config.activity_guild == Some(guild)
 }
 
 fn first_party(mut reply: Reply, ancestors: &str) -> Reply {
@@ -61,50 +51,40 @@ fn first_party(mut reply: Reply, ancestors: &str) -> Reply {
     reply
 }
 
-pub(super) async fn serve(app: &App, request: Request, web_origin: &'static str) -> Result<Reply, String> {
+pub(super) async fn serve(app: &App, request: Request) -> Result<Reply, String> {
     let path = request.target.split('?').next().unwrap_or_default();
-    if path.starts_with("/_game/") || path == "/imp.js" {
-        let Some(guild) = app.config.arcade_guild else { return Ok(missing()) };
-        return super::http::arcade_game(app, request, guild).await;
+    let Some(guild) = app.config.activity_guild else { return Ok(missing()) };
+    if path.starts_with("/_imprint/") {
+        return super::http::mounted(app, request, guild).await;
     }
-    let mut ancestors =
-        if web_origin == LEGACY_WEB { "https://discord.com https://*.discord.com https://*.discordsays.com".to_owned() } else { "'none'".into() };
-    if matches!(request.method, Method::GET | Method::HEAD)
-        && matches!(path, "/" | "/embed")
-        && let Some(id) = web::query(&request.target, "site").filter(|s| site_id(s))
-    {
-        let Some(guild) = app.config.arcade_guild else { return Ok(missing()) };
-        let Some(site) = app.db().site_open(&guild.to_string(), id).await?.filter(|s| s.activity || s.hub_redirect) else { return Ok(missing()) };
-        if site.hub_redirect {
-            return Ok(web::hub_redirect(&site.subdomain));
+    // Discord frames the root, and an Imprint or library page frames its own view. Nothing frames the rest.
+    let ancestors = match path {
+        "/" => "https://discord.com https://*.discord.com https://*.discordsays.com".to_owned(),
+        "/embed" => {
+            let Some(id) = web::query(&request.target, "imprint").filter(|id| imprint_id(id)) else { return Ok(missing()) };
+            let Some(imprint) = app.db().imprint_open(&guild.to_string(), id).await?.filter(|imprint| imprint.activity) else { return Ok(missing()) };
+            web::origin(&imprint.subdomain)
         }
-        if path == "/" {
-            return Ok(web::redirect(&site, web::version(&request.target)));
+        "/library" => {
+            let Some(server) = web::query(&request.target, "server") else { return Ok(missing()) };
+            if library::lookup(app, server).await?.is_none() {
+                return Ok(missing());
+            }
+            web::origin(server)
         }
-        if web_origin != WEB {
-            return Ok(missing());
-        }
-        ancestors = web::frame_origin(&site);
-    }
-    if matches!(request.method, Method::GET | Method::HEAD) && path == "/catalog" {
-        let Some(server) = web::query(&request.target, "server") else { return Ok(missing()) };
-        let Some((_, hostname)) = catalog::lookup(app, server).await? else { return Ok(missing()) };
-        if web_origin != WEB || server != hostname {
-            return Ok(missing());
-        }
-        ancestors = crate::sites::server_url(&hostname).trim_end_matches('/').to_owned();
-    }
-    serve_inner(app, request, web_origin).await.map(|r| first_party(r, &ancestors))
+        _ => "'none'".into(),
+    };
+    serve_inner(app, request, guild).await.map(|reply| first_party(reply, &ancestors))
 }
 
-async fn serve_inner(app: &App, request: Request, web_origin: &'static str) -> Result<Reply, String> {
+async fn serve_inner(app: &App, request: Request, guild: Id) -> Result<Reply, String> {
     let path = request.target.split('?').next().unwrap_or_default();
     if matches!(request.method, Method::GET | Method::HEAD) {
         let asset = match path {
-            "/" | "/embed" | "/catalog" | "/login" | "/oauth/callback" => Some(("text/html; charset=utf-8", include_str!("arcade-ui/index.html"))),
-            "/arcade.css" => Some(("text/css; charset=utf-8", include_str!("arcade-ui/arcade.css"))),
-            "/arcade.mjs" => Some(("text/javascript; charset=utf-8", include_str!("arcade-ui/arcade.mjs"))),
-            "/discord-sdk.mjs" => Some(("text/javascript; charset=utf-8", include_str!("arcade-ui/discord-sdk.mjs"))),
+            "/" | "/embed" | "/library" | "/login" | "/oauth/callback" => Some(("text/html; charset=utf-8", include_str!("launcher-ui/index.html"))),
+            "/launcher.css" => Some(("text/css; charset=utf-8", include_str!("launcher-ui/launcher.css"))),
+            "/launcher.mjs" => Some(("text/javascript; charset=utf-8", include_str!("launcher-ui/launcher.mjs"))),
+            "/discord-sdk.mjs" => Some(("text/javascript; charset=utf-8", include_str!("launcher-ui/discord-sdk.mjs"))),
             "/robots.txt" => Some(("text/plain", "User-agent: *\nDisallow:\n")),
             _ => None,
         };
@@ -113,48 +93,48 @@ async fn serve_inner(app: &App, request: Request, web_origin: &'static str) -> R
             if path == "/discord-sdk.mjs" {
                 response.headers.insert("cache-control", HeaderValue::from_static("public, max-age=86400"));
             }
-            if path == "/" && web_origin == LEGACY_WEB {
+            if path == "/" {
                 response.headers.insert("link", HeaderValue::from_static("</discord-sdk.mjs>; rel=modulepreload"));
             }
             return Ok(response);
         }
     }
-    let (Some(guild), Some(secret), Some(sites)) = (app.config.arcade_guild, &app.config.discord_client_secret, app.sites.get()) else {
+    let (Some(secret), Some(imprints)) = (&app.config.discord_client_secret, app.imprints.get()) else {
         return Ok(missing());
     };
     let Some(application) = app.cache().application else {
         return Ok(failure(Status::SERVICE_UNAVAILABLE, "Discord is still connecting"));
     };
     let origin = request.headers.get("origin").and_then(|h| h.to_str().ok());
-    let web = origin == Some(web_origin);
+    let web = origin == Some(WEB);
     let activity = origin == Some(format!("https://{application}.discordsays.com").as_str());
     Ok(match (request.method, path) {
-        (Method::GET, "/api/config") => json_reply(&json!({ "application": application.to_string(), "redirect": format!("{web_origin}/oauth/callback") })),
-        (Method::POST, "/api/catalog") if web && web_origin == WEB => {
-            let Some(user) = web::player(request.headers.get("cookie").and_then(|h| h.to_str().ok()), sites, now() / 1000) else {
+        (Method::GET, "/api/config") => json_reply(&json!({ "application": application.to_string(), "redirect": format!("{WEB}/oauth/callback") })),
+        (Method::POST, "/api/library") if web => {
+            let Some(user) = web::player(request.headers.get("cookie").and_then(|h| h.to_str().ok()), imprints, now() / 1000) else {
                 return Ok(failure(Status::UNAUTHORIZED, "Sign in with Discord to see this server's Imprints."));
             };
-            let input: catalog::Input = match read_json(request.body).await {
+            let input: library::Page = match read_json(request.body).await {
                 Ok(input) => input,
-                Err(status) => return Ok(failure(status, "Invalid Imprint catalog.")),
+                Err(status) => return Ok(failure(status, "Invalid Imprint library.")),
             };
-            catalog::list(app, &input.server, user).await?
+            library::list(app, &input.server, user).await?
         }
-        (Method::POST, "/api/resume") if web && web_origin == WEB => {
-            let Some(user) = web::player(request.headers.get("cookie").and_then(|header| header.to_str().ok()), sites, now() / 1000) else {
+        (Method::POST, "/api/resume") if web => {
+            let Some(user) = web::player(request.headers.get("cookie").and_then(|header| header.to_str().ok()), imprints, now() / 1000) else {
                 return Ok(failure(Status::UNAUTHORIZED, "Sign in with Discord to open this Imprint."));
             };
             let input: web::Resume = match read_json::<web::Resume>(request.body).await {
-                Ok(input) if site_id(&input.site) => input,
+                Ok(input) if imprint_id(&input.imprint) => input,
                 _ => return Ok(failure(Status::BAD_REQUEST, "Invalid Imprint.")),
             };
-            if !app.db().site_open(&guild.to_string(), &input.site).await?.is_some_and(|site| site.activity && !site.hub_redirect) {
+            if !app.db().imprint_open(&guild.to_string(), &input.imprint).await?.is_some_and(|imprint| imprint.activity) {
                 return Ok(missing());
             }
             let Ok(Ok(member)) = timeout(TIMEOUT, app.rest.member(guild, user)).await else {
                 return Ok(failure(Status::FORBIDDEN, "Only members of the Discord server can play together."));
             };
-            json_reply(&game_session(app, sites, &input.site, user, None, &member).await?)
+            json_reply(&session(app, imprints, &input.imprint, user, None, &member).await?)
         }
         (Method::POST, "/api/session") if web || activity => {
             let entry: Entry = match read_json(request.body).await {
@@ -162,80 +142,62 @@ async fn serve_inner(app: &App, request: Request, web_origin: &'static str) -> R
                 Err(status) => return Ok(failure(status, "Invalid Discord sign-in")),
             };
             let entry = match entry {
-                Entry::Catalog { code, verifier, server } if web && web_origin == WEB => {
+                Entry::Library { code, verifier, server } if web => {
                     if !valid_web_code(&code, &verifier) {
                         return Ok(failure(Status::BAD_REQUEST, "Invalid Discord sign-in"));
                     }
-                    let Some((guild, hostname)) = catalog::lookup(app, &server).await? else { return Ok(missing()) };
-                    let Ok(identity) = exchange(app, application, secret, &code, Some(&verifier), WEB).await else {
+                    let Some(guild) = library::lookup(app, &server).await? else { return Ok(missing()) };
+                    let Ok(identity) = exchange(app, application, secret, &code, Some(&verifier)).await else {
                         return Ok(failure(Status::UNAUTHORIZED, "Discord sign-in didn't go through. Try again."));
                     };
-                    if catalog::member(app, guild, identity.user).await.is_none() {
+                    if library::member(app, guild, identity.user).await.is_none() {
                         return Ok(failure(Status::FORBIDDEN, "Only members of this Discord server can see its Imprints."));
                     }
-                    let mut reply = json_reply(&json!({ "canonical": crate::sites::server_url(&hostname) }));
-                    web::remember(&mut reply, sites, identity.user, now() / 1000);
+                    let mut reply = json_reply(&json!({ "canonical": crate::imprints::server_url(&server) }));
+                    web::remember(&mut reply, imprints, identity.user, now() / 1000);
                     return Ok(reply);
                 }
                 entry => entry,
             };
             let (code, verifier, requested, instance) = match entry {
-                Entry::Web { code, verifier, site } if web && valid_web_code(&code, &verifier) && site_id(&site) => (code, Some(verifier), Some(site), None),
-                Entry::Activity { code, site, instance } if activity && site.as_deref().is_none_or(site_id) => (code, None, site, instance),
+                Entry::Web { code, verifier, imprint } if web && valid_web_code(&code, &verifier) && imprint_id(&imprint) => {
+                    (code, Some(verifier), Some(imprint), String::new())
+                }
+                Entry::Activity { code, imprint, instance } if activity && imprint.as_deref().is_none_or(imprint_id) && share::valid_instance(&instance) => {
+                    (code, None, imprint, instance)
+                }
                 _ => return Ok(failure(Status::BAD_REQUEST, "Invalid Discord sign-in")),
             };
             if code.is_empty() || code.len() > 512 || !opaque(&code) {
                 return Ok(failure(Status::BAD_REQUEST, "Invalid Discord code"));
             }
-            let Ok(identity) = exchange(app, application, secret, &code, verifier.as_deref(), web_origin).await else {
+            let Ok(identity) = exchange(app, application, secret, &code, verifier.as_deref()).await else {
                 return Ok(failure(Status::UNAUTHORIZED, "Discord sign-in didn't go through. Try again."));
             };
-            let selection = requested.or_else(|| activity.then(|| app.arcade_game(identity.user)).flatten());
-            let selected = match selection.as_deref().filter(|id| site_id(id)) {
-                Some(id) => {
-                    let Some(site) = app.db().site_open(&guild.to_string(), id).await?.filter(|site| site.activity || site.hub_redirect) else {
-                        return Ok(missing());
-                    };
-                    Some(site)
-                }
-                None => None,
-            };
-            if activity
-                && selected.as_ref().is_none_or(|site| site.hub_redirect)
-                && let Some(instance) = instance.as_deref().filter(|id| share::valid_instance(id))
-            {
+            let selection = requested.or_else(|| activity.then(|| app.launched(identity.user)).flatten());
+            let Some(id) = selection.as_deref() else {
                 // Discord verifies the roster alongside the member check after SDK authentication.
-                let ticket = hub::token(sites, identity.user, instance, now() / 1000);
-                return Ok(json_reply(&json!({ "hub": true, "accessToken": identity.token, "hubToken": ticket })));
-            }
-            let Some(site) = selected else { return Ok(failure(Status::NOT_FOUND, "Use Play in Discord to open an app.")) };
-            if site.hub_redirect {
-                return Ok(if activity { failure(Status::BAD_REQUEST, "Reopen the library from Discord.") } else { web::hub_redirect(&site.subdomain) });
-            }
-            let game = site.id.as_str();
+                let ticket = library::token(imprints, identity.user, &instance, now() / 1000);
+                return Ok(json_reply(&json!({ "library": true, "accessToken": identity.token, "libraryToken": ticket })));
+            };
+            let Some(imprint) = app.db().imprint_open(&guild.to_string(), id).await?.filter(|imprint| imprint.activity) else { return Ok(missing()) };
             let Ok(Ok(member)) = timeout(TIMEOUT, app.rest.member(guild, identity.user)).await else {
                 return Ok(failure(Status::FORBIDDEN, "Only members of the Discord server can play together."));
             };
-            let mut session = game_session(app, sites, game, identity.user, Some(identity.profile), &member).await?;
+            let mut session = session(app, imprints, id, identity.user, Some(identity.profile), &member).await?;
             if activity {
                 // Only the trusted launcher receives this; it passes it to Discord's SDK in memory.
                 session["accessToken"] = json!(identity.token);
-                if let Some(instance) = instance.as_deref().filter(|id| share::valid_instance(id)) {
-                    session["shareToken"] = json!(share::token(sites, game, identity.user, instance, now() / 1000));
-                }
+                session["shareToken"] = json!(share::token(imprints, id, identity.user, &instance, now() / 1000));
+                return Ok(json_reply(&session));
             }
-            let remember = web && web_origin == WEB;
-            if remember {
-                session["canonical"] = json!(crate::sites::url(&site));
-            }
+            session["canonical"] = json!(crate::imprints::url(&imprint));
             let mut reply = json_reply(&session);
-            if remember {
-                web::remember(&mut reply, sites, identity.user, now() / 1000);
-            }
+            web::remember(&mut reply, imprints, identity.user, now() / 1000);
             reply
         }
-        (Method::POST, "/api/activity-hub") if activity => hub::request(app, sites, application, guild, request.body).await?,
-        (Method::POST, "/api/discord-share") if activity => share::request(app, sites, application, guild, request.body).await?,
+        (Method::POST, "/api/activity-library") if activity => library::request(app, imprints, application, guild, request.body).await?,
+        (Method::POST, "/api/share") if activity => share::request(app, imprints, application, guild, request.body).await?,
         _ => missing(),
     })
 }
@@ -243,9 +205,9 @@ async fn serve_inner(app: &App, request: Request, web_origin: &'static str) -> R
 #[derive(Deserialize)]
 #[serde(tag = "entry", rename_all = "lowercase", deny_unknown_fields)]
 enum Entry {
-    Web { code: String, verifier: String, site: String },
-    Activity { code: String, site: Option<String>, instance: Option<String> },
-    Catalog { code: String, verifier: String, server: String },
+    Web { code: String, verifier: String, imprint: String },
+    Activity { code: String, imprint: Option<String>, instance: String },
+    Library { code: String, verifier: String, server: String },
 }
 
 struct Identity {
@@ -267,11 +229,11 @@ struct User {
     avatar: Option<String>,
 }
 
-async fn exchange(app: &App, application: Id, secret: &str, code: &str, verifier: Option<&str>, web_origin: &str) -> Result<Identity, ()> {
+async fn exchange(app: &App, application: Id, secret: &str, code: &str, verifier: Option<&str>) -> Result<Identity, ()> {
     let api = &app.config.discord_api;
     let mut form = format!("grant_type=authorization_code&client_id={application}&client_secret={}&code={}", text::encode(secret), text::encode(code));
     if let Some(verifier) = verifier {
-        form.push_str(&format!("&redirect_uri={}&code_verifier={verifier}", text::encode(&format!("{web_origin}/oauth/callback"))));
+        form.push_str(&format!("&redirect_uri={}&code_verifier={verifier}", text::encode(&format!("{WEB}/oauth/callback"))));
     }
     let client = Client::builder().build().map_err(|_| ())?;
     let token = timeout(TIMEOUT, async {
@@ -304,18 +266,18 @@ async fn discord_user(app: &App, token: &str) -> Result<User, ()> {
     .map_err(|_| ())
 }
 
-async fn game_session(app: &App, sites: &super::Sites, game: &str, user: Id, profile: Option<User>, member: &Value) -> Result<Value, String> {
-    let (player, grant) = sites.grant(game, user, now() / 1000);
+async fn session(app: &App, imprints: &super::Imprints, id: &str, user: Id, profile: Option<User>, member: &Value) -> Result<Value, String> {
+    let (player, grant) = imprints.grant(id, user, now() / 1000);
     let profile = match profile.or_else(|| serde_json::from_value(member["user"].clone()).ok()) {
-        Some(profile) => player_profile(app.db(), game, &player, user, &profile, member).await,
+        Some(profile) => player_profile(app.db(), id, &player, user, &profile, member).await,
         None => None,
     };
-    let card = app.db().site_card(game, None).await?.flatten();
+    let card = app.db().imprint_card(id, None).await?.flatten();
     let (title, look) = card.map(|card| (card.title, card.look)).unzip();
-    Ok(json!({ "site": game, "grant": grant, "profile": profile, "title": title, "look": look.flatten() }))
+    Ok(json!({ "imprint": id, "grant": grant, "profile": profile, "title": title, "look": look.flatten() }))
 }
 
-async fn player_profile(db: &Db, site: &str, player: &str, user_id: Id, user: &User, member: &Value) -> Option<Value> {
+async fn player_profile(db: &Db, id: &str, player: &str, user_id: Id, user: &User, member: &Value) -> Option<Value> {
     let username = user.username.as_deref().filter(|name| !name.is_empty())?;
     let display = member
         .get("nick")
@@ -324,21 +286,21 @@ async fn player_profile(db: &Db, site: &str, player: &str, user_id: Id, user: &U
         .or_else(|| user.global_name.as_deref().filter(|name| !name.is_empty()))
         .unwrap_or(username);
     let avatar = if let Some(hash) = user.avatar.as_deref() {
-        timeout(Duration::from_secs(1), avatar_url(db, site, player, user_id, hash)).await.ok().flatten()
+        timeout(Duration::from_secs(1), avatar_url(db, id, player, user_id, hash)).await.ok().flatten()
     } else {
         None
     };
     Some(json!({ "displayName": display, "username": username, "avatarUrl": avatar }))
 }
 
-async fn avatar_url(db: &Db, site: &str, player: &str, user: Id, hash: &str) -> Option<String> {
-    let cached = db.site_avatar(site, player).await.ok().flatten();
-    let url = format!("/_game/{site}/_imp/avatar/{player}");
+async fn avatar_url(db: &Db, id: &str, player: &str, user: Id, hash: &str) -> Option<String> {
+    let cached = db.imprint_avatar(id, player).await.ok().flatten();
+    let url = format!("/_imprint/{id}/_imp/avatar/{player}");
     if cached.as_ref().is_some_and(|(stored, _)| stored == hash) {
         return Some(url);
     }
     if let Some(image) = player_avatar(user, hash).await
-        && db.set_site_avatar(site, player, hash, &image).await.unwrap_or(false)
+        && db.set_imprint_avatar(id, player, hash, &image).await.unwrap_or(false)
     {
         return Some(url);
     }
@@ -351,7 +313,7 @@ async fn player_avatar(user: Id, hash: &str) -> Option<String> {
     if digest.len() != 32 || !digest.bytes().all(|b| b.is_ascii_hexdigit()) {
         return None;
     }
-    // Discord's avatar URLs include the account ID. Cache the image behind a site-local URL.
+    // Discord's avatar URLs include the account ID. Cache the image behind an Imprint-local URL.
     let client = Client::builder().redirect(Policy::none()).build().ok()?;
     let mut reply = client.get(format!("https://cdn.discordapp.com/avatars/{user}/{hash}.png?size=32")).send().await.ok()?;
     if !reply.status().is_success()

@@ -4,10 +4,10 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 import unittest
 
-source = Path(__file__).resolve().parent.parent / "scripts" / "cloudflare-sites.py"
-spec = importlib.util.spec_from_file_location("cloudflare_sites", source)
-sites = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(sites)
+source = Path(__file__).resolve().parent.parent / "scripts" / "cloudflare.py"
+spec = importlib.util.spec_from_file_location("cloudflare", source)
+cloudflare = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(cloudflare)
 
 
 class FakeCloudflare:
@@ -47,7 +47,7 @@ class FakeCloudflare:
         raise AssertionError((method, url, body, missing))
 
     def deploy(self):
-        return sites.reconcile(self.call, "account", "zone")
+        return cloudflare.reconcile(self.call, "account", "zone")
 
 
 class ReconcileTest(unittest.TestCase):

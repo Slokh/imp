@@ -1,7 +1,7 @@
 //! One-off calls to the model imp runs on, on that model's own provider: Anthropic's Messages
 //! API for Claude, Gemini's API for Gemini, OpenAI's Responses API for GPT and OpenRouter's chat
 //! API for any other model. Web
-//! search, page reads, the archive readers and replay's judge all go through here, so a turn
+//! search, page reads and the archive readers all go through here, so a turn
 //! never pays a second model and switching models switches all of them.
 
 use std::{collections::HashMap, sync::OnceLock, time::Duration};
@@ -166,8 +166,8 @@ async fn gemini(config: &Config, client: &Client, model: &str, ask: &Ask<'_>) ->
     let tools = match &ask.web {
         Some(Web::Search { domains }) => {
             if !domains.is_empty() {
-                let sites: Vec<String> = domains.iter().map(|domain| format!("site:{domain}")).collect();
-                user = format!("{user}\n\nSearch only these sites: {}", sites.join(" OR "));
+                let imprints: Vec<String> = domains.iter().map(|domain| format!("imprint:{domain}")).collect();
+                user = format!("{user}\n\nSearch only these imprints: {}", imprints.join(" OR "));
             }
             json!([{ "google_search": {} }])
         }
@@ -242,7 +242,7 @@ async fn openrouter(config: &Config, client: &Client, model: &str, ask: &Ask<'_>
     match &ask.web {
         Some(Web::Search { domains }) => {
             if !domains.is_empty() {
-                user = format!("{user}\n\nSearch only these sites: {}", domains.join(", "));
+                user = format!("{user}\n\nSearch only these imprints: {}", domains.join(", "));
             }
             body["plugins"] = json!([{ "id": "web", "max_results": MAX_SEARCHES }]);
         }

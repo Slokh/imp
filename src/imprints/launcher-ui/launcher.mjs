@@ -1,6 +1,6 @@
 const button = document.getElementById('sign-in');
 const status = document.getElementById('status');
-const game = document.getElementById('game');
+const frame = document.getElementById('imprint');
 const activity = document.getElementById('activity');
 const dock = document.getElementById('dock');
 const home = document.getElementById('home');
@@ -66,7 +66,7 @@ function renderDock() {
     return button;
   };
   if (current?.back) {
-    const button = add('/', null, closeGame);
+    const button = add('/', null, closeImprint);
     button.setAttribute('aria-label', 'Back to ' + place.name);
     button.append(face(place.icon, place.name));
   }
@@ -94,8 +94,8 @@ async function morph(from, change) {
 }
 
 window.addEventListener('message', async event => {
-  // The game has an opaque origin. Check its frame and grant before accepting a private port.
-  if (!launch || event.source !== game.contentWindow || event.origin !== 'null' ||
+  // The Imprint has an opaque origin. Check its frame and grant before accepting a private port.
+  if (!launch || event.source !== frame.contentWindow || event.origin !== 'null' ||
       !['imp:profile', 'imp:share', 'imp:navigation'].includes(event.data?.type) || event.data.grant !== launch.grant || event.ports.length !== 1) return;
   const port = event.ports[0];
   const current = launch;
@@ -123,12 +123,12 @@ window.addEventListener('message', async event => {
     sharing = true;
     try {
       const token = current.shareToken;
-      const card = await api('discord-share', { action: 'preview', token, message });
+      const card = await api('share', { action: 'preview', token, message });
       if (launch !== current || !await confirmShare(card) || launch !== current) {
         port.postMessage({ shared: false });
         return;
       }
-      const result = await api('discord-share', {
+      const result = await api('share', {
         action: 'post', token, channel: card.channel, message, nonce: fresh().slice(0, 22),
       });
       port.postMessage({ shared: result?.shared === true });
@@ -146,13 +146,13 @@ const embedded = Boolean(discordApp);
 if (embedded) document.body.classList.add('discord-activity');
 const page = new URL(location.href);
 let config;
-let site = page.searchParams.get('site');
+let imprint = page.searchParams.get('imprint');
 let version = page.searchParams.get('v');
 let server = page.searchParams.get('server');
 const serverSlug = value => /^[a-z0-9](?:[a-z0-9-]{0,38}[a-z0-9])?$/.test(value || '');
-const target = () => server ? {server} : {site, ...(validVersion(version) ? {v:version} : {})};
+const target = () => server ? {server} : {imprint, ...(validVersion(version) ? {v:version} : {})};
 
-const siteId = (value) => /^[a-zA-Z0-9_-]{22}$/.test(value || '');
+const imprintId = (value) => /^[a-zA-Z0-9_-]{22}$/.test(value || '');
 const validVersion = (value) => /^[1-9][0-9]{0,9}$/.test(value || '') && Number(value) <= 2147483647;
 const b64 = (bytes) => btoa(String.fromCharCode(...bytes)).replaceAll('+', '-').replaceAll('/', '_').replace(/=+$/, '');
 const fresh = () => b64(crypto.getRandomValues(new Uint8Array(32)));
@@ -208,38 +208,38 @@ function showSheet(title, look) {
   launcher.hidden = false;
 }
 
-function openGame({ site: id, grant, profile, shareToken, title, look }, revision, back, shown) {
-  if (!siteId(id) || !grant) throw new Error('This Imprint couldn’t be opened. Try again from Discord.');
-  const url = new URL('/_game/' + id + '/', location.origin);
+function openImprint({ imprint: id, grant, profile, shareToken, title, look }, revision, back, shown) {
+  if (!imprintId(id) || !grant) throw new Error('This Imprint couldn’t be opened. Try again from Discord.');
+  const url = new URL('/_imprint/' + id + '/', location.origin);
   if (validVersion(revision)) url.pathname += 'v/' + revision + '/';
   url.hash = new URLSearchParams({ imp: grant, nav: '1', ...(shareToken ? { share: '1' } : {}) }).toString();
   const current = launch = { grant, profile, shareToken, back };
   dress(activity, look);
   if (!shown) showSheet(title, look);
-  if (title) game.title = title;
-  game.dataset.loading = '';
-  game.onload = async () => {
-    game.onload = null;
+  if (title) frame.title = title;
+  frame.dataset.loading = '';
+  frame.onload = async () => {
+    frame.onload = null;
     await shown;
     if (launch !== current) return;
-    delete game.dataset.loading;
+    delete frame.dataset.loading;
     launcher.hidden = true;
-    game.focus();
+    frame.focus();
   };
-  game.src = url;
-  game.hidden = false;
+  frame.src = url;
+  frame.hidden = false;
   renderDock();
 }
 
-function closeGame() {
+function closeImprint() {
   if (!launch?.back) return;
   const { back, navPort } = launch;
   launch = null;
   navPort?.close();
-  game.onload = null;
+  frame.onload = null;
   back(() => {
-    game.hidden = true;
-    game.removeAttribute('src');
+    frame.hidden = true;
+    frame.removeAttribute('src');
     launcher.hidden = true;
     dress(activity);
     renderDock();
@@ -258,7 +258,7 @@ function showError(error) {
 }
 
 function requireSignIn() {
-  if (!(serverSlug(server) || siteId(site))) throw new Error('Open an Imprint from Discord.');
+  if (!(serverSlug(server) || imprintId(imprint))) throw new Error('Open an Imprint from Discord.');
   status.textContent = server ? 'Sign in with Discord to see your server’s library.' : 'Sign in with Discord to continue.';
   delete launcher.dataset.waiting;
   button.href = '/login?' + new URLSearchParams(target());
@@ -269,7 +269,7 @@ function requireSignIn() {
 async function signIn() {
   const state = fresh();
   const verifier = fresh();
-  sessionStorage.setItem('arcade.oauth', JSON.stringify({ state, verifier, site, version, server }));
+  sessionStorage.setItem('launcher.oauth', JSON.stringify({ state, verifier, imprint, version, server }));
   const challenge = b64(new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(verifier))));
   const url = new URL('https://discord.com/oauth2/authorize');
   url.search = new URLSearchParams({
@@ -279,11 +279,11 @@ async function signIn() {
   location.assign(url);
 }
 
-async function webCatalog() {
-  if (!serverSlug(server)) throw new Error('Open this catalog from its server link.');
+async function webLibrary() {
+  if (!serverSlug(server)) throw new Error('Open this library from its server link.');
   let view;
   try {
-    view = await api('catalog', {server});
+    view = await api('library', {server});
   } catch (error) {
     if (error.status !== 401) throw error;
     requireSignIn();
@@ -299,7 +299,7 @@ function showHome({ server: identity, imprints }, actions) {
   const table = document.getElementById('table');
   const shelf = document.getElementById('shelf');
   const error = document.getElementById('home-error');
-  const focus = home.contains(document.activeElement) ? document.activeElement.dataset.site : null;
+  const focus = home.contains(document.activeElement) ? document.activeElement.dataset.imprint : null;
   place = identity?.name ? identity : { name: 'Home' };
   document.getElementById('server-name').textContent = place.name;
   document.getElementById('server-icon').replaceChildren(face(place.icon, place.name));
@@ -319,9 +319,9 @@ function showHome({ server: identity, imprints }, actions) {
       return;
     }
     const scroll = home.scrollTop;
-    const at = () => home.querySelector('[data-site="' + item.id + '"]');
+    const at = () => home.querySelector('[data-imprint="' + item.id + '"]');
     const back = async hide => {
-      await morph(launcher.hidden ? game : launcher, () => {
+      await morph(launcher.hidden ? frame : launcher, () => {
         hide();
         home.hidden = false;
         home.scrollTop = scroll;
@@ -339,11 +339,11 @@ function showHome({ server: identity, imprints }, actions) {
     try {
       const session = await actions.play(item.id);
       await shown;
-      if (launch === opening) openGame({ ...session, title: name }, undefined, back, shown);
+      if (launch === opening) openImprint({ ...session, title: name }, undefined, back, shown);
     } catch (failure) {
       await shown;
       if (launch !== opening) return;
-      closeGame();
+      closeImprint();
       error.textContent = failure.message || 'Couldn’t open ' + name + '.';
       error.hidden = false;
       home.scrollTop = 0;
@@ -354,7 +354,7 @@ function showHome({ server: identity, imprints }, actions) {
     const name = item.title || item.name.replaceAll('-', ' ');
     const row = document.createElement('li');
     const element = document.createElement(actions ? 'button' : 'a');
-    element.dataset.site = item.id ?? item.name;
+    element.dataset.imprint = item.id ?? item.name;
     element.className = small ? 'small' : 'tile';
     dress(element, item.look);
     if (actions) {
@@ -413,7 +413,7 @@ function showHome({ server: identity, imprints }, actions) {
   home.hidden = false;
   launcher.hidden = true;
   renderDock();
-  if (focus) home.querySelector('[data-site="' + focus + '"]')?.focus({ preventScroll: true });
+  if (focus) home.querySelector('[data-imprint="' + focus + '"]')?.focus({ preventScroll: true });
 }
 
 function showPeople(people) {
@@ -427,12 +427,12 @@ function showPeople(people) {
   here.hidden = !names.length;
 }
 
-async function webGame() {
-  if (page.pathname === '/catalog') return webCatalog();
+async function webEntry() {
+  if (page.pathname === '/library') return webLibrary();
   if (page.pathname === '/embed') {
-    if (!siteId(site)) throw new Error('Open an Imprint from Discord.');
+    if (!imprintId(imprint)) throw new Error('Open an Imprint from Discord.');
     try {
-      openGame(await api('resume', { site }), version);
+      openImprint(await api('resume', { imprint }), version);
     } catch (error) {
       if (error.status !== 401) throw error;
       requireSignIn();
@@ -440,19 +440,19 @@ async function webGame() {
     return;
   }
   if (page.pathname === '/login') {
-    if (!(serverSlug(server) || siteId(site)) || window.top !== window) throw new Error('Open an Imprint from Discord.');
+    if (!(serverSlug(server) || imprintId(imprint)) || window.top !== window) throw new Error('Open an Imprint from Discord.');
     showLoading('Connecting to Discord…');
     await signIn();
     return;
   }
   if (page.pathname !== '/oauth/callback') return requireSignIn();
   const params = page.searchParams;
-  const pending = JSON.parse(sessionStorage.getItem('arcade.oauth') || 'null');
-  sessionStorage.removeItem('arcade.oauth');
-  site = siteId(pending?.site) ? pending.site : null;
+  const pending = JSON.parse(sessionStorage.getItem('launcher.oauth') || 'null');
+  sessionStorage.removeItem('launcher.oauth');
+  imprint = imprintId(pending?.imprint) ? pending.imprint : null;
   version = validVersion(pending?.version) ? pending.version : null;
   server = serverSlug(pending?.server) ? pending.server : null;
-  history.replaceState(null, '', site || server ? '/login?' + new URLSearchParams(target()) : '/');
+  history.replaceState(null, '', imprint || server ? '/login?' + new URLSearchParams(target()) : '/');
   requireSignIn();
   if (!pending || params.get('state') !== pending.state || !params.get('code')) {
     throw new Error('Sign-in didn’t finish. Try again.');
@@ -460,12 +460,7 @@ async function webGame() {
   showLoading('Signing in…');
   try {
     const session = await api('session', { code: params.get('code'), verifier: pending.verifier,
-      ...(server ? { entry: 'catalog', server } : { entry: 'web', site }) });
-    if (!session.canonical) {
-      // A callback that was already in flight on the older browser hostname.
-      openGame(session, version);
-      return;
-    }
+      ...(server ? { entry: 'library', server } : { entry: 'web', imprint }) });
     location.replace(session.canonical + (version ? 'v/' + version + '/' : ''));
   } catch (error) {
     button.hidden = false;
@@ -473,31 +468,31 @@ async function webGame() {
   }
 }
 
-async function activityGame() {
+async function activityEntry() {
   const { DiscordSDK } = await import('/discord-sdk.mjs');
   const sdk = new DiscordSDK(config.application);
   await sdk.ready();
   const { code } = await sdk.commands.authorize({ client_id: config.application, response_type: 'code', scope: ['identify'], prompt: 'none' });
   if (!code) throw new Error('Discord didn’t authorize the Activity.');
-  const sharedSite = siteId(sdk.customId) ? sdk.customId : undefined;
-  const session = await api('session', { entry: 'activity', code, site: sharedSite, instance: sdk.instanceId });
+  const shared = imprintId(sdk.customId) ? sdk.customId : undefined;
+  const session = await api('session', { entry: 'activity', code, imprint: shared, instance: sdk.instanceId });
   const { user } = await sdk.commands.authenticate({ access_token: session.accessToken });
-  if (!session.hub) return openGame(session);
-  const input = { token: session.hubToken, instance: sdk.instanceId };
+  if (!session.library) return openImprint(session);
+  const input = { token: session.libraryToken, instance: sdk.instanceId };
   let view;
   try {
-    view = await api('activity-hub', input);
+    view = await api('activity-library', input);
   } catch (error) {
     // Discord may not have populated the new instance's roster yet.
     if (error.status !== 403) throw error;
     await new Promise(resolve => setTimeout(resolve, 750));
-    view = await api('activity-hub', input);
+    view = await api('activity-library', input);
   }
   const actions = {
-    play: site => api('activity-hub', { ...input, site }),
+    play: imprint => api('activity-library', { ...input, imprint }),
     external: url => sdk.commands.openExternalLink({ url }),
     // What someone just did may have changed a tile.
-    refresh: () => api('activity-hub', input).then(view => showHome(view, actions)).catch(() => {}),
+    refresh: () => api('activity-library', input).then(view => showHome(view, actions)).catch(() => {}),
   };
   showHome(view, actions);
   // Who else is in this Activity is a nicety: without it, home works the same.
@@ -508,7 +503,7 @@ async function activityGame() {
 
 try {
   config = embedded ? { application: discordApp } : page.pathname === '/login' ? await api('config') : undefined;
-  await (embedded ? activityGame() : webGame());
+  await (embedded ? activityEntry() : webEntry());
 } catch (error) {
   showError(error);
 }

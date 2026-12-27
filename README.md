@@ -47,14 +47,14 @@ Discord gateway event
 | Archive | `discord_search`, `discord_read`, `discord_ask`, `discord_sql` (one read-only SELECT as a restricted Postgres role that sees only filtered views), `discord_attachment`, `discord_avatar` |
 | Acting in the server | `discord_react`, `discord_poll`, `discord_event`, `discord_message` (edit or delete its own messages, forward anyone's), `discord_emoji`, `discord_profile` |
 | Files and images | `attach_file` (SVG is rendered to PNG; files can be spoilers), `crop_image`, `fetch_url`, `generate_image` (Gemini image models, through Gemini's API or OpenRouter) |
-| Imprints | `publish` (publish or update a page), `site_list` (find Imprint links or share the library's Games button), `site_state` (read shared state), `site_checkout` (copy published files for editing) and `site_errors` (browser errors) |
+| Imprints | `publish` (publish or update a page), `imprint_guide` (how to build one, read only then), `imprint_list` (find links or share the Library button), `imprint_state` (read shared state), `imprint_checkout` (copy published files for editing) and `imprint_errors` (browser errors) |
 | Web | `web_search`, `read_page`, `mercator` |
 | Time | `schedule`: one-off and recurring turns or plain posts, turns before a poll closes or an event starts, `watch` (checks a public URL on an interval without the model and starts a turn only when a condition holds or the watch expires) and `on_message` (fires on a matching message). `time_zone` keeps each person's zone |
 | Memory and upkeep | `server_store` (small values kept by key, such as scores and lists), `server_memory` (memories people ask imp to keep, the nicknames people give themselves, and boundaries people set about themselves), `ambient` (where imp acts on its own initiative, by channel or for the whole server, which only the maintainer sets, and a pause anyone can ask for), `imp_debug` (imp reads its own turn record and transcript to explain what it did), `report_issue` (files or follows up on feedback; the maintainer can close a report explicitly), `switch_model` |
 
 `generate_image` appears only when an image key is set, and `mercator` only when Mercator is connected.
 
-The maintainer is `IMP_MAINTAINER` (a Discord user ID). Without it, it's the maintainer saved in the database, or else the server owner.
+The maintainer is `IMP_MAINTAINER` (a Discord user ID). Without it, it's the server owner.
 
 ## Setup
 
@@ -96,20 +96,19 @@ The server's subdomain is its library. It asks for Discord sign-in and lists the
 
 Server admins manage Imprints with slash commands:
 
-- `/imp address name:<name>` picks the server's subdomain, which is random until then. Earlier ones keep working.
+- `/imp address name:<name>` picks the server's subdomain, which is random until then. Links on the previous one stop working.
 - `/imp delete imprint:<name>` deletes an Imprint with its versions and state. imp's maintainer can add `server:<subdomain>`.
-- `/imp redirect imprint:<name>` sends an Imprint's links to the library, for a page that duplicates it. `/imp undo-redirect` restores it.
 
 `scripts/revise.sh <server> <imprint> <folder> [--activity]` publishes a new version of an existing Imprint from a local folder, without a Discord message or a model turn. Files missing from the folder keep their latest published contents.
 
 ### Pages
 
-Pages run in a sandbox with scripts, canvas, media, relative assets and CDN libraries, but no cookies, browser storage or service workers. imp adds `window.imp` to every HTML page: who is playing, shared state, saved progress, the library tile, sharing to Discord and tabs. The [SDK declarations](https://imp.house/imp.d.ts) document each call and its limits. Shared state is open to every player, so don't keep secrets or authoritative scores in it. Uncaught errors are saved for `site_errors`.
+Pages run in a sandbox with scripts, canvas, media, relative assets and CDN libraries, but no cookies, browser storage or service workers. imp adds `window.imp` to every HTML page: who is playing, shared state, saved progress, the library tile, sharing to Discord and tabs. These need Discord sign-in, so they work only in Imprints published as Activities. The [SDK declarations](https://imp.house/imp.d.ts) document each call and its limits. Shared state is open to every player, so don't keep secrets or authoritative scores in it. Uncaught errors are saved for `imprint_errors`.
 
-An `imprint.json` beside `index.html` gives the library a title, summary, kind (`game`, `tool`, `guide` or `site`) and optional cover and look:
+An `imprint.json` beside `index.html` gives the library a title, summary and optional cover and look:
 
 ```json
-{ "title": "Paper Planes", "summary": "Fold a design and see how far it flies.", "kind": "game", "cover": "art/cover.webp",
+{ "title": "Paper Planes", "summary": "Fold a design and see how far it flies.", "cover": "art/cover.webp",
   "look": { "paper": "#f4e9cf", "ink": "#33241a", "pop": "#c8452f", "voice": "book" } }
 ```
 
@@ -119,15 +118,15 @@ A version is at most 20 MiB and 128 files and folders. A server gets 36 Imprints
 
 ### Discord Activities
 
-An Imprint can also be published as a Discord Activity: ask imp for one, or ask it to republish an existing game as one. **Play** opens it inside Discord and **Browser** opens it on the web, with the same files and shared state. **Games** opens the library in Discord. Both launchers sign the player in with Discord and tell the page their display name, username and avatar, never their account ID, credentials or session cookie. Discord's proxy can block external CDNs, so keep an Activity's dependencies in its folder.
+An Imprint can also be published as a Discord Activity: ask imp for one, or ask it to republish an existing game as one. **Play** opens it inside Discord and **Browser** opens it on the web, with the same files and shared state. **Library** opens the library in Discord. Both launchers sign the player in with Discord and tell the page their display name, username and avatar, never their account ID, credentials or session cookie. Discord's proxy can block external CDNs, so keep an Activity's dependencies in its folder.
 
 To turn Activities on for one server, in the [Discord Developer Portal](https://discord.com/developers/applications) for the bot's application:
 
-1. Enable Activities, select Web, iOS and Android under Supported Platforms, and map the Activity URL `/` to `arcade.imp.house` (no separate service or DNS record).
-2. Under OAuth2, register `https://open.imp.house/oauth/callback` and keep `https://arcade.imp.house/oauth/callback` for existing browser links.
-3. Set the repository variable `IMP_ARCADE_GUILD` to the server's ID, and store the OAuth2 client secret as the Actions secret `IMP_DISCORD_CLIENT_SECRET` (not the bot token). Set both before a deploy to turn Activities on; remove both and redeploy to turn them off.
+1. Enable Activities, select Web, iOS and Android under Supported Platforms, and map the Activity URL `/` to `open.imp.house` (no separate service or DNS record).
+2. Under OAuth2, register `https://open.imp.house/oauth/callback`.
+3. Set the repository variable `IMP_ACTIVITY_GUILD` to the server's ID, and store the OAuth2 client secret as the Actions secret `IMP_DISCORD_CLIENT_SECRET` (not the bot token). Set both before a deploy to turn Activities on; remove both and redeploy to turn them off.
 
-The Discord SDK bundle is pinned and checked in, so Cargo and the running bot don't need Node or a CDN. Regenerate it from `src/sites/arcade-ui` with `npm ci --ignore-scripts && npm run --silent bundle > discord-sdk.mjs`, and keep the bundled package's license.
+The Discord SDK bundle is pinned and checked in, so Cargo and the running bot don't need Node or a CDN. Regenerate it from `src/imprints/launcher-ui` with `npm ci --ignore-scripts && npm run --silent bundle > discord-sdk.mjs`, and keep the bundled package's license.
 
 ## Design system
 
@@ -147,6 +146,8 @@ On a push to `main`, CI copies the image to ECR and rolls it out on the k3s host
 - `IMP_ECR_REPOSITORY`: the ECR repository the cluster pulls from
 - `IMP_CLOUDFLARE_ACCOUNT_ID` and `IMP_CLOUDFLARE_ZONE_ID`: Cloudflare IDs for the account and the `imp.house` zone
 
+`IMP_MAINTAINER` (a Discord user ID) is optional; the deploy passes it to imp.
+
 Set the Actions secret `IMP_CLOUDFLARE_API_TOKEN` once before deploying. Use a Cloudflare custom token with **Cloudflare Tunnel: Edit** for just the hosting account and **DNS: Edit** for just the `imp.house` zone. Tunnel permission is account-scoped; it does not go into the pod. In a signed-in shell, enter the token at a hidden prompt and pipe it straight to GitHub:
 
 ```bash
@@ -157,7 +158,7 @@ unset cf_token
 
 CI reconciles the Cloudflare tunnel, ingress rules and proxied apex/wildcard CNAMEs. It passes the separate connector credential to k3s encrypted in transit through the SSM command and installs it as a Kubernetes Secret. The same rollout renders the ECR image into the checked-in k3s Deployment and applies it with the cloudflared sidecar. The pod only listens on loopback for the sidecar; it needs no Kubernetes Service, load balancer or open inbound ports.
 
-`scripts/prod.sh`, `scripts/debug.sh` and `scripts/revise.sh` need `IMP_NAMESPACE` in the environment (`IMP_INSTANCE` is optional; without it they look the host up by tag). `debug.sh replay` also needs `IMP_AWS_ACCOUNT` (the account holding the ECR registry), `IMP_ECR_REPOSITORY` and `IMP_PULL_SECRET` (the cluster's image pull secret for ECR).
+`scripts/prod.sh`, `scripts/debug.sh` and `scripts/revise.sh` need `IMP_NAMESPACE` in the environment (`IMP_INSTANCE` is optional; without it they look the host up by tag).
 
 ## Development
 
@@ -168,11 +169,9 @@ IMP_TEST_DATABASE_URL=postgres://... cargo test   # the database test skips with
 tests/smoke/run.sh   # real model turns against a fake Discord gateway and API (needs ANTHROPIC_API_KEY, DATABASE_URL and Node)
 MODE=buttons tests/smoke/run.sh   # the Apps menu, buttons, polls and events, with canned model replies (needs only DATABASE_URL and Node)
 MODE=hangout tests/smoke/run.sh   # joining a conversation unasked, the same way (needs psql too)
-MODE=sites tests/smoke/run.sh     # publish, open, serve, update, share state and moderate with canned replies
-MODE=arcade tests/smoke/run.sh    # publishing, launching and shared Activity state (needs psql)
+MODE=imprints tests/smoke/run.sh  # publish, open, serve, update and moderate (needs only DATABASE_URL and Node)
+MODE=activity tests/smoke/run.sh  # publishing, launching and shared Activity state (needs psql)
 ```
-
-`imp replay --max-usd USD` reruns a sample of real turns in dry-run mode and has a judge model compare each new reply with the one people saw. Each rerun costs about as much as a real turn.
 
 ## License
 

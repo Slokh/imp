@@ -4,17 +4,17 @@
   const version = document.currentScript?.dataset.version;
   const page = new URL(location.href);
   const parts = page.pathname.split('/');
-  const base = parts[1] === '_game' || parts[1] === 'i' ? parts.slice(0, 3).join('/') : '/' + parts[1];
+  const base = parts.slice(0, 3).join('/');
   const api = new URL(base + '/_imp/', page);
   const fragment = new URLSearchParams(page.hash.slice(1));
   const grant = fragment.get('imp');
   let profile = null;
-  const framedGame = grant && parts[1] === '_game' && window.parent !== window;
-  const canShare = Boolean(framedGame && fragment.get('share') === '1' && /^\d+\.discordsays\.com$/.test(page.hostname));
-  const canNavigate = Boolean(framedGame && fragment.get('nav') === '1');
+  const framed = grant && parts[1] === '_imprint' && window.parent !== window;
+  const canShare = Boolean(framed && fragment.get('share') === '1' && /^\d+\.discordsays\.com$/.test(page.hostname));
+  const canNavigate = Boolean(framed && fragment.get('nav') === '1');
   let navPort, onSelect, navIds = [];
 
-  if (framedGame) {
+  if (framed) {
     const channel = new MessageChannel();
     channel.port1.onmessage = ({ data }) => {
       const next = data && typeof data.displayName === 'string' && typeof data.username === 'string'
@@ -34,7 +34,7 @@
   }
 
   async function state(op, key, value) {
-    if (!grant) throw new Error('Open this site from Discord to use shared state');
+    if (!grant) throw new Error('Open this Imprint from Discord to use shared state');
     const reply = await fetch(new URL('state', api), {
       method: 'POST',
       credentials: 'omit',
@@ -45,10 +45,9 @@
     return reply.json();
   }
 
-  async function share(message = {}) {
+  async function share(fields = {}) {
     if (!canShare) throw new Error('Open this Imprint as a Discord Activity to share it.');
     if (navigator.userActivation && !navigator.userActivation.isActive) throw new Error('Use the Share button to open the preview.');
-    const fields = typeof message === 'string' ? { detail: message } : message;
     if (!fields || typeof fields !== 'object' || Array.isArray(fields) ||
         Object.keys(fields).some(key => !['headline', 'detail', 'image', 'action'].includes(key))) throw new Error('Use a short share card.');
     const card = {

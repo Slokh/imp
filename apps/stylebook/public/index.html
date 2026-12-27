@@ -3,24 +3,18 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-
   <title>Hex — imp design system</title>
   <meta name="robots" content="noindex, nofollow">
   <link rel="stylesheet" href="/imp.css">
-  <link rel="stylesheet" href="/design/viewer.css">
-  <script type="module" src="/design/viewer.mjs"></script>
+  <link rel="stylesheet" href="/hex/viewer.css">
+  <script type="module" src="/hex/viewer.mjs"></script>
 </head>
 <body class="imp-ui" data-imp-theme="dark">
   <a class="skip imp-button" href="#main">Skip to content</a>
   <header class="masthead">
     <div class="imp-page masthead-inner">
       <a class="wordmark" href="/hex/" aria-label="Hex, the imp design system">
-        <img src="/design/imp-mark.svg" width="32" height="32" alt="">
-        <svg class="concept-mark" width="32" height="32" viewBox="0 0 48 48" aria-hidden="true">
-          <rect width="48" height="48" rx="12" fill="var(--imp-color-accent)"/>
-          <path fill="var(--imp-color-on-accent)" d="M11 13c3 0 6 2 8 5a19 19 0 0 1 10 0c2-3 5-5 8-5l-1 9a10 10 0 0 1 2 6c0 6-6 9-14 9s-14-3-14-9a10 10 0 0 1 2-6z"/>
-          <path fill="none" stroke="var(--imp-color-accent)" stroke-linecap="round" stroke-width="2.4" d="m17 26 4 1m6 0 4-1"/>
-        </svg>
+        <img src="/hex/imp-mark.svg" width="32" height="32" alt="">
         <span>imp<span class="mark-slash"> / </span><span class="wordmark-sub">Hex</span></span>
       </a>
       <nav aria-label="Guide sections">
@@ -38,7 +32,7 @@
       <div class="hero-copy">
         <p class="imp-label hero-label">imp design system</p>
         <h1 class="imp-display" id="hero-title">Hex</h1>
-        <p class="hero-description">Tokens, components, and patterns for the sites, Activities, and artifacts imp makes.</p>
+        <p class="hero-description">Tokens, components, and patterns for the Imprints, Activities, and artifacts imp makes.</p>
         <div class="imp-row hero-actions">
           <a class="imp-button" href="#components">Browse components <span aria-hidden="true">↓</span></a>
           <a class="imp-link" href="#use">Get started</a>
@@ -48,10 +42,6 @@
         <svg viewBox="0 0 100 100" preserveAspectRatio="none" fill="none" class="stage-traces" aria-hidden="true">
           <path d="M0 51H8C16 51 16 18 27 18H100M0 72H10C22 72 20 31 33 31H100M0 93H16C29 93 27 44 41 44H100"/>
           <path d="M58 0V8C58 14 66 15 66 22V100M78 0V6C78 14 86 15 86 22V100"/>
-        </svg>
-        <svg class="porch-peek" viewBox="0 0 64 40" aria-hidden="true">
-          <path fill="var(--imp-color-control)" d="M8 40C8 26 17 17 32 17s24 9 24 23zM14 27C8.5 19.5 8 10 12.5 2c1.5 8 6 13.5 14 16.5zM37.5 18.5C44.5 16 47.5 12.5 48.5 7 49 4 52 2.5 58 3.5c-3.5 2-4.5 4.5-4.5 8.5 0 5.5-1.2 10.5-3.5 15z"/>
-          <path fill="#ffd666" d="M20.5 26.5l8.5 3c-.3 3.3-2 5.5-4.5 5.5-2.7 0-4.4-3.5-4-8.5zM43.5 26.5l-8.5 3c.3 3.3 2 5.5 4.5 5.5 2.7 0 4.4-3.5 4-8.5z"/>
         </svg>
         <div class="demo">
           <div class="demo-top">
@@ -82,7 +72,7 @@
           </section>
           <section class="demo-panel imp-prose" role="tabpanel" id="example-guide" aria-labelledby="tab-guide" tabindex="0" hidden>
             <h2 class="imp-title">Sharing a link</h2>
-            <p>Anyone with the link can open a public site. They don’t need to be signed in just to read or look around.</p>
+            <p>Anyone with the link can open an Imprint. They don’t need to be signed in just to read or look around.</p>
             <h3>When to ask for sign-in</h3>
             <p>Ask when someone wants to save a vote, join a shared session, or do something that needs their identity.</p>
           </section>
@@ -103,27 +93,6 @@
       </div>
     </section>
 
-    <details class="comparison" id="comparison" hidden>
-      <summary>Design explorations</summary>
-      <div class="comparison-head imp-row" data-align="between">
-        <div class="comparison-summary">
-          <h2 id="comparison-title">Compare design directions</h2>
-          <p id="direction-summary" class="imp-copy"></p>
-        </div>
-        <div class="imp-field comparison-field">
-          <label for="direction">Direction</label>
-          <select class="imp-input" id="direction" aria-describedby="direction-summary">
-            <option value="merged">Threadlight · default</option>
-          </select>
-        </div>
-      </div>
-      <details class="comparison-notes" id="direction-notes" hidden>
-        <summary>Design notes</summary>
-        <div class="imp-prose">
-          <ul id="direction-review"></ul>
-        </div>
-      </details>
-    </details>
     <section id="foundations" class="chapter" aria-labelledby="foundations-title">
       <div class="chapter-heading">
         <div><p class="imp-label index">01 / Foundations</p><h2 class="imp-title" id="foundations-title">Color, type, and spacing</h2></div>
@@ -233,17 +202,17 @@
         <article class="imp-card imp-stack">
           <span class="pattern-symbol" data-pattern="1"><svg viewBox="0 0 20 20" width="20" height="20" aria-hidden="true"><path d="M4 6h12M4 10h12M4 14h12M7 4v4m6 0v4m-5 0v4"/></svg></span>
           <h3 class="imp-title">Tools</h3>
-          <p class="imp-copy" id="pattern-tool">Put recognizable people and one clear action first. Show what saved and let people retry in place when it fails.</p>
+          <p class="imp-copy">Put recognizable people and one clear action first. Show what saved and let people retry in place when it fails.</p>
         </article>
         <article class="imp-card imp-stack">
           <span class="pattern-symbol" data-pattern="2"><svg viewBox="0 0 20 20" width="20" height="20" aria-hidden="true"><path d="M5 3h7l3 3v11H5zM8 9h4m-4 3h4"/></svg></span>
           <h3 class="imp-title">Guides</h3>
-          <p class="imp-copy" id="pattern-guide">Give reading its own quieter column, with a descriptive heading, links that say where they go, and readable figures.</p>
+          <p class="imp-copy">Give reading its own quieter column, with a descriptive heading, links that say where they go, and readable figures.</p>
         </article>
         <article class="imp-card imp-stack">
           <span class="pattern-symbol" data-pattern="3"><svg viewBox="0 0 20 20" width="20" height="20" aria-hidden="true"><path d="M5 6h10l2 7a2 2 0 0 1-3 2l-2-2H8l-2 2a2 2 0 0 1-3-2l2-7zm2 4h3m-1.5-1.5v3M13 10h.1"/></svg></span>
           <h3 class="imp-title">Games</h3>
-          <p class="imp-copy" id="pattern-game">Keep shared actions easy to find, and give the game itself room to set its own colors, type, and motion.</p>
+          <p class="imp-copy">Keep shared actions easy to find, and give the game itself room to set its own colors, type, and motion.</p>
         </article>
       </div>
     </section>
@@ -254,16 +223,15 @@
         <p class="imp-copy">Use the same colors in standalone charts and exports. Label the data directly so it makes sense without color.</p>
       </div>
       <figure class="artifact">
-        <img id="chart" width="640" height="275" src="/design/chart-dark.svg" alt="Sample horizontal bar chart, weekly visits: Event planner 24, Setup guide 19, Word scramble 14, Reading list 10.">
-        <figcaption class="imp-row" data-align="between"><span>Standalone SVG · sample data</span><a class="imp-link" id="svg-link" href="/design/chart-dark.svg">Open SVG ↗</a><button class="imp-button" data-variant="quiet" type="button" id="copy-chart" hidden>Copy SVG</button></figcaption>
+        <img id="chart" width="640" height="275" src="/hex/chart-dark.svg" alt="Sample horizontal bar chart, weekly visits: Event planner 24, Setup guide 19, Word scramble 14, Reading list 10.">
+        <figcaption class="imp-row" data-align="between"><span>Standalone SVG · sample data</span><a class="imp-link" id="svg-link" href="/hex/chart-dark.svg">Open SVG ↗</a></figcaption>
       </figure>
-      <textarea class="imp-input chart-source" id="chart-source" aria-label="SVG source" rows="5" readonly hidden></textarea>
     </section>
 
     <section id="use" class="chapter usage imp-card imp-stack" aria-labelledby="use-title">
       <p class="imp-label index">05 / Use it</p>
       <h2 class="imp-title" id="use-title">Add the stylesheet</h2>
-      <p class="imp-copy">Use the stylesheet in an imp-published site. In a package, import <code>@imp/ui/imp.css</code>. The kit only applies where you opt in.</p>
+      <p class="imp-copy">Use the stylesheet in an Imprint. In a package, import <code>@imp/ui/imp.css</code>. The kit only applies where you opt in.</p>
       <pre><code id="start-code">&lt;link rel="stylesheet" href="/imp.css"&gt;
 &lt;main class="imp-ui"&gt;…&lt;/main&gt;</code></pre>
       <div class="imp-row">

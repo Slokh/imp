@@ -34,8 +34,8 @@ body.imp-ui { margin: 0; background: var(--table); color: var(--chalk); font-wei
 #launcher[data-waiting] #status { animation: appear .2s .6s both; }
 @keyframes appear { from { opacity: 0; } }
 
-#game { display: block; inline-size: 100%; block-size: 100%; border: 0; background: var(--imp-color-surface); }
-#game[data-loading] { visibility: hidden; }
+#imprint { display: block; inline-size: 100%; block-size: 100%; border: 0; background: var(--imp-color-surface); }
+#imprint[data-loading] { visibility: hidden; }
 
 /* Home: the tiles rearrange to fill whatever width there is. */
 #home { overflow: auto; overscroll-behavior: contain; container-type: inline-size; padding: max(12px, env(safe-area-inset-top)) max(12px, env(safe-area-inset-right)) calc(16px + env(safe-area-inset-bottom)) max(12px, env(safe-area-inset-left)); }

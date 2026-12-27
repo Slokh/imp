@@ -30,10 +30,10 @@ const guild = {
     channel('10', 'general'),
     channel('12', 'random'),
     channel('11', 'mods', [{ id: '1', type: 0, allow: '0', deny: VIEW.toString() }, { id: '5', type: 0, allow: VIEW.toString(), deny: '0' }]),
-    ...(mode === 'arcade' ? [channel('13', 'read-only', [{ id: '102', type: 1, allow: '0', deny: SEND.toString() }])] : []),
+    ...(mode === 'activity' ? [channel('13', 'read-only', [{ id: '102', type: 1, allow: '0', deny: SEND.toString() }])] : []),
   ],
   threads: [],
-  members: [member(bot, mode === 'arcade' ? ['5'] : []), member(sam, ['5']), member(alex)],
+  members: [member(bot, mode === 'activity' ? ['5'] : []), member(sam, ['5']), member(alex)],
 }
 
 const byId = new Map()
@@ -68,30 +68,29 @@ const server = http.createServer((request, response) => {
   request.on('data', (chunk) => (body += chunk))
   request.on('end', () => {
     const url = request.url ?? ''
-    if (mode === 'arcade' && request.method === 'POST' && url === '/oauth2/token') {
+    if (mode === 'activity' && request.method === 'POST' && url === '/oauth2/token') {
       fixtureExchanges++
       const form = new URLSearchParams(body)
       const code = form.get('code')
       const web = code?.startsWith('web-')
       const redirect = form.get('redirect_uri')
-      const expected = code?.startsWith('web-legacy-') ? 'https://arcade.imp.house/oauth/callback' : 'https://open.imp.house/oauth/callback'
       const verifier = form.get('code_verifier')
-      if (form.get('client_id') !== '900' || form.get('client_secret') !== 'arcade-fixture' ||
+      if (form.get('client_id') !== '900' || form.get('client_secret') !== 'activity-fixture' ||
           form.get('grant_type') !== 'authorization_code' || !code ||
-          (web ? redirect !== expected || verifier !== 'a'.repeat(43) : redirect || verifier)) {
+          (web ? redirect !== 'https://open.imp.house/oauth/callback' || verifier !== 'a'.repeat(43) : redirect || verifier)) {
         response.writeHead(400)
         return response.end('{}')
       }
       return json(response, { access_token: 'fixture-' + code.split('-').at(-1) })
     }
-    if (mode === 'arcade' && url === '/users/@me') {
+    if (mode === 'activity' && url === '/users/@me') {
       fixtureIdentities++
       const id = { 'Bearer fixture-alex': '102', 'Bearer fixture-sam': '101', 'Bearer fixture-visitor': '777' }[request.headers.authorization]
       if (id) return json(response, { id, username: 'player', global_name: 'Player', avatar: id === '102' ? fixtureAvatar : null })
       response.writeHead(401)
       return response.end('{}')
     }
-    if (mode === 'arcade' && url.startsWith('/applications/900/activity-instances/')) {
+    if (mode === 'activity' && url.startsWith('/applications/900/activity-instances/')) {
       const instance = url.split('/').at(-1)
       const location = {
         'i-current': { kind: 'gc', guild_id: '1', channel_id: '10', users: ['101', '102'] },
@@ -102,9 +101,9 @@ const server = http.createServer((request, response) => {
       if (!location) return (response.writeHead(404), response.end('{}'))
       return json(response, { application_id: '900', instance_id: instance, location, users: location.users })
     }
-    if (mode === 'arcade' && /^\/guilds\/1\/members\/(101|102|777)$/.test(url)) {
+    if (mode === 'activity' && /^\/guilds\/1\/members\/(101|102|777)$/.test(url)) {
       const user = url.endsWith('101') ? sam : url.endsWith('102') ? alex : null
-      if (user && !fixtureBlockedMember) return json(response, { ...member(user, user.id === '101' ? ['5'] : []), user: { ...user, username: 'player', avatar: user.id === '102' ? fixtureAvatar : null }, nick: 'Arcade Player' })
+      if (user && !fixtureBlockedMember) return json(response, { ...member(user, user.id === '101' ? ['5'] : []), user: { ...user, username: 'player', avatar: user.id === '102' ? fixtureAvatar : null }, nick: 'Toy Player' })
       response.writeHead(404)
       return response.end('{}')
     }
@@ -237,8 +236,8 @@ async function script(dispatch) {
   if (mode === 'resume') return
   if (mode === 'buttons') return buttons(dispatch)
   if (mode === 'hangout') return hangout(dispatch)
-  if (mode === 'sites') return sites(dispatch)
-  if (mode === 'arcade') return arcade(dispatch)
+  if (mode === 'imprints') return imprints(dispatch)
+  if (mode === 'activity') return activity(dispatch)
   dispatch('MESSAGE_CREATE', message('1001', '10', alex, 'board game night moved to thursday 8pm at my place'))
   dispatch('MESSAGE_CREATE', message('1002', '11', sam, 'mods only: we are banning the spam bot account tomorrow'))
   dispatch('MESSAGE_CREATE', message('1003', '10', sam, 'nice, I will bring snacks'))
@@ -307,29 +306,29 @@ function claude(response, request) {
   if (mode !== 'all') asks.push(request)
   if (!request.stream) return json(response, { content: [{ type: 'text', text: JSON.stringify(notice(request)) }], usage: { input_tokens: 10, output_tokens: 5 } })
   const asked = JSON.stringify(request.messages.filter((entry) => entry.role === 'user').at(-1))
-  const siteJob = (mode === 'sites' || mode === 'arcade') && !asked.includes('tool_result') && /publish-(first|revision|other|public)/.exec(asked.slice(asked.lastIndexOf('<message ')))
-  const siteErrors = mode === 'sites' && !asked.includes('tool_result') && asked.slice(asked.lastIndexOf('<message ')).includes('site-errors')
-  const siteList = mode === 'arcade' && !asked.includes('tool_result') && asked.slice(asked.lastIndexOf('<message ')).includes('site-list')
-  const siteState = mode === 'arcade' && !asked.includes('tool_result') && /site-state-(keys|score|restricted)/.exec(asked.slice(asked.lastIndexOf('<message ')))
-  const siteCheckout = mode === 'sites' && !asked.includes('tool_result') && asked.slice(asked.lastIndexOf('<message ')).includes('site-checkout')
+  const publishJob = (mode === 'imprints' || mode === 'activity') && !asked.includes('tool_result') && /publish-(first|revision|other|public)/.exec(asked.slice(asked.lastIndexOf('<message ')))
+  const errorsAsk = mode === 'imprints' && !asked.includes('tool_result') && asked.slice(asked.lastIndexOf('<message ')).includes('imprint-errors')
+  const listAsk = mode === 'activity' && !asked.includes('tool_result') && /library-(list|button)/.test(asked.slice(asked.lastIndexOf('<message ')))
+  const stateAsk = mode === 'activity' && !asked.includes('tool_result') && /imprint-state-(keys|score|restricted)/.exec(asked.slice(asked.lastIndexOf('<message ')))
+  const checkoutAsk = mode === 'imprints' && !asked.includes('tool_result') && asked.slice(asked.lastIndexOf('<message ')).includes('imprint-checkout')
   const { reply, tool } = mode === 'hangout' ? { reply: hangoutReply(asked) }
-    : siteErrors ? { tool: ['site_errors', { name: 'toy' }] }
-    : siteList ? { tool: ['site_list', { hub: asked.slice(asked.lastIndexOf('<message ')).includes('site-list-hub') }] }
-    : siteState ? { tool: ['site_state', { name: siteState[1] === 'restricted' ? 'other' : 'toy', ...(siteState[1] === 'score' ? { key: 'score' } : {}) }] }
-    : siteCheckout ? { tool: ['site_checkout', { name: 'toy' }] }
-    : siteJob ? { tool: ['publish', { folder: 'toy', name: ['other', 'public'].includes(siteJob[1]) ? siteJob[1] : 'toy', ...(asked.slice(asked.lastIndexOf('<message ')).includes('as an activity') ? { activity: true } : {}) }] }
+    : errorsAsk ? { tool: ['imprint_errors', { name: 'toy' }] }
+    : listAsk ? { tool: ['imprint_list', { library: asked.slice(asked.lastIndexOf('<message ')).includes('library-button') }] }
+    : stateAsk ? { tool: ['imprint_state', { name: stateAsk[1] === 'restricted' ? 'other' : 'toy', ...(stateAsk[1] === 'score' ? { key: 'score' } : {}) }] }
+    : checkoutAsk ? { tool: ['imprint_checkout', { name: 'toy' }] }
+    : publishJob ? { tool: ['publish', { folder: 'toy', name: ['other', 'public'].includes(publishJob[1]) ? publishJob[1] : 'toy', ...(asked.slice(asked.lastIndexOf('<message ')).includes('as an activity') ? { activity: true } : {}) }] }
     : acts(asked)
   if (mode === 'buttons' && !asked.includes('Try again') && /\bfail\b/.test(asked.slice(asked.lastIndexOf('<message ')))) return (response.writeHead(400), response.end('{"type":"error","error":{"type":"invalid_request_error","message":"no"}}'))
   const block = tool ? { type: 'tool_use', id: 'toolu_' + asks.length, name: 'exec', input: {} } : { type: 'text', text: '' }
   const call = tool && 'text(await tools.' + tool[0] + '(' + JSON.stringify(tool[1]) + '))'
-  const fixtureHtml = '<!doctype html><title>TOY Box</title><p>' + (siteJob?.[1] ?? '') + '</p><script type="module" src="./game.js"></script>'
+  const fixtureHtml = '<!doctype html><title>TOY Box</title><p>' + (publishJob?.[1] ?? '') + '</p><script type="module" src="./game.js"></script>'
   const fixtureJs = 'document.body.dataset.player = imp.me ?? "anonymous"; imp.list().then(() => document.body.dataset.state = "ok"); setTimeout(() => { throw new Error("sample error") }, 50)'
-  let build = siteJob && 'mkdir -p toy && printf %s ' + "'" + fixtureHtml + "'" + ' >toy/index.html && printf %s ' + "'" + fixtureJs + "'" + ' >toy/game.js'
-  if (build && mode === 'arcade' && !['other', 'public'].includes(siteJob[1])) {
-    build += " && printf %s '" + JSON.stringify({title: 'Toy Box', summary: 'A small fixture.', kind: 'game',
+  let build = publishJob && 'mkdir -p toy && printf %s ' + "'" + fixtureHtml + "'" + ' >toy/index.html && printf %s ' + "'" + fixtureJs + "'" + ' >toy/game.js'
+  if (build && mode === 'activity' && !['other', 'public'].includes(publishJob[1])) {
+    build += " && printf %s '" + JSON.stringify({title: 'Toy Box', summary: 'A small fixture.',
       look: {paper: '#f4e9cf', ink: '#33241a', pop: '#c8452f', voice: 'book'}}) + "' >toy/imprint.json"
   }
-  const inspected = siteCheckout && 'text(await tools.Bash({command: "cat toy-*/game.js"}));'
+  const inspected = checkoutAsk && 'text(await tools.Bash({command: "cat toy-*/game.js"}));'
   const code = inspected ? call + ';' + inspected : build ? 'text(await tools.Bash(' + JSON.stringify({ command: build }) + '));' + call : call
   const delta = tool ? { type: 'input_json_delta', partial_json: JSON.stringify({ code }) } : { type: 'text_delta', text: reply }
   if (tool) out({ calls: tool[0], from: request.tools?.map((known) => known.name).join() })
@@ -469,12 +468,12 @@ const impSlash = async (dispatch, user, action, ...options) => {
   return answers.at(-1).data?.content
 }
 
-async function arcade(dispatch) {
-  const web = 'https://open.imp.house', legacy = 'https://arcade.imp.house', discord = 'https://900.discordsays.com'
+async function activity(dispatch) {
+  const web = 'https://open.imp.house', discord = 'https://900.discordsays.com'
   const check = (what, held) => { out({ check: what, held }); if (!held) process.exit(1) }
   const request = (path, { origin = web, grant, value, cookie, host = 'open.imp.house' } = {}) => new Promise((resolve, reject) => {
     const req = http.request({
-      hostname: '127.0.0.1', port: Number(process.env.IMP_SITES_PORT || 7980), path, method: value ? 'POST' : 'GET',
+      hostname: '127.0.0.1', port: Number(process.env.IMP_WEB_PORT || 7980), path, method: value ? 'POST' : 'GET',
       headers: { host, origin, ...(cookie ? { cookie } : {}), ...(grant ? { authorization: 'Bearer ' + grant } : {}), ...(value ? { 'content-type': 'application/json' } : {}) },
     }, (res) => {
       let data = ''
@@ -485,21 +484,16 @@ async function arcade(dispatch) {
     req.end(value ? JSON.stringify(value) : undefined)
   })
   const open = await request('/')
-  const oldHost = new URL(legacy).hostname
-  const discordShell = await request('/', { host: oldHost, origin: discord })
-  check('the Discord launcher is embeddable by Discord and the exposed web and apex roots are not', open.status === 200 &&
-    open.data.includes('<title>imp</title>') && open.headers['content-security-policy'].includes("frame-ancestors 'none'") &&
-    discordShell.headers['content-security-policy'].includes('frame-ancestors https://discord.com') &&
+  check('the launcher is embeddable by Discord only, and the apex by nobody', open.status === 200 &&
+    open.data.includes('<title>imp</title>') && open.headers['content-security-policy'].includes('frame-ancestors https://discord.com') &&
     (await request('/', { host: 'imp.house' })).headers['content-security-policy'].includes("frame-ancestors 'none'"))
   const config = await request('/api/config')
-  const oldConfig = await request('/api/config', { host: oldHost, origin: legacy })
-  check('both launcher hosts have their own OAuth callback', config.status === 200 && oldConfig.status === 200 &&
-    JSON.parse(config.data).redirect === web + '/oauth/callback' && JSON.parse(oldConfig.data).redirect === legacy + '/oauth/callback')
+  check('the launcher has one OAuth callback', config.status === 200 && JSON.parse(config.data).redirect === web + '/oauth/callback')
   check('the launcher announces what it is doing', open.data.includes('role="status"'))
-  const arcadeCss = await request('/imp.css')
+  const webCss = await request('/imp.css')
   const apexCss = await request('/imp.css', { host: 'imp.house' })
   check('Activity and web share one stylesheet', open.data.includes('href="/imp.css"') &&
-    arcadeCss.status === 200 && arcadeCss.data.includes('.imp-ui') && arcadeCss.data === apexCss.data)
+    webCss.status === 200 && webCss.data.includes('.imp-ui') && webCss.data === apexCss.data)
   const fonts = await Promise.all(['inter', 'block', 'round', 'book', 'pixel'].map(name => request('/imp-' + name + '-latin.woff2')))
   check('the Activity can load the shared fonts', fonts.every(font => font.status === 200 && font.headers['content-type'] === 'font/woff2') &&
     open.headers['content-security-policy'].includes("font-src 'self'"))
@@ -516,33 +510,27 @@ async function arcade(dispatch) {
   const [openWeb, ...extras] = basic.components[0].components
   const plain = new URL(openWeb.url)
   const plainPage = await request(plain.pathname, { host: plain.hostname })
-  check('even in the pilot, a plain site has only a direct Open link',
+  check('even in the pilot, a plain Imprint has only a direct Open link',
     openWeb.label === 'Open' && openWeb.style === 5 && extras.length === 0 && plain.pathname === '/i/toy/' &&
     plainPage.status === 200 && plainPage.data.includes('<p>first</p>'))
   const reply = await publish('publish-revision as an activity', basic)
   const [play, webLink] = reply.components[0].components
   const url = new URL(webLink.url)
-  const site = play.custom_id.split(':')[1]
+  const imprint = play.custom_id.split(':')[1]
   check('opting an existing game into Activities adds Play and a direct Browser link',
-    play.label === 'Play' && play.custom_id.startsWith('arcade:') && /^[A-Za-z0-9_-]{22}$/.test(site) &&
+    play.label === 'Play' && play.custom_id.startsWith('play:') && /^[A-Za-z0-9_-]{22}$/.test(imprint) &&
     webLink.label === 'Browser' && webLink.style === 5 && url.href === plain.href && !url.hash)
   const canonical = await request(url.pathname, { host: url.hostname })
   const archive = await request('/i/toy/v/1/', { host: url.hostname })
   const index = await request('/i/toy/index.html', { host: url.hostname })
-  const oldArchive = await request('/toy/v/1?source=old', { host: url.hostname })
-  check('existing Activity links keep their requested revision', oldArchive.status === 308 &&
-    oldArchive.headers.location === '/i/toy/v/1/?source=old')
-  const embed = '/embed?site=' + site
+  const embed = '/embed?imprint=' + imprint
   check('Activity entry URLs keep the canonical host and requested version',
     canonical.status === 200 && canonical.data.includes(web + embed + '"') &&
     index.status === 200 && index.data === canonical.data && !canonical.data.includes('<p>revision</p>') &&
     archive.status === 200 && archive.data.includes(web + embed + '&amp;v=1"') &&
     canonical.headers['content-security-policy'].includes('frame-src ' + web))
-  const oldEntry = await request('/?site=' + site + '&v=1')
-  check('old browser launcher links resolve to the canonical revision',
-    oldEntry.status === 307 && oldEntry.headers.location === url.href + 'v/1/')
   const login = await request(embed)
-  check('the browser launcher starts without loading a game frame and only allows the right site to frame it',
+  check('the browser launcher starts without loading a game frame and only allows the right Imprint to frame it',
     login.status === 200 && login.data.includes('>Continue</a>') && !login.data.includes('type="checkbox"') &&
     login.headers['content-security-policy'].endsWith('frame-ancestors ' + url.origin) &&
     /<iframe [^>]* hidden><\/iframe>/.test(login.data) && !/<iframe [^>]*src=/.test(login.data))
@@ -550,7 +538,7 @@ async function arcade(dispatch) {
   check('republishing keeps the Activity choice and Browser URL',
     updated.components[0].components[0].custom_id === play.custom_id &&
     updated.components[0].components[1].url === webLink.url)
-  const root = '/_game/' + site + '/'
+  const root = '/_imprint/' + imprint + '/'
   const shell = await request(root)
   check('the Activity mount reuses generated files and keeps them sandboxed', shell.status === 200 && shell.data.includes('<p>revision</p>') &&
     shell.headers['content-security-policy'].includes('sandbox allow-scripts') && !shell.headers['content-security-policy'].includes('allow-same-origin') && shell.headers['content-security-policy'].includes(url.origin) &&
@@ -565,50 +553,45 @@ async function arcade(dispatch) {
   check('Play launches the selected Activity directly', answers[0].type === 12)
   const state = root + '_imp/state'
   check('anonymous visitors cannot write shared state', (await request(state, { value: { op: 'set', key: 'score', value: 4 } })).status === 401)
-  const browser = (name, target = site) => request('/api/session', { value: { entry: 'web', code: 'web-' + name, verifier: 'a'.repeat(43), site: target } })
+  const browser = (name, target = imprint) => request('/api/session', { value: { entry: 'web', code: 'web-' + name, verifier: 'a'.repeat(43), imprint: target } })
   check('a non-member cannot sign in to the pilot', (await browser('visitor')).status === 403)
-  check('an unknown site cannot get a player grant', (await browser('alex', 'a'.repeat(22))).status === 404)
-  const legacySignIn = { entry: 'web', code: 'web-legacy-alex', verifier: 'a'.repeat(43), site }
-  check('the old web launcher can still sign in, but not across origins',
-    (await request('/api/session', { host: oldHost, origin: legacy, value: legacySignIn })).status === 200 &&
-    (await request('/api/session', { origin: legacy, value: legacySignIn })).status === 404)
+  check('an unknown Imprint cannot get a player grant', (await browser('alex', 'a'.repeat(22))).status === 404)
   const signed = await browser('alex')
-  check('web gets a grant for the generated site but not a Discord token', signed.status === 200 && JSON.parse(signed.data).site === site && !('accessToken' in JSON.parse(signed.data)) && !('shareToken' in JSON.parse(signed.data)))
+  check('web gets a grant for the generated Imprint but not a Discord token', signed.status === 200 && JSON.parse(signed.data).imprint === imprint && !('accessToken' in JSON.parse(signed.data)) && !('shareToken' in JSON.parse(signed.data)))
   const [cookieHeader] = signed.headers['set-cookie'] || []
   const cookie = cookieHeader?.split(';')[0]
   check('sign-in returns the canonical page and remembers this browser only on the trusted host',
     JSON.parse(signed.data).canonical === url.href && cookie?.startsWith('__Host-imp_browser=') &&
     cookieHeader.includes('Max-Age=2592000') && cookieHeader.includes('Secure') && cookieHeader.includes('HttpOnly') &&
     cookieHeader.includes('SameSite=Lax') && !cookieHeader.includes('Domain='))
-  const resume = (opts = {}) => request('/api/resume', { cookie, value: { site }, ...opts })
+  const resume = (opts = {}) => request('/api/resume', { cookie, value: { imprint }, ...opts })
   const exchanges = fixtureExchanges
   const returning = await resume()
   check('a returning browser resumes with the same player without another OAuth exchange',
     returning.status === 200 && JSON.parse(returning.data).grant.split('.')[1] === JSON.parse(signed.data).grant.split('.')[1] &&
-    JSON.parse(returning.data).profile.displayName === 'Arcade Player' && fixtureExchanges === exchanges)
+    JSON.parse(returning.data).profile.displayName === 'Toy Player' && fixtureExchanges === exchanges)
   check('anonymous, altered, and wrong-origin browser requests cannot resume',
     (await resume({ cookie: undefined })).status === 401 &&
     (await resume({ cookie: cookie + 'x' })).status === 401 &&
-    (await resume({ origin: url.origin })).status === 404 &&
-    (await resume({ host: oldHost, origin: legacy })).status === 404)
+    (await resume({ origin: url.origin })).status === 404)
   fixtureBlockedMember = true
   check('the browser session still requires current server membership', (await resume()).status === 403)
   fixtureBlockedMember = false
   const grant = JSON.parse(signed.data).grant
   check('trusted launcher can offer a profile without sending an account ID or credentials',
-    JSON.stringify(JSON.parse(signed.data).profile) === JSON.stringify({ avatarUrl: null, displayName: 'Arcade Player', username: 'player' }))
+    JSON.stringify(JSON.parse(signed.data).profile) === JSON.stringify({ avatarUrl: null, displayName: 'Toy Player', username: 'player' }))
   // Prime a synthetic cached image so the fixture never calls Discord's real CDN.
   const player = grant.split('.')[1]
-  check('site and player IDs can identify a cached avatar', /^[A-Za-z0-9_-]{43}$/.test(player))
+  check('Imprint and player IDs can identify a cached avatar', /^[A-Za-z0-9_-]{43}$/.test(player))
   fixtureAvatar = 'a'.repeat(32)
   const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aMioAAAAASUVORK5CYII=', 'base64').toString('base64url')
   execFileSync('psql', [process.env.DATABASE_URL, '-v', 'ON_ERROR_STOP=1', '-qc',
-    "UPDATE imp.site_versions SET files = files || jsonb_build_object('art.png', '" + png + "'::text) WHERE site='" + site + "' AND version=1"])
+    "UPDATE imp.imprint_versions SET files = files || jsonb_build_object('art.png', '" + png + "'::text) WHERE imprint='" + imprint + "' AND version=1"])
   execFileSync('psql', [process.env.DATABASE_URL, '-v', 'ON_ERROR_STOP=1', '-qc',
-    `INSERT INTO imp.site_avatars (site, player, avatar_hash, image) VALUES ('${site}', '${player}', '${fixtureAvatar}', '${png}')`])
+    `INSERT INTO imp.imprint_avatars (imprint, player, avatar_hash, image) VALUES ('${imprint}', '${player}', '${fixtureAvatar}', '${png}')`])
   const avatarProfile = JSON.parse((await browser('alex')).data).profile
   const avatar = await request(avatarProfile.avatarUrl)
-  check('leaderboard avatars use short site-local URLs rather than putting image bytes into state',
+  check('leaderboard avatars use short Imprint-local URLs rather than putting image bytes into state',
     avatarProfile.avatarUrl === root + '_imp/avatar/' + player && avatarProfile.avatarUrl.length < 100 &&
     avatar.status === 200 && avatar.headers['content-type'] === 'image/png' && avatar.data.startsWith('�PNG') &&
     (await request(root + '_imp/avatar/' + 'a'.repeat(43))).status === 404 &&
@@ -618,7 +601,7 @@ async function arcade(dispatch) {
     declarations.status === 200 && declarations.headers['content-type'].startsWith('text/plain') &&
     declarations.data.includes('readonly me: string | null') &&
     declarations.data.includes('navigation(options: ImpNavigation | null): void') &&
-    declarations.data.includes('share(message?: string | ImpShareCard): Promise<boolean>'))
+    declarations.data.includes('share(card?: ImpShareCard): Promise<boolean>'))
   const webWrite = await request(state, { grant, value: { op: 'set', key: 'score', value: 4 } })
   check('web player can write shared game state', webWrite.status === 200)
   const progress = { revision: 1, level: 2, remaining: 3 }
@@ -635,10 +618,10 @@ async function arcade(dispatch) {
     JSON.parse((await privateLoad(other)).data) === null &&
     (await privateSave(other, { level: 8 })).status === 200 &&
     JSON.stringify(JSON.parse((await request(state, { grant, value: { op: 'list' } })).data)) === '{"score":4}')
-  const embedded = await request('/api/session', { origin: discord, value: { entry: 'activity', code: 'embedded-alex' } })
-  check('Activity opens the site linked on the correct Discord reply',
-    embedded.status === 200 && JSON.parse(embedded.data).site === site && JSON.parse(embedded.data).accessToken === 'fixture-alex' &&
-    JSON.parse(embedded.data).profile?.displayName === 'Arcade Player')
+  const embedded = await request('/api/session', { origin: discord, value: { entry: 'activity', code: 'embedded-alex', instance: 'i-current' } })
+  check('Activity opens the Imprint linked on the correct Discord reply',
+    embedded.status === 200 && JSON.parse(embedded.data).imprint === imprint && JSON.parse(embedded.data).accessToken === 'fixture-alex' &&
+    JSON.parse(embedded.data).profile?.displayName === 'Toy Player')
   const activityGrant = JSON.parse(embedded.data).grant
   const shared = await request(state, { origin: 'null', grant: activityGrant, value: { op: 'get', key: 'score' } })
   check('both surfaces share state and expose the same imp.me for the same Discord account',
@@ -651,33 +634,32 @@ async function arcade(dispatch) {
     JSON.parse((await privateLoad(grant)).data) === null &&
     JSON.parse((await privateLoad(other)).data).level === 8 &&
     JSON.parse((await request(state, { grant, value: { op: 'get', key: 'score' } })).data) === 4)
-  const noLaunch = await request('/api/session', { origin: discord, value: { entry: 'activity', code: 'embedded-sam' } })
-  check('an Activity join without a game click cannot open another player’s game', noLaunch.status === 404)
-  const shareLink = (code, target) => request('/api/session', { origin: discord, value: { entry: 'activity', code, site: target } })
-  const fromLink = await shareLink('embedded-sam', site)
+  const noLaunch = await request('/api/session', { origin: discord, value: { entry: 'activity', code: 'embedded-sam', instance: 'i-current' } })
+  check('an Activity join without a game click gets the library, not another player’s game', JSON.parse(noLaunch.data).library === true && !JSON.parse(noLaunch.data).imprint)
+  const shareLink = (code, target) => request('/api/session', { origin: discord, value: { entry: 'activity', code, instance: 'i-current', imprint: target } })
+  const fromLink = await shareLink('embedded-sam', imprint)
   check('a shared Activity link opens the right Imprint without pressing the original Play button',
-    fromLink.status === 200 && JSON.parse(fromLink.data).site === site && JSON.parse(fromLink.data).grant.split('.')[1] === other.split('.')[1])
+    fromLink.status === 200 && JSON.parse(fromLink.data).imprint === imprint && JSON.parse(fromLink.data).grant.split('.')[1] === other.split('.')[1])
   check('shared links still need a server member and an existing Activity',
-    (await shareLink('embedded-visitor', site)).status === 403 &&
+    (await shareLink('embedded-visitor', imprint)).status === 403 &&
     (await shareLink('embedded-sam', 'a'.repeat(22))).status === 404 &&
     (await shareLink('embedded-sam', 'invalid')).status === 400)
 
   const joined = async (instance) => JSON.parse((await request('/api/session', {
-    origin: discord, value: { entry: 'activity', code: 'embedded-alex', site, instance },
+    origin: discord, value: { entry: 'activity', code: 'embedded-alex', imprint, instance },
   })).data).shareToken
   const shareToken = await joined('i-current')
   const proposal = { title: 'TOY Box', headline: '16 moves', detail: '6 moves to spare', action: 'open',
     image: { path: './art.png', alt: 'A synthetic picture' }, version: 1 }
-  const previewShare = (token, origin = discord, message) => request('/api/discord-share', { origin, value: { action: 'preview', token, message } })
+  const previewShare = (token, origin = discord, message) => request('/api/share', { origin, value: { action: 'preview', token, message } })
   const previewCard = await previewShare(shareToken, discord, proposal)
   const beforeShare = sent.length
   check('share previews the Imprint title and verified Discord destination without posting',
     previewCard.status === 200 && isDeepStrictEqual(JSON.parse(previewCard.data), { title: 'TOY Box', headline: '16 moves', detail: '6 moves to spare',
       image: { path: root + 'v/1/art.png', alt: 'A synthetic picture' }, channel: '10', channelName: 'general' }) &&
     (await request(root + 'v/1/art.png')).headers['content-type'] === 'image/png')
-  check('empty and legacy shares are still usable; remote artwork is not fetched',
+  check('an empty share is usable; remote artwork is not fetched',
     JSON.parse((await previewShare(shareToken, discord, {})).data).title === 'Toy' &&
-    JSON.parse((await previewShare(shareToken, discord, 'Legacy detail')).data).detail === 'Legacy detail' &&
     (await previewShare(shareToken, discord, { ...proposal, image: { path: 'https://example.com/remote.png', alt: 'Remote' } })).status === 400)
   check('only the Activity launcher can preview: not a browser, game grant, or another player’s instance',
     (await previewShare(shareToken, web)).status === 404 &&
@@ -686,11 +668,11 @@ async function arcade(dispatch) {
     (await previewShare(await joined('i-other-player'))).status === 403 &&
     (await previewShare(await joined('i-wrong-server'))).status === 403 &&
     (await previewShare(await joined('i-readonly'))).status === 403)
-  const postShare = (channel, message) => request('/api/discord-share', {
+  const postShare = (channel, message) => request('/api/share', {
     origin: discord, value: { action: 'post', token: shareToken, channel, message, nonce: 's'.repeat(22) },
   })
   check('a caller cannot redirect the share or post an oversized recap',
-    (await postShare('12', 'A score')).status === 403 && (await postShare('10', 'x'.repeat(401))).status === 400 && sent.length === beforeShare)
+    (await postShare('12', { detail: 'A score' })).status === 403 && (await postShare('10', { detail: 'x'.repeat(401) })).status === 400 && sent.length === beforeShare)
   const posted = await postShare('10', proposal)
   const card = sent.at(-1)
   const [title, headline, detail, gallery, byline, buttons] = card.components?.[0]?.components || []
@@ -702,7 +684,7 @@ async function arcade(dispatch) {
     gallery?.items[0].media.url === web + root + 'v/1/art.png' && byline?.content === '-# Shared by <@102>' &&
     card.allowed_mentions.parse.length === 0 && card.enforce_nonce === true &&
     sharedPlay?.label === 'Open' && sharedPlay.custom_id === play.custom_id && sharedBrowser?.label === 'Browser' && sharedBrowser.url === url.href)
-  check('repeat taps are rate limited', (await postShare('10', 'Repeat')).status === 429 && sent.length === beforeShare + 1)
+  check('repeat taps are rate limited', (await postShare('10', { detail: 'Repeat' })).status === 429 && sent.length === beforeShare + 1)
   const beforePress = answers.length
   dispatch('INTERACTION_CREATE', {
     id: nextId(), application_id: '900', token: 'token', version: 1, guild_id: '1', channel_id: '10', type: 3,
@@ -711,80 +693,80 @@ async function arcade(dispatch) {
     data: { component_type: 2, custom_id: sharedPlay.custom_id, id: 1 },
   })
   await until(() => answers.length > beforePress, 5_000)
-  const fromCard = await request('/api/session', { origin: discord, value: { entry: 'activity', code: 'embedded-sam' } })
+  const fromCard = await request('/api/session', { origin: discord, value: { entry: 'activity', code: 'embedded-sam', instance: 'i-current' } })
   check('the shared card’s Play button launches the correct Discord Activity',
-    answers.at(-1).type === 12 && fromCard.status === 200 && JSON.parse(fromCard.data).site === site)
+    answers.at(-1).type === 12 && fromCard.status === 200 && JSON.parse(fromCard.data).imprint === imprint)
   const server = url.hostname.split('.')[0]
-  const catalogFrame = '/catalog?server=' + server
-  const catalogShell = await request('/', { host: url.hostname })
-  const catalogLogin = await request(catalogFrame)
-  check('the server root embeds an empty catalog with no Imprint links before sign-in',
-    catalogShell.status === 200 && catalogShell.data.includes(web + catalogFrame) && !catalogShell.data.includes(url.pathname) &&
-    catalogLogin.status === 200 && catalogLogin.headers['content-security-policy'].endsWith('frame-ancestors ' + url.origin))
-  const catalog = (sessionCookie, origin = web) => request('/api/catalog', { origin, value: { server }, cookie: sessionCookie })
-  check('catalog data needs a session and the trusted origin',
-    (await catalog()).status === 401 && (await catalog(cookie, discord)).status === 404)
-  const signIntoCatalog = (name) => request('/api/session', { value: {
-    entry: 'catalog', code: 'web-' + name, verifier: 'a'.repeat(43), server,
+  const libraryFrame = '/library?server=' + server
+  const libraryShell = await request('/', { host: url.hostname })
+  const librarySignIn = await request(libraryFrame)
+  check('the server root embeds an empty library with no Imprint links before sign-in',
+    libraryShell.status === 200 && libraryShell.data.includes(web + libraryFrame) && !libraryShell.data.includes(url.pathname) &&
+    librarySignIn.status === 200 && librarySignIn.headers['content-security-policy'].endsWith('frame-ancestors ' + url.origin))
+  const library = (sessionCookie, origin = web) => request('/api/library', { origin, value: { server }, cookie: sessionCookie })
+  check('library data needs a session and the trusted origin',
+    (await library()).status === 401 && (await library(cookie, discord)).status === 404)
+  const signIntoLibrary = (name) => request('/api/session', { value: {
+    entry: 'library', code: 'web-' + name, verifier: 'a'.repeat(43), server,
   } })
-  check('catalog sign-in denies nonmembers', (await signIntoCatalog('visitor')).status === 403)
-  const moderator = await signIntoCatalog('sam')
+  check('library sign-in denies nonmembers', (await signIntoLibrary('visitor')).status === 403)
+  const moderator = await signIntoLibrary('sam')
   const modCookie = moderator.headers['set-cookie']?.[0].split(';')[0]
-  check('catalog sign-in returns to the canonical host without returning credentials', moderator.status === 200 &&
+  check('library sign-in returns to the canonical host without returning credentials', moderator.status === 200 &&
     isDeepStrictEqual(JSON.parse(moderator.data), { canonical: url.origin + '/' }) && modCookie?.startsWith('__Host-imp_browser='))
-  const initialCatalog = await catalog(cookie)
-  const firstListing = JSON.parse(initialCatalog.data).imprints[0]
+  const initialLibrary = await library(cookie)
+  const firstListing = JSON.parse(initialLibrary.data).imprints[0]
   check('the signed-in library uses the published metadata and exact canonical link',
-    initialCatalog.status === 200 && firstListing.name === 'toy' && firstListing.title === 'Toy Box' &&
-    firstListing.summary === 'A small fixture.' && firstListing.kind === 'game' &&
-    firstListing.activity === true && firstListing.url === url.href && firstListing.version === 3)
+    initialLibrary.status === 200 && firstListing.name === 'toy' && firstListing.title === 'Toy Box' &&
+    firstListing.summary === 'A small fixture.' &&
+    firstListing.activity === true && firstListing.url === url.href)
   const thumbnail = await request(new URL(firstListing.cover).pathname, { host: url.hostname })
   check('each listing has art in its own colors, and nonexistent versions have none',
     firstListing.look.voice === 'book' && firstListing.look.paper === '#f4e9cf' &&
     thumbnail.status === 200 && thumbnail.headers['content-type'] === 'image/svg+xml' && thumbnail.data.includes('#f4e9cf') &&
     (await request('/i/toy/v/400/_imp/cover.svg', { host: url.hostname })).status === 404)
   const restricted = await publish('publish-other', undefined, '11', sam)
-  const privateSiteUrl = restricted.components[0].components[0].url
-  const modView = await catalog(modCookie)
-  const ordinary = await catalog(cookie)
+  const privateUrl = restricted.components[0].components[0].url
+  const modView = await library(modCookie)
+  const ordinary = await library(cookie)
   check('restricted publishing channels are only discoverable by their members', modView.status === 200 &&
-    JSON.parse(modView.data).imprints.some(item => item.url === privateSiteUrl) && ordinary.status === 200 &&
-    !ordinary.data.includes(privateSiteUrl) && !ordinary.data.includes('/i/other/'))
+    JSON.parse(modView.data).imprints.some(item => item.url === privateUrl) && ordinary.status === 200 &&
+    !ordinary.data.includes(privateUrl) && !ordinary.data.includes('/i/other/'))
   const previousAsks = asks.length
-  await publish('site-list')
-  const catalogueTool = asks.slice(previousAsks).flatMap(ask => ask.messages)
+  await publish('library-list')
+  const listed = asks.slice(previousAsks).flatMap(ask => ask.messages)
     .map(message => JSON.stringify(message)).find(message => message.includes('tool_result') && message.includes(url.href))
   check('Discord lookup uses canonical links without revealing less visible Imprints',
-    catalogueTool?.includes(url.origin) && !catalogueTool.includes(privateSiteUrl))
-  const hubCard = await publish('site-list-hub')
-  const [hubButton, ...extra] = hubCard.components?.[0]?.components || []
-  check('requesting games posts only the native Games button',
-    hubButton?.label === 'Games' && hubButton.custom_id === 'arcade:hub' && !extra.length && !hubCard.content)
-  const beforeHub = answers.length
+    listed?.includes(url.origin) && !listed.includes(privateUrl))
+  const libraryCard = await publish('library-button')
+  const [libraryButton, ...extra] = libraryCard.components?.[0]?.components || []
+  check('requesting games posts only the native Library button',
+    libraryButton?.label === 'Library' && libraryButton.custom_id === 'library' && !extra.length && !libraryCard.content)
+  const beforeLibrary = answers.length
   dispatch('INTERACTION_CREATE', {
     id: nextId(), application_id: '900', token: 'token', version: 1, guild_id: '1', channel_id: '10', type: 3,
-    channel: { id: '10', type: 0 }, member: { ...member(alex), permissions: '0' }, message: byId.get(hubCard.id),
+    channel: { id: '10', type: 0 }, member: { ...member(alex), permissions: '0' }, message: byId.get(libraryCard.id),
     locale: 'en-US', guild_locale: 'en-US', app_permissions: '0', entitlements: [], authorizing_integration_owners: {}, context: 0,
-    data: { component_type: 2, custom_id: hubButton.custom_id, id: 1 },
+    data: { component_type: 2, custom_id: libraryButton.custom_id, id: 1 },
   })
-  await until(() => answers.length > beforeHub, 5_000)
+  await until(() => answers.length > beforeLibrary, 5_000)
   const identityStart = fixtureIdentities
-  const hubLogin = async instance => JSON.parse((await request('/api/session', {
+  const libraryLogin = async instance => JSON.parse((await request('/api/session', {
     origin: discord, value: { entry: 'activity', code: 'embedded-alex', instance },
   })).data)
-  const session = await hubLogin('i-current')
-  check('the hub launch exchanges OAuth once and defers listing until the SDK authenticates',
-    answers.at(-1).type === 12 && session.hub && session.accessToken === 'fixture-alex' && session.hubToken && !session.imprints)
-  const activityHub = (value = {}, origin = discord) => request('/api/activity-hub', {
-    origin, value: { token: session.hubToken, instance: 'i-current', ...value },
+  const session = await libraryLogin('i-current')
+  check('the library launch exchanges OAuth once and defers listing until the SDK authenticates',
+    answers.at(-1).type === 12 && session.library && session.accessToken === 'fixture-alex' && session.libraryToken && !session.imprints)
+  const activityLibrary = (value = {}, origin = discord) => request('/api/activity-library', {
+    origin, value: { token: session.libraryToken, instance: 'i-current', ...value },
   })
-  const games = await activityHub()
+  const games = await activityLibrary()
   const gameListings = JSON.parse(games.data).imprints
-  check('the hub lists the same metadata without refetching OAuth identity',
+  check('the library lists the same metadata without refetching OAuth identity',
     games.status === 200 && gameListings.length === 1 && gameListings[0].title === 'Toy Box' &&
-    gameListings[0].id === site && fixtureIdentities === identityStart + 1)
+    gameListings[0].id === imprint && fixtureIdentities === identityStart + 1)
   const setTile = (value, from = grant) => request(state, { grant: from, value: { op: 'tile', value } })
-  const tileNow = async () => JSON.parse((await activityHub()).data).imprints[0].tile
+  const tileNow = async () => JSON.parse((await activityLibrary()).data).imprints[0].tile
   await setTile('Sam is ahead', other)
   const theirs = await tileNow()
   await setTile('Sam is ahead')
@@ -796,14 +778,14 @@ async function arcade(dispatch) {
   const refused = await Promise.all(['x'.repeat(49), 'two\nlines'].map(value => setTile(value)))
   check('a tile is one short line, and null clears it', refused.every(result => result.status === 400) &&
     (await tileNow()).text === 'Alex is ahead' && (await setTile(null)).status === 200 && !(await tileNow()))
-  const otherRoom = async instance => activityHub({ instance, token: (await hubLogin(instance)).hubToken })
-  check('the hub denies foreign origins, mismatched tickets and unverified live Discord sessions',
-    (await activityHub({}, web)).status === 404 && (await activityHub({token: 'bogus'})).status === 401 &&
-    (await activityHub({instance: 'i-wrong-server'})).status === 401 &&
+  const otherRoom = async instance => activityLibrary({ instance, token: (await libraryLogin(instance)).libraryToken })
+  check('the library denies foreign origins, mismatched tickets and unverified live Discord sessions',
+    (await activityLibrary({}, web)).status === 404 && (await activityLibrary({token: 'bogus'})).status === 401 &&
+    (await activityLibrary({instance: 'i-wrong-server'})).status === 401 &&
     (await otherRoom('i-wrong-server')).status === 403 && (await otherRoom('i-other-player')).status === 403)
-  const picked = await activityHub({ site })
+  const picked = await activityLibrary({ imprint })
   check('choosing a game opens the same Imprint and shared score in the Activity',
-    picked.status === 200 && JSON.parse(picked.data).site === site && JSON.parse(picked.data).shareToken && JSON.parse(picked.data).look.voice === 'book' &&
+    picked.status === 200 && JSON.parse(picked.data).imprint === imprint && JSON.parse(picked.data).shareToken && JSON.parse(picked.data).look.voice === 'book' &&
     !JSON.parse(picked.data).accessToken &&
     JSON.parse((await request(state, { grant: JSON.parse(picked.data).grant, value: { op: 'get', key: 'score' } })).data) === 4)
   const toolResult = async (prompt, match) => {
@@ -812,26 +794,26 @@ async function arcade(dispatch) {
     return asks.slice(before).some(ask => JSON.stringify(ask.messages).includes(match))
   }
   check('imp reads shared keys and relevant values but cannot read a restricted Imprint',
-    await toolResult('site-state-keys', '\\"keys\\":[\\"score\\"]') &&
-    await toolResult('site-state-score', '\\"value\\":4') &&
-    await toolResult('site-state-restricted', 'No readable Imprint'))
+    await toolResult('imprint-state-keys', '\\"keys\\":[\\"score\\"]') &&
+    await toolResult('imprint-state-score', '\\"value\\":4') &&
+    await toolResult('imprint-state-restricted', 'No readable Imprint'))
   await publish('publish-revision', restricted, '11', sam)
-  const afterPrivateEdit = await catalog(cookie)
+  const afterPrivateEdit = await library(cookie)
   check('a restricted revision also hides a previously discoverable listing',
     afterPrivateEdit.status === 200 && JSON.parse(afterPrivateEdit.data).imprints.length === 0)
-  check('a stale hub cannot start a game after the latest publication becomes restricted',
-    (await activityHub({ site })).status === 404 &&
-    JSON.parse((await activityHub()).data).imprints.length === 0)
+  check('a stale library cannot start a game after the latest publication becomes restricted',
+    (await activityLibrary({ imprint })).status === 404 &&
+    JSON.parse((await activityLibrary()).data).imprints.length === 0)
   fixtureBlockedMember = true
-  check('a departed member cannot reuse their catalog session', (await catalog(cookie)).status === 403)
+  check('a departed member cannot reuse their library session', (await library(cookie)).status === 403)
   fixtureBlockedMember = false
   // Seed a synthetic large document directly; the canned shell need not generate megabytes of padding.
   const start = '<!doctype html><!--', tail = '--><p>complete</p>'
   const pad = 20 * 1024 * 1024 - Buffer.byteLength(start + tail)
   execFileSync('psql', [process.env.DATABASE_URL, '-v', 'ON_ERROR_STOP=1', '-qc',
-    "UPDATE imp.site_versions SET files = jsonb_set(files, '{index.html}', to_jsonb(rtrim(translate(replace(encode(convert_to('" +
+    "UPDATE imp.imprint_versions SET files = jsonb_set(files, '{index.html}', to_jsonb(rtrim(translate(replace(encode(convert_to('" +
     start + "' || repeat('A', " + pad + ") || '" + tail + "', 'UTF8'), 'base64'), chr(10), ''), '+/', '-_'), '=')))" +
-    " WHERE site='" + site + "' AND version=(SELECT max(version) FROM imp.site_versions WHERE site='" + site + "')"])
+    " WHERE imprint='" + imprint + "' AND version=(SELECT max(version) FROM imp.imprint_versions WHERE imprint='" + imprint + "')"])
   const largePage = await request(root)
   const helper = '<script src="/imp.js" data-version="4"></script>'
   check('the Discord Activity serves a complete 20 MiB document with its helper',
@@ -839,52 +821,18 @@ async function arcade(dispatch) {
     largePage.data.endsWith(tail) && Buffer.byteLength(largePage.data) === 20 * 1024 * 1024 + helper.length)
   const ordinaryPublication = await publish('publish-public')
   const ordinaryUrl = ordinaryPublication.components[0].components[0].url
-  const visible = JSON.parse((await activityHub()).data).imprints
+  const visible = JSON.parse((await activityLibrary()).data).imprints
   const browserItem = visible.find(entry => entry.url === ordinaryUrl)
-  check('the native library also shows browser sites, but cannot start them as Activities',
-    browserItem?.activity === false && (await activityHub({ site: browserItem.id })).status === 404)
-  check('only an administrator can point a published site at the library',
-    (await impSlash(dispatch, alex, 'redirect', ['imprint', 'public'])).includes('Only') &&
-    (await impSlash(dispatch, sam, 'redirect', ['imprint', 'toy'])).includes('opens the server library') &&
-    (await impSlash(dispatch, sam, 'redirect', ['imprint', 'public'])).includes('opens the server library'))
-  const browserAlias = await request(url.pathname + 'v/1/', { host: url.hostname })
-  const legacyAlias = await request('/toy/', { host: url.hostname })
-  const launcherAlias = await request('/?site=' + site)
-  const staleLink = await request('/api/session', { origin: discord, value: {
-    entry: 'activity', code: 'embedded-alex', site, instance: 'i-current',
-  } })
-  check('legacy browser and Activity hub links reach the same built-in library without listing the aliases',
-    [browserAlias, legacyAlias, launcherAlias].every(response => response.status === 307 && response.headers.location === url.origin + '/') &&
-    staleLink.status === 200 && JSON.parse(staleLink.data).hub &&
-    JSON.parse((await catalog(modCookie)).data).imprints.every(entry => !['toy','public'].includes(entry.name)) &&
-    JSON.parse((await activityHub()).data).imprints.length === 0)
-  check('restoring an alias brings back its published versions and shared state',
-    (await impSlash(dispatch, sam, 'undo-redirect', ['imprint', 'toy'])).includes('opens normally') &&
-    (await request('/i/toy/v/1/_imp/cover.svg', { host: url.hostname })).status === 200 &&
-    JSON.parse((await request(state, { grant: JSON.parse(picked.data).grant, value: { op: 'get', key: 'score' } })).data) === 4)
+  check('the native library also shows browser Imprints, but cannot start them as Activities',
+    browserItem?.activity === false && (await activityLibrary({ imprint: browserItem.id })).status === 404)
   out({ done: true })
   process.exit(0)
 }
 
-async function sites(dispatch) {
+async function imprints(dispatch) {
   const check = (what, held) => {
     out({ check: what, held })
     if (!held) process.exit(1)
-  }
-  // Exercise the older Open interactions without putting private grants into new cards.
-  const legacyClick = async (payload, user, site) => {
-    const before = answers.length
-    const custom_id = 'site:' + site
-    dispatch('INTERACTION_CREATE', {
-      id: nextId(), application_id: '900', type: 3, token: 'token', version: 1, guild_id: '1', channel_id: '10',
-      channel: { id: '10', type: 0 }, member: { ...member(user), permissions: '0' }, message: byId.get(payload.id),
-      data: { component_type: 2, custom_id, id: 1 }, locale: 'en-US', guild_locale: 'en-US', app_permissions: '0',
-      entitlements: [], authorizing_integration_owners: {}, context: 0,
-    })
-    await until(() => answers.length > before, 5_000)
-    const answer = answers.at(-1)
-    check('personal link sent only to the clicker', answer.data?.flags === 64 && answer.data.components[0].components[0].style === 5)
-    return new URL(answer.data.components[0].components[0].url)
   }
   const say = async (content, parent, channel = '10') => {
     const msg = message(nextId(), channel, alex, '<@900> ' + content, parent ? {
@@ -894,11 +842,11 @@ async function sites(dispatch) {
     await until(() => sent.some(p => p.message_reference?.message_id === msg.id), 25_000)
     return sent.find(p => p.message_reference?.message_id === msg.id)
   }
-  const req = (host, path, body, bearer) => new Promise((resolve, reject) => {
+  const req = (host, path, body) => new Promise((resolve, reject) => {
     const request = http.request({
-      hostname: '127.0.0.1', port: Number(process.env.IMP_SITES_PORT), path,
+      hostname: '127.0.0.1', port: Number(process.env.IMP_WEB_PORT), path,
       method: body ? 'POST' : 'GET',
-      headers: { host, ...(body ? { 'content-type': 'text/plain' } : {}), ...(bearer ? { authorization: 'Bearer ' + bearer } : {}) }
+      headers: { host, ...(body ? { 'content-type': 'text/plain' } : {}) }
     }, response => {
       let contents = ''
       response.on('data', chunk => contents += chunk)
@@ -910,7 +858,7 @@ async function sites(dispatch) {
 
 
   const landing = await req('imp.house', '/')
-  check('the homepage does not link to the Hex viewer', landing.status === 200 && landing.body.includes('id="title">Make it in') && !/href="\/(hex|design)\/?"/.test(landing.body) && landing.headers['x-robots-tag'].includes('noindex') && !landing.headers['set-cookie'])
+  check('the homepage does not link to the Hex viewer', landing.status === 200 && landing.body.includes('id="title">Make it in') && !/href="\/hex\/?"/.test(landing.body) && landing.headers['x-robots-tag'].includes('noindex') && !landing.headers['set-cookie'])
   const hexRedirect = await req('imp.house', '/hex')
   check('the homepage serves its CSS and demo, and /hex opens Hex',
     (await req('imp.house', '/home.css')).headers['content-type'].startsWith('text/css') &&
@@ -918,78 +866,53 @@ async function sites(dispatch) {
     hexRedirect.status === 308 && hexRedirect.headers.location === '/hex/' &&
     (await req('example.imp.house', '/home.mjs')).status === 404)
   const viewer = await req('imp.house', '/hex/')
-  check('the old design viewer URL still works', (await req('imp.house', '/design/')).body === viewer.body)
   check('the apex hosts the design system viewer', viewer.status === 200 && viewer.body.includes('imp design system') &&
-    viewer.headers['x-robots-tag'].includes('noindex') && (await req('imp.house', '/design/viewer.mjs')).status === 200 &&
+    viewer.headers['x-robots-tag'].includes('noindex') && (await req('imp.house', '/hex/viewer.mjs')).status === 200 &&
     ['Find a time', 'Sharing a link', 'Word scramble'].every((title) => viewer.body.includes(title)))
   const css = await req('example.imp.house', '/imp.css')
   const tokens = await req('example.imp.house', '/imp-tokens.json')
-  check('published sites can use the shared CSS and portable tokens', css.status === 200 && css.headers['content-type'].startsWith('text/css') &&
+  check('published Imprints can use the shared CSS and portable tokens', css.status === 200 && css.headers['content-type'].startsWith('text/css') &&
     css.body.includes('.imp-ui') && tokens.status === 200 && JSON.parse(tokens.body).themes.dark.ink && !tokens.headers['set-cookie'])
-  check('the design comparison assets load', viewer.body.includes('<summary>Design explorations</summary>') &&
-    (await req('imp.house', '/design/concepts.mjs')).headers['content-type'].includes('javascript') &&
-    (await req('imp.house', '/design/chart.mjs')).headers['content-type'].includes('javascript') &&
-    viewer.body.includes('Threadlight · default'))
-  check('the design font is available to generated sites',
+  check('the design font is available to generated Imprints',
     (await req('imp.house', '/imp-inter-latin.woff2')).headers['content-type'] === 'font/woff2' &&
-    (await req('probe-sites.imp.house', '/imp-inter-latin.woff2')).headers['content-type'] === 'font/woff2')
-  check('the shared imp mark is served as SVG', (await req('imp.house', '/design/imp-mark.svg')).headers['content-type'] === 'image/svg+xml')
-  check('the viewer chart downloads as SVG', (await req('imp.house', '/design/chart-dark.svg')).headers['content-type'] === 'image/svg+xml')
+    (await req('probe.imp.house', '/imp-inter-latin.woff2')).headers['content-type'] === 'font/woff2')
+  check('the shared imp mark is served as SVG', (await req('imp.house', '/hex/imp-mark.svg')).headers['content-type'] === 'image/svg+xml')
+  check('the viewer chart downloads as SVG', (await req('imp.house', '/hex/chart-dark.svg')).headers['content-type'] === 'image/svg+xml')
   const first = await say('publish-first')
   const buttons = first.components?.find(part => part.type === 1)?.components
   check('publish adds one direct Open link, without a token', buttons?.length === 1 && buttons[0].label === 'Open' && buttons[0].style === 5 &&
     new URL(buttons[0].url).pathname === '/i/toy/' && !new URL(buttons[0].url).hash)
-  const id = execFileSync('psql', [process.env.DATABASE_URL, '-Atc', "SELECT id FROM imp.sites WHERE slug='toy'"], { encoding: 'utf8' }).trim()
-  const a = await legacyClick(first, alex, id)
-  const b = await legacyClick(first, sam, id)
-  const grant = new URLSearchParams(a.hash.slice(1)).get('imp')
-  const otherGrant = new URLSearchParams(b.hash.slice(1)).get('imp')
-  check('both players get the same site and distinct grants', a.hostname === b.hostname && a.pathname === '/i/toy/' && grant !== otherGrant)
+  const a = new URL(buttons[0].url)
   const served = await req(a.hostname, a.pathname)
   check('public HTML is sandboxed and loads the helper', served.status === 200 && served.body.includes('first') && served.body.includes('data-version="1"') && served.headers['content-security-policy'].includes('sandbox allow-scripts'))
-  check('a relative asset is served', (await req(a.hostname, '/i/toy/game.js')).body.includes('imp.me'))
-  const oldLink = await req(a.hostname, '/toy/?source=old')
-  const oldJs = await req(a.hostname, '/toy/game.js')
-  check('existing links are redirected without losing the query or asset path',
-    oldLink.status === 308 && oldLink.headers.location === '/i/toy/?source=old' &&
-    oldJs.status === 308 && oldJs.headers.location === '/i/toy/game.js' &&
-    (await req(a.hostname, '/i/')).status === 404)
+  check('a relative asset is served', (await req(a.hostname, '/i/toy/game.js')).body.includes('imp.me') && (await req(a.hostname, '/i/')).status === 404)
   check('public pages do not grant state access', (await req(a.hostname, '/i/toy/_imp/state', { op: 'list' })).status === 401)
-  check('a player can set shared state from an older open tab', (await req(a.hostname, '/toy/_imp/state', { op: 'set', key: 'n', value: 17 }, grant)).status === 200)
-  check('another player can read and list it', (await req(a.hostname, '/i/toy/_imp/state', { op: 'list' }, otherGrant)).body === '{"n":17}')
   check('the helper can post an error', (await req(a.hostname, '/i/toy/_imp/error/1', { message: 'sample error' })).status === 204)
-  await say('site-errors', undefined, '12')
+  await say('imprint-errors', undefined, '12')
   check('a different channel can read the named Imprint’s errors', asks.some(ask => JSON.stringify(ask.messages).includes('sample error')))
-  await say('site-checkout', undefined, '12')
+  await say('imprint-checkout', undefined, '12')
   const checkout = asks.flatMap(ask => ask.messages).map(message => JSON.stringify(message)).find(message => /toy-[A-Za-z0-9_-]{12}/.test(message))
   check('a different channel can copy the current version for editing', checkout?.includes('version') && asks.some(ask => JSON.stringify(ask.messages).includes('document.body.dataset.player')))
 
   const revision = await say('publish-revision', undefined, '12')
   const updated = new URL(revision.components[0].components[0].url)
-  check('a different channel updates the same site and receives its Open button',
+  check('a different channel updates the same Imprint and receives its Open button',
     updated.href === buttons[0].url &&
-    (await req(a.hostname, '/i/toy/_imp/state', { op: 'list' }, otherGrant)).body === '{"n":17}' &&
     (await req(a.hostname, '/i/toy/')).body.includes('revision') &&
     (await req(a.hostname, '/i/toy/v/1/')).body.includes('first') &&
     (await req(a.hostname, '/i/toy/v/2/')).body.includes('revision'))
-  const other = new URL((await say('publish-other', first)).components[0].components[0].url)
-  check('a grant cannot reach a different site on the same subdomain', (await req(other.hostname, '/i/other/_imp/state', { op: 'list' }, grant)).status === 401)
+  await say('publish-other', first)
 
   check('non-admin cannot delete or set the address', (await impSlash(dispatch, alex, 'delete', ['imprint', 'toy'])).includes('Only') &&
-    (await impSlash(dispatch, alex, 'address', ['name', 'test-arcade'])).includes('Only'))
-  check('administrator can set the address', (await impSlash(dispatch, sam, 'address', ['name', 'test-arcade'])).includes('test-arcade.imp.house') &&
-    (await req('test-arcade.imp.house', '/i/toy/')).status === 200)
-  const oldSubdomain = await req(a.hostname, '/toy/v/1/')
-  const oldCanonical = await req(a.hostname, '/i/toy/')
-  check('renaming preserves both old paths and old subdomains',
-    oldSubdomain.status === 308 && oldSubdomain.headers.location === 'https://test-arcade.imp.house/i/toy/v/1/' &&
-    oldCanonical.status === 308 && oldCanonical.headers.location === 'https://test-arcade.imp.house/i/toy/' &&
-    (await req(a.hostname, '/i/toy/_imp/state', { op: 'list' }, otherGrant)).body === '{"n":17}')
-  check('administrator cannot act across servers', (await impSlash(dispatch, sam, 'delete', ['server', 'test-arcade'], ['imprint', 'toy'])).includes('maintainer'))
+    (await impSlash(dispatch, alex, 'address', ['name', 'test-server'])).includes('Only'))
+  check('administrator can set the address', (await impSlash(dispatch, sam, 'address', ['name', 'test-server'])).includes('test-server.imp.house') &&
+    (await req('test-server.imp.house', '/i/toy/')).status === 200)
+  check('the address it replaced stops working', (await req(a.hostname, '/i/toy/')).status === 404)
+  check('administrator cannot act across servers', (await impSlash(dispatch, sam, 'delete', ['server', 'test-server'], ['imprint', 'toy'])).includes('maintainer'))
   check('a bad server name never falls back to this server', (await impSlash(dispatch, sam, 'delete', ['imprint', 'toy'], ['server', '!'])).includes('maintainer') &&
-    (await req('test-arcade.imp.house', '/i/toy/')).status === 200)
-  check('administrator can delete all versions of their site by its title', (await impSlash(dispatch, sam, 'delete', ['imprint', 'Toy'])).includes('Deleted') &&
-    (await req('test-arcade.imp.house', '/i/toy/v/1/')).status === 404 && (await req('test-arcade.imp.house', '/i/other/')).status === 200)
+    (await req('test-server.imp.house', '/i/toy/')).status === 200)
+  check('administrator can delete all versions of their Imprint by its title', (await impSlash(dispatch, sam, 'delete', ['imprint', 'Toy'])).includes('Deleted') &&
+    (await req('test-server.imp.house', '/i/toy/v/1/')).status === 404 && (await req('test-server.imp.house', '/i/other/')).status === 200)
   out({ done: true })
   process.exit(0)
 }

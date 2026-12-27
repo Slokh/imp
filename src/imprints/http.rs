@@ -11,7 +11,7 @@ use nanocode_sync::Semaphore;
 use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 
-use super::{BASE64, DOMAIN, arcade, label, path_part, thumbnail};
+use super::{BASE64, DOMAIN, label, launcher, path_part, thumbnail};
 use crate::{agent::now, app::App};
 
 const LANDING: &str = include_str!("../../apps/home/public/index.html");
@@ -21,7 +21,7 @@ const UI_TOKENS: &str = include_str!("../../packages/ui/tokens.json");
 const BODY_MAX: usize = 16 * 1024;
 
 pub async fn listen(app: Arc<App>, port: u16) -> Result<(), String> {
-    let listener = TcpListener::bind(("127.0.0.1", port)).await.map_err(|e| format!("Site listener: {e}"))?;
+    let listener = TcpListener::bind(("127.0.0.1", port)).await.map_err(|e| format!("Web listener: {e}"))?;
     let slots = Arc::new(Semaphore::new(16));
     nanocode_executor::spawn(async move {
         loop {
@@ -50,7 +50,7 @@ fn reply(status: Status, kind: &'static str, body: Vec<u8>) -> Reply {
         ("x-robots-tag", "noindex, nofollow"),
         ("referrer-policy", "no-referrer"),
         ("cache-control", "no-store"),
-        // No cookies/storage, even for two sites that share a server subdomain.
+        // No cookies/storage, even for two Imprints that share a server subdomain.
         ("content-security-policy", "sandbox allow-scripts allow-pointer-lock; frame-ancestors 'none'; object-src 'none'; base-uri 'none'"),
         // Pages run in an opaque origin. Assets/modules are public; API state requires an explicit bearer grant.
         ("access-control-allow-origin", "*"),
@@ -92,10 +92,7 @@ fn host(s: &str) -> Option<Host<'_>> {
 
 #[derive(Debug, PartialEq, Eq)]
 enum Route<'a> {
-    Index,
-    Script,
-    Robots,
-    Site { slug: &'a str, version: Option<i32>, file: &'a str },
+    File { slug: &'a str, version: Option<i32>, file: &'a str },
     Redirect,
     Cover { slug: &'a str, version: i32 },
     State { slug: &'a str },
@@ -103,12 +100,6 @@ enum Route<'a> {
 }
 
 fn route(path: &str) -> Option<Route<'_>> {
-    match path {
-        "/" => return Some(Route::Index),
-        "/imp.js" => return Some(Route::Script),
-        "/robots.txt" => return Some(Route::Robots),
-        _ => {}
-    }
     let path = path.strip_prefix('/')?;
     let (slug, rest) = path.split_once('/').unwrap_or((path, ""));
     if !label(slug) {
@@ -137,7 +128,7 @@ fn route(path: &str) -> Option<Route<'_>> {
         return Some(Route::Cover { slug, version });
     }
     let file = if file.is_empty() { "index.html" } else { file };
-    (file.len() < 1024 && file.split('/').all(path_part) && file.split('/').next() != Some("_imp")).then_some(Route::Site { slug, version, file })
+    (file.len() < 1024 && file.split('/').all(path_part) && file.split('/').next() != Some("_imp")).then_some(Route::File { slug, version, file })
 }
 
 fn version_number(s: &str) -> Option<i32> {
@@ -148,7 +139,7 @@ fn version_number(s: &str) -> Option<i32> {
 async fn handle(app: Arc<App>, request: Request) -> Reply {
     match serve(&app, request).await {
         Ok(reply) => reply,
-        Err(_) => failure(Status::SERVICE_UNAVAILABLE, "Sites are temporarily unavailable"),
+        Err(_) => failure(Status::SERVICE_UNAVAILABLE, "Imprints are temporarily unavailable"),
     }
 }
 
@@ -163,20 +154,16 @@ async fn serve(app: &App, request: Request) -> Result<Reply, String> {
             return Ok(asset);
         }
         if matches!(host, Host::Root) {
-            if matches!(path.as_str(), "/design" | "/hex") {
-                let mut response = failure(Status::PERMANENT_REDIRECT, "Continue to the design system");
-                response.headers.insert("location", HeaderValue::from_static(if path == "/hex" { "/hex/" } else { "/design/" }));
-                return Ok(response);
+            if path == "/hex" {
+                return Ok(redirect(&request, "/hex/"));
             }
             if let Some(asset) = home_asset(&path).or_else(|| design_asset(&path)) {
                 return Ok(asset);
             }
         }
     }
-    if arcade::enabled(app)
-        && let Some(origin) = arcade::web_origin(&name)
-    {
-        return arcade::serve(app, request, origin).await;
+    if launcher::enabled(app) && launcher::WEB.strip_prefix("https://") == Some(&name) {
+        return launcher::serve(app, request).await;
     }
     if read && path == "/robots.txt" {
         // Allow crawlers to fetch the noindex header, rather than making them index URL-only entries.
@@ -185,28 +172,11 @@ async fn serve(app: &App, request: Request) -> Result<Reply, String> {
     let Host::Server(subdomain) = host else {
         return Ok(if read && path == "/" { typed(Status::OK, "text/html; charset=utf-8", LANDING) } else { missing() });
     };
-    if read && path == "/" && arcade::enabled(app) {
-        let Some((_, hostname)) = app.db().site_host(subdomain).await? else { return Ok(missing()) };
-        if hostname != subdomain {
-            return Ok(server_redirect(&request, &path, subdomain, &hostname, false, false));
-        }
-        return Ok(arcade::web::catalog_shell(&hostname));
+    if read && path == "/" && launcher::enabled(app) {
+        return Ok(if app.db().imprint_server(subdomain).await?.is_some() { launcher::web::library_shell(subdomain) } else { missing() });
     }
-    let (relative, legacy) = match path.strip_prefix("/i").filter(|rest| rest.starts_with('/') && *rest != "/") {
-        Some(relative) => (relative, false),
-        None => (path.as_str(), true),
-    };
-    let Some(route) = route(relative) else { return Ok(missing()) };
-    let source = Source::Server { subdomain, legacy };
-    if read && legacy && matches!(route, Route::Redirect | Route::Site { .. }) {
-        let slug = path[1..].split('/').next().expect("route has a validated slug");
-        let Some(site) = app.db().site_route(subdomain, slug).await? else { return Ok(missing()) };
-        if site.hub_redirect {
-            return Ok(arcade::web::hub_redirect(&site.subdomain));
-        }
-        return Ok(server_redirect(&request, &path, subdomain, &site.subdomain, true, route == Route::Redirect));
-    }
-    serve_site(app, request, &path, route, source).await
+    let Some(route) = path.strip_prefix("/i").and_then(route) else { return Ok(missing()) };
+    serve_site(app, request, &path, route, Source::Server(subdomain)).await
 }
 
 fn redirect(request: &Request, location: &str) -> Reply {
@@ -215,28 +185,21 @@ fn redirect(request: &Request, location: &str) -> Reply {
         None => location.to_owned(),
     };
     let Ok(location) = HeaderValue::from_str(&target) else { return failure(Status::BAD_REQUEST, "Invalid address") };
-    let mut reply = failure(Status::PERMANENT_REDIRECT, "Continue to the Imprint");
+    let mut reply = failure(Status::PERMANENT_REDIRECT, "Continue");
     reply.headers.insert("location", location);
     reply
 }
 
-fn server_redirect(request: &Request, path: &str, subdomain: &str, canonical: &str, add_prefix: bool, add_slash: bool) -> Reply {
-    let host = if subdomain == canonical { String::new() } else { format!("https://{canonical}.{DOMAIN}") };
-    let prefix = if add_prefix { "/i" } else { "" };
-    let slash = if add_slash { "/" } else { "" };
-    redirect(request, &format!("{host}{prefix}{path}{slash}"))
-}
-
 enum Source<'a> {
-    Server { subdomain: &'a str, legacy: bool },
-    Game(&'a super::db::Site),
+    Server(&'a str),
+    Mounted(&'a super::db::Imprint),
 }
 
 impl Source<'_> {
-    async fn resolve(&self, app: &App, slug: &str) -> Result<Option<super::db::Site>, String> {
+    async fn resolve(&self, app: &App, slug: &str) -> Result<Option<super::db::Imprint>, String> {
         match self {
-            Self::Server { subdomain, .. } => app.db().site_route(subdomain, slug).await,
-            Self::Game(site) => Ok(Some((*site).clone())),
+            Self::Server(subdomain) => app.db().imprint_route(subdomain, slug).await,
+            Self::Mounted(imprint) => Ok(Some((*imprint).clone())),
         }
     }
 }
@@ -245,40 +208,30 @@ async fn serve_site(app: &App, request: Request, path: &str, route: Route<'_>, s
     let db = app.db();
     let read = request.method == Method::GET || request.method == Method::HEAD;
     Ok(match route {
-        Route::Script if read => typed(Status::OK, "text/javascript; charset=utf-8", SCRIPT),
         Route::Redirect if read => redirect(&request, &format!("{path}/")),
         Route::Cover { slug, version } if read => {
-            let Some(site) = source.resolve(app, slug).await?.filter(|site| !site.hub_redirect) else { return Ok(missing()) };
-            let Some(card) = db.site_card(&site.id, Some(version)).await? else { return Ok(missing()) };
-            let mut response = typed(Status::OK, "image/svg+xml", thumbnail::render(&site.slug, card.as_ref()));
+            let Some(imprint) = source.resolve(app, slug).await? else { return Ok(missing()) };
+            let Some(card) = db.imprint_card(&imprint.id, Some(version)).await? else { return Ok(missing()) };
+            let mut response = typed(Status::OK, "image/svg+xml", thumbnail::render(&imprint.slug, card.as_ref()));
             response.headers.insert("cache-control", HeaderValue::from_static("public, max-age=86400"));
             response
         }
-        Route::Site { slug, version, file } if read => {
-            let Some(site) = source.resolve(app, slug).await? else { return Ok(missing()) };
-            if site.hub_redirect {
-                return Ok(arcade::web::hub_redirect(&site.subdomain));
-            }
-            let canonical = &site.subdomain;
-            let id = &site.id;
-            if let Source::Server { subdomain, legacy: false } = source
-                && canonical != subdomain
-            {
-                return Ok(server_redirect(&request, path, subdomain, canonical, false, false));
-            }
-            if matches!(source, Source::Server { .. }) && site.activity && file == "index.html" {
-                if !arcade::enabled(app) || !arcade::site_id(id) {
+        Route::File { slug, version, file } if read => {
+            let Some(imprint) = source.resolve(app, slug).await? else { return Ok(missing()) };
+            let id = &imprint.id;
+            if matches!(source, Source::Server(_)) && imprint.activity && file == "index.html" {
+                if !launcher::enabled(app) || !launcher::imprint_id(id) {
                     return Ok(failure(Status::SERVICE_UNAVAILABLE, "Discord sign-in is unavailable right now"));
                 }
-                return Ok(arcade::web::shell(id, version));
+                return Ok(launcher::web::shell(id, version));
             }
-            let Some((version, encoded)) = db.site_file(id, version, file).await? else { return Ok(missing()) };
+            let Some((version, encoded)) = db.imprint_file(id, version, file).await? else { return Ok(missing()) };
             let bytes = BASE64.decode(encoded).map_err(|e| e.to_string())?;
             let mime = content_type(file);
             if mime.starts_with("text/html") { typed(Status::OK, mime, with_helper(bytes, version)) } else { reply(Status::OK, mime, bytes) }
         }
         Route::State { slug } if request.method == Method::OPTIONS => {
-            if source.resolve(app, slug).await?.is_none_or(|site| site.hub_redirect) {
+            if source.resolve(app, slug).await?.is_none() {
                 return Ok(missing());
             }
             let mut response = reply(Status::NO_CONTENT, "text/plain", Vec::new());
@@ -288,34 +241,34 @@ async fn serve_site(app: &App, request: Request, path: &str, route: Route<'_>, s
             response
         }
         Route::State { slug } if request.method == Method::POST => {
-            let Some(site) = source.resolve(app, slug).await?.filter(|site| !site.hub_redirect) else { return Ok(missing()) };
-            let id = &site.id;
+            let Some(imprint) = source.resolve(app, slug).await? else { return Ok(missing()) };
+            let id = &imprint.id;
             let player = request
                 .headers
                 .get("authorization")
                 .and_then(|h| h.to_str().ok())
                 .and_then(|h| h.strip_prefix("Bearer "))
-                .and_then(|token| app.sites.get()?.authorized_player(token, id, now() / 1000));
+                .and_then(|token| app.imprints.get()?.authorized_player(token, id, now() / 1000));
             let Some(player) = player else {
-                return Ok(failure(Status::UNAUTHORIZED, "Open from Discord to use site state"));
+                return Ok(failure(Status::UNAUTHORIZED, "Open from Discord to use shared state"));
             };
             let op: State = match read_json(request.body).await {
                 Ok(op) => op,
                 Err(status) => return Ok(failure(status, "Invalid state operation")),
             };
             match op {
-                State::Get { key } if state_key(&key) => json_reply(&db.site_state(id, Some(&key)).await?),
-                State::List => json_reply(&db.site_state(id, None).await?),
+                State::Get { key } if state_key(&key) => json_reply(&db.imprint_state(id, Some(&key)).await?),
+                State::List => json_reply(&db.imprint_state(id, None).await?),
                 State::Set { key, value } if state_key(&key) && value.to_string().len() <= 4096 => {
-                    if !db.set_site_state(id, &key, &value.to_string()).await? {
-                        return Ok(failure(Status::CONFLICT, "This site has reached its 64-key state limit"));
+                    if !db.set_imprint_state(id, &key, &value.to_string()).await? {
+                        return Ok(failure(Status::CONFLICT, "This Imprint has reached its 64-key state limit"));
                     }
                     json_reply(&json!(true))
                 }
-                State::LoadProgress => json_reply(&db.site_progress(id, player).await?),
+                State::LoadProgress => json_reply(&db.imprint_progress(id, player).await?),
                 State::SaveProgress { value } if value.to_string().len() <= 4096 => {
-                    if !db.set_site_progress(id, player, &value).await? {
-                        return Ok(failure(Status::CONFLICT, "This site has reached its 64-player save limit"));
+                    if !db.set_imprint_progress(id, player, &value).await? {
+                        return Ok(failure(Status::CONFLICT, "This Imprint has reached its 64-player save limit"));
                     }
                     json_reply(&json!(true))
                 }
@@ -324,22 +277,22 @@ async fn serve_site(app: &App, request: Request, path: &str, route: Route<'_>, s
                     if text.chars().count() > 48 || text.chars().any(char::is_control) {
                         return Ok(failure(Status::BAD_REQUEST, "Use one line of up to 48 characters for the tile"));
                     }
-                    db.set_site_tile(id, player, text, now()).await?;
+                    db.set_imprint_tile(id, player, text, now()).await?;
                     json_reply(&json!(true))
                 }
                 _ => failure(Status::BAD_REQUEST, "Use a short key and up to 4096 bytes of JSON"),
             }
         }
         Route::Error { slug, version } if request.method == Method::POST => {
-            let Some(site) = source.resolve(app, slug).await?.filter(|site| !site.hub_redirect) else { return Ok(missing()) };
-            let id = &site.id;
+            let Some(imprint) = source.resolve(app, slug).await? else { return Ok(missing()) };
+            let id = &imprint.id;
             let report: BrowserError = match read_json(request.body).await {
                 Ok(report) => report,
                 Err(status) => return Ok(failure(status, "Invalid error report")),
             };
             let message: String = report.message.chars().filter(|c| !c.is_control()).take(240).collect();
             if !message.is_empty() {
-                db.report_site_error(id, version, &message).await?;
+                db.report_imprint_error(id, version, &message).await?;
             }
             reply(Status::NO_CONTENT, "text/plain", Vec::new())
         }
@@ -347,42 +300,37 @@ async fn serve_site(app: &App, request: Request, path: &str, route: Route<'_>, s
     })
 }
 
-pub(super) async fn arcade_game(app: &App, request: Request, guild: crate::discord::Id) -> Result<Reply, String> {
+pub(super) async fn mounted(app: &App, request: Request, guild: crate::discord::Id) -> Result<Reply, String> {
     let path = request.target.split('?').next().unwrap_or_default().to_owned();
-    if path == "/imp.js" && matches!(request.method, Method::GET | Method::HEAD) {
-        return Ok(typed(Status::OK, "text/javascript; charset=utf-8", SCRIPT));
-    }
-    let Some((site, rest)) = path.strip_prefix("/_game/").and_then(|path| path.split_once('/')) else { return Ok(missing()) };
-    if !arcade::site_id(site) {
+    let Some((id, rest)) = path.strip_prefix("/_imprint/").and_then(|path| path.split_once('/')) else { return Ok(missing()) };
+    if !launcher::imprint_id(id) {
         return Ok(missing());
     }
-    let Some(imprint) = app.db().site_open(&guild.to_string(), site).await? else { return Ok(missing()) };
-    if imprint.hub_redirect {
-        return Ok(if matches!(request.method, Method::GET | Method::HEAD) { arcade::web::hub_redirect(&imprint.subdomain) } else { missing() });
-    }
+    let Some(imprint) = app.db().imprint_open(&guild.to_string(), id).await? else { return Ok(missing()) };
     if let Some(player) = rest.strip_prefix("_imp/avatar/") {
-        if !matches!(request.method, Method::GET | Method::HEAD) || !arcade::player_id(player) {
+        if !matches!(request.method, Method::GET | Method::HEAD) || !launcher::player_id(player) {
             return Ok(missing());
         }
-        let Some((_, image)) = app.db().site_avatar(site, player).await? else { return Ok(missing()) };
+        let Some((_, image)) = app.db().imprint_avatar(id, player).await? else { return Ok(missing()) };
         let bytes = BASE64.decode(image).map_err(|error| error.to_string())?;
         let mut response = reply(Status::OK, "image/png", bytes);
         response.headers.insert("cache-control", HeaderValue::from_static("private, max-age=300"));
         return Ok(response);
     }
-    let relative = format!("/game/{rest}");
+    let relative = format!("/imprint/{rest}");
     let Some(route) = route(&relative) else { return Ok(missing()) };
-    let mut response = serve_site(app, request, &path, route, Source::Game(&imprint)).await?;
+    let mut response = serve_site(app, request, &path, route, Source::Mounted(&imprint)).await?;
     // Only this mount supports framing. Generated code remains opaque and cannot access the launcher.
-    let web_ancestor = arcade::web::frame_origin(&imprint);
+    let web_ancestor = launcher::web::origin(&imprint.subdomain);
     response.headers.insert("content-security-policy", HeaderValue::from_str(&format!(
-        "sandbox allow-scripts allow-pointer-lock; frame-ancestors https://open.imp.house https://arcade.imp.house https://discord.com https://*.discord.com https://*.discordsays.com {web_ancestor}; object-src 'none'; base-uri 'none'"
+        "sandbox allow-scripts allow-pointer-lock; frame-ancestors https://open.imp.house https://discord.com https://*.discord.com https://*.discordsays.com {web_ancestor}; object-src 'none'; base-uri 'none'"
     )).expect("validated Imprint origin"));
     Ok(response)
 }
 
 fn ui_asset(path: &str) -> Option<Reply> {
     Some(match path {
+        "/imp.js" => typed(Status::OK, "text/javascript; charset=utf-8", SCRIPT),
         "/imp.d.ts" => typed(Status::OK, "text/plain; charset=utf-8", include_str!("imp.d.ts")),
         "/imp.css" => typed(Status::OK, "text/css; charset=utf-8", UI_CSS),
         "/imp-inter-latin.woff2" => typed(Status::OK, "font/woff2", include_bytes!("../../packages/ui/imp-inter-latin.woff2").as_slice()),
@@ -405,23 +353,13 @@ fn home_asset(path: &str) -> Option<Reply> {
 }
 
 fn design_asset(path: &str) -> Option<Reply> {
-    let font = match path {
-        "/design/barlow-condensed-latin-700.woff2" => Some(include_bytes!("../../apps/stylebook/public/barlow-condensed-latin-700.woff2").as_slice()),
-        "/design/space-grotesk-latin.woff2" => Some(include_bytes!("../../apps/stylebook/public/space-grotesk-latin.woff2").as_slice()),
-        _ => None,
-    };
-    if let Some(font) = font {
-        return Some(typed(Status::OK, "font/woff2", font));
-    }
     let (mime, body) = match path {
-        "/hex/" | "/design/" => ("text/html; charset=utf-8", include_str!("../../apps/stylebook/public/index.html")),
-        "/design/viewer.css" => ("text/css; charset=utf-8", include_str!("../../apps/stylebook/public/viewer.css")),
-        "/design/concepts.mjs" => ("text/javascript; charset=utf-8", include_str!("../../apps/stylebook/public/concepts.mjs")),
-        "/design/chart.mjs" => ("text/javascript; charset=utf-8", include_str!("../../apps/stylebook/public/chart.mjs")),
-        "/design/viewer.mjs" => ("text/javascript; charset=utf-8", include_str!("../../apps/stylebook/public/viewer.mjs")),
-        "/design/imp-mark.svg" => ("image/svg+xml", include_str!("../../apps/stylebook/public/imp-mark.svg")),
-        "/design/chart-dark.svg" => ("image/svg+xml", include_str!("../../apps/stylebook/public/chart-dark.svg")),
-        "/design/chart-light.svg" => ("image/svg+xml", include_str!("../../apps/stylebook/public/chart-light.svg")),
+        "/hex/" => ("text/html; charset=utf-8", include_str!("../../apps/stylebook/public/index.html")),
+        "/hex/viewer.css" => ("text/css; charset=utf-8", include_str!("../../apps/stylebook/public/viewer.css")),
+        "/hex/viewer.mjs" => ("text/javascript; charset=utf-8", include_str!("../../apps/stylebook/public/viewer.mjs")),
+        "/hex/imp-mark.svg" => ("image/svg+xml", include_str!("../../apps/stylebook/public/imp-mark.svg")),
+        "/hex/chart-dark.svg" => ("image/svg+xml", include_str!("../../apps/stylebook/public/chart-dark.svg")),
+        "/hex/chart-light.svg" => ("image/svg+xml", include_str!("../../apps/stylebook/public/chart-light.svg")),
         _ => return None,
     };
     Some(typed(Status::OK, mime, body))
@@ -515,7 +453,7 @@ mod tests {
     fn version_and_static_paths_are_distinct() {
         assert_eq!(route("/toy"), Some(Route::Redirect));
         assert_eq!(route("/toy/v/2"), Some(Route::Redirect));
-        assert_eq!(route("/toy/v/2/main.mjs"), Some(Route::Site { slug: "toy", version: Some(2), file: "main.mjs" }));
+        assert_eq!(route("/toy/v/2/main.mjs"), Some(Route::File { slug: "toy", version: Some(2), file: "main.mjs" }));
         assert_eq!(route("/toy/_imp/state"), Some(Route::State { slug: "toy" }));
         for path in ["/toy/v/../../x", "/toy/../x", "/toy/%2e/x", "/toy/v/0/", "//toy", "/toy/_imp/state/"] {
             assert_eq!(route(path), None, "{path}");

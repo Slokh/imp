@@ -36,19 +36,8 @@ const INSTRUCTIONS: &str = include_str!("instructions.md");
 /// The instructions with what this deployment runs on, set once when the runtime starts.
 static FULL_INSTRUCTIONS: std::sync::OnceLock<String> = std::sync::OnceLock::new();
 
-/// A replay's candidate instructions, used in place of instructions.md.
-static CANDIDATE: std::sync::OnceLock<String> = std::sync::OnceLock::new();
-
-pub fn use_instructions(text: String) {
-    let _ = CANDIDATE.set(text);
-}
-
 fn instructions() -> &'static str {
-    FULL_INSTRUCTIONS.get().map_or(base(), String::as_str)
-}
-
-fn base() -> &'static str {
-    CANDIDATE.get().map_or(INSTRUCTIONS, String::as_str)
+    FULL_INSTRUCTIONS.get().map_or(INSTRUCTIONS, String::as_str)
 }
 
 /// What you run on, so questions about your models and costs get real answers.
@@ -285,8 +274,8 @@ const IN_FLIGHT: usize = 128;
 /// shorter yield makes the model spend whole calls on `wait` with nothing to read.
 const CELL_YIELD: Duration = Duration::from_secs(90);
 const CELL_GUARD: CellGuard = CellGuard { calls_per_tool: 2_000, refused_before_stop: 50, failing_streak: 10, failing_stall: Duration::from_secs(600) };
-pub async fn runtime(app: &Arc<App>, schema_suffix: &str) -> Result<(Nanocode, SessionStore), String> {
-    let store = crate::postgres::sessions(&app.config.database_url, schema_suffix).await?;
+pub async fn runtime(app: &Arc<App>) -> Result<(Nanocode, SessionStore), String> {
+    let store = crate::postgres::sessions(&app.config.database_url).await?;
     let runtime = build(app, &store, &app.config.model).await?;
     Ok((runtime, store))
 }
@@ -341,7 +330,7 @@ async fn build(app: &Arc<App>, store: &SessionStore, model: &Model) -> Result<Na
         .durability(store.clone())
         .instructions({
             let image_model = app.images.as_ref().map(|images| images.model().to_owned());
-            let full = format!("{}\n{}\n", base(), about(&app.config, image_model.as_deref()));
+            let full = format!("{}\n{}\n", INSTRUCTIONS, about(&app.config, image_model.as_deref()));
             FULL_INSTRUCTIONS.get_or_init(|| full).as_str()
         })
         .tools_factory(move |handle| session_tools(&factory_app, handle.session_id()));
@@ -454,14 +443,6 @@ pub fn session_id(channel: Id, thread: &str, model: &str, generation: u32) -> St
     let bits = (hash & !(0xf_u128 << 76) & !(0x3_u128 << 62)) | (0x7_u128 << 76) | (0x2_u128 << 62);
     let hex = format!("{bits:032x}");
     format!("{}-{}-{}-{}-{}", &hex[..8], &hex[8..12], &hex[12..16], &hex[16..20], &hex[20..])
-}
-
-pub fn channel_of(session: &str) -> Option<Id> {
-    session.strip_prefix("imp-")?.split('-').next()?.parse().ok()
-}
-
-pub fn thread_of(session: &str) -> Option<&str> {
-    session.strip_prefix("imp-")?.split('-').nth(1)
 }
 
 /// The message a reply chain starts from: the oldest archived ancestor, or the
@@ -647,7 +628,7 @@ impl Agents {
         }
         let stickers: Vec<String> = message.sticker_items.iter().map(|sticker| sticker.id.to_string()).collect();
         let said = [crate::memory::Said::new(&target.content, &stickers)];
-        lines.extend(crate::attention::recall(&self.app, channel, &session, &target.author_id, &said).await);
+        lines.extend(crate::attention::recall(&self.app, channel, &target.author_id, &said).await);
         lines.push(note.to_owned());
         let turn =
             PendingTurn { channel_id: channel.to_string(), images, prompt: lines.join("\n"), request_id: format!("a{id}"), thread_id: thread.to_owned() };
@@ -811,7 +792,7 @@ impl Agents {
                 }
             };
             let guild = self.app.cache().guild_of(channel).map(|guild| guild.id);
-            let site = if self.app.sites.get().is_some()
+            let imprint = if self.app.imprints.get().is_some()
                 && menu::form(&turn.request_id).is_none()
                 && let Some(request) = menu::answers(&turn.request_id)
                 && let Some(guild) = guild
@@ -820,8 +801,10 @@ impl Agents {
             } else {
                 None
             };
-            let buttons = match (&failed, &offer, site) {
-                (_, _, Some(site)) => Buttons::Row(actions::open_site_row(&site, guild.is_some_and(|guild| crate::sites::arcade::available(&self.app, guild)))),
+            let buttons = match (&failed, &offer, imprint) {
+                (_, _, Some(imprint)) => {
+                    Buttons::Row(actions::open_row(&imprint, guild.is_some_and(|guild| crate::imprints::launcher::available(&self.app, guild))))
+                }
                 (Some(_), _, None) => Buttons::Failed,
                 (None, Some(offer), None) => Buttons::Row(actions::offer_row(offer)),
                 (None, None, None) if library => Buttons::Library,
@@ -894,48 +877,6 @@ impl Agents {
         crate::log(json!({ "event": "schedule.stopped", "schedule": schedule, "failures": failures, "told": told }));
     }
 
-    /// Runs a past turn again in a fresh session and returns the reply without posting it
-    /// (replay.rs). The chain above it is shown first, since its own prompt may carry only what was new.
-    pub async fn replay(self: &Arc<Self>, turn: &PendingTurn, run: &str, attempt: u32) -> Result<String, String> {
-        let channel: Id = turn.channel_id.parse().map_err(|_| "bad channel id")?;
-        // Each run and attempt gets its own session, so a rerun never reopens an earlier one's history.
-        let thread = format!("replay{}r{}a{attempt}", turn.request_id, fingerprint(run));
-        let session = session_id(channel, &thread, self.app.config.model.id(), 0);
-        self.app.place(&session, channel, &thread);
-        let sent = self.app.db().message(&turn.request_id).await?.map(|message| message.created_at);
-        if let Some(sent) = sent {
-            self.app.set_replay_time(&session, sent);
-        }
-        // Delivered turns keep no prompt, so it's built again from the archive as a first turn
-        // would see it: the channel's recent messages and the chain above, then the message.
-        let db = self.app.db();
-        let message = db.message(&turn.request_id).await?.ok_or("the message is no longer archived")?;
-        let ancestors = match message.reply_to.as_deref() {
-            Some(parent) => db.ancestors(parent).await.unwrap_or_default(),
-            None => Vec::new(),
-        };
-        let limit = self.app.config.context_messages;
-        let recent = db.recent(&turn.channel_id, None, Some(message.created_at), limit).await.unwrap_or_default();
-        let me = self.app.cache().me.map(|id| id.to_string()).unwrap_or_default();
-        let chat = context(recent, &ancestors, None, &me, limit);
-        let (mut lines, zone) = self.header(channel, &session, &message.author_id).await;
-        lines.extend(chat.iter().map(|entry| text::render(entry, "chat")));
-        lines.push(text::render_in(&message, "message", Some(&zone)));
-        let mut said = vec![crate::memory::Said::new(&message.content, &[])];
-        said.extend(ancestors.first().map(|parent| crate::memory::Said::new(&parent.content, &[])));
-        lines.extend(crate::attention::recall(&self.app, channel, &session, &message.author_id, &said).await);
-        let replayed = PendingTurn { prompt: lines.join("\n"), ..turn.clone() };
-        let running = Mutex::new(Running::default());
-        let mut live = None;
-        let key = format!("{}.{}", turn.request_id, &session[session.len().saturating_sub(8)..]);
-        let outcome = self.run(&self.runtime, &session, &key, &replayed, &mut live, &running).await;
-        if let Some(open) = live {
-            let _ = open.agent.shutdown().await;
-        }
-        self.app.forget_workspace(&session);
-        outcome.map(|done| done.text)
-    }
-
     /// Answers a turn in a fresh session after its own can't go on: the chain moves to a new
     /// generation, so later turns start fresh too. A refused turn runs on the fallback model when
     /// one is set, an overloaded one on the same model through OpenRouter, and a session that won't
@@ -963,7 +904,7 @@ impl Agents {
     }
 
     /// Runs one attempt at a turn. `key` is the attempt's durable request id: nanocode keys a
-    /// request by it across the store, so a retry, a fresh session or a replay needs its own.
+    /// request by it across the store, so a retry or a fresh session needs its own.
     async fn run(
         self: &Arc<Self>,
         runtime: &Nanocode,
@@ -1014,10 +955,7 @@ impl Agents {
         .await;
         let spent = self.app.web.take_spent(session);
         let cost = seen.cost.as_ref().and_then(Value::as_f64).or(seen.priced);
-        // A replay reruns real turns: its cost counts toward the replay's cap and must not overwrite theirs.
-        if self.app.config.dry {
-            *self.app.replay_usd.lock().expect("replay usd lock") += cost.unwrap_or(crate::replay::UNPRICED_USD) + spent;
-        } else if cost.is_some() || spent > 0.0 {
+        if cost.is_some() || spent > 0.0 {
             let tools = seen.tools.join(",");
             if let Err(error) = self.app.db().cost_turn(&turn.request_id, cost, spent, &tools).await {
                 crate::log(json!({ "event": "turn.cost_unsaved", "request": turn.request_id, "error": error }));
@@ -1549,7 +1487,7 @@ impl Agents {
         let stickers = |message: &DiscordMessage| message.sticker_items.iter().map(|sticker| sticker.id.to_string()).collect::<Vec<_>>();
         let mut said = vec![crate::memory::Said::new(&stored.content, &stickers(message))];
         said.extend(message.referenced_message.as_deref().map(|parent| crate::memory::Said::new(&parent.content, &stickers(parent))));
-        lines.extend(crate::attention::recall(&self.app, channel, key, &stored.author_id, &said).await);
+        lines.extend(crate::attention::recall(&self.app, channel, &stored.author_id, &said).await);
         (lines.join("\n"), images)
     }
 
@@ -1944,14 +1882,11 @@ mod tests {
     }
 
     #[test]
-    fn session_ids_carry_their_channel_and_thread() {
+    fn session_ids_differ_by_thread_model_and_generation() {
         let session = session_id(1234, "99", "claude-opus-5-5", 0);
-        assert_eq!(channel_of(&session), Some(1234));
-        assert_eq!(thread_of(&session), Some("99"));
         assert_ne!(session, session_id(1234, "100", "claude-opus-5-5", 0));
         assert_ne!(session, session_id(1234, "99", "google/gemini-4-neon", 0));
         assert_ne!(session, session_id(1234, "99", "claude-opus-5-5", 1));
-        assert_eq!(thread_of(&session_id(1234, "99", "claude-opus-5-5", 2)), Some("99"));
     }
 
     #[test]

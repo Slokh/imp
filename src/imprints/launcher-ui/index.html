@@ -4,7 +4,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>imp</title>
 <link rel="stylesheet" href="/imp.css">
-<link rel="stylesheet" href="/arcade.css">
+<link rel="stylesheet" href="/launcher.css">
 <body class="imp-ui">
 <main id="activity">
   <section id="home" hidden aria-labelledby="server-name">
@@ -26,7 +26,7 @@
     <p id="status" role="status">Opening…</p>
     <a id="sign-in" class="imp-button" href="/login" aria-describedby="status" hidden>Continue</a>
   </section>
-  <iframe id="game" title="Game or app" sandbox="allow-scripts allow-pointer-lock" hidden></iframe>
+  <iframe id="imprint" title="Imprint" sandbox="allow-scripts allow-pointer-lock" hidden></iframe>
   <nav id="dock" aria-label="Navigation" hidden></nav>
 </main>
 <dialog id="share-preview" aria-labelledby="share-title" aria-describedby="share-channel">
@@ -42,6 +42,6 @@
     </div>
   </div>
 </dialog>
-<script type="module" src="/arcade.mjs"></script>
+<script type="module" src="/launcher.mjs"></script>
 </body>
 </html>

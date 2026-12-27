@@ -1,4 +1,4 @@
-//! Only the trusted launcher gets a chat share token. The game itself can only ask to show a preview.
+//! Only the trusted launcher gets a chat share token. The Imprint itself can only ask to show a preview.
 
 use nanocode_executor::timeout;
 use nanocode_http::{
@@ -10,14 +10,14 @@ use serde_json::{Value, json};
 
 use super::{
     TIMEOUT,
-    card::{Card, Input},
-    failure, json_reply, opaque, read_json, site_id,
+    card::{Card, Fields},
+    failure, imprint_id, json_reply, opaque, read_json,
 };
 use crate::{
     agent::now,
     app::App,
     discord::Id,
-    sites::{GRANT_SECONDS, Sites},
+    imprints::{GRANT_SECONDS, Imprints},
 };
 
 const CONTEXT: &str = "imp activity share v1";
@@ -26,22 +26,22 @@ pub(super) fn valid_instance(id: &str) -> bool {
     (1..=160).contains(&id.len()) && opaque(id)
 }
 
-pub(super) fn token(sites: &Sites, site: &str, user: Id, instance: &str, now: i64) -> String {
-    sites.sign(CONTEXT, &format!("{site}.{user}.{instance}"), now + GRANT_SECONDS)
+pub(super) fn token(imprints: &Imprints, imprint: &str, user: Id, instance: &str, now: i64) -> String {
+    imprints.sign(CONTEXT, &format!("{imprint}.{user}.{instance}"), now + GRANT_SECONDS)
 }
 
-fn verify<'a>(sites: &Sites, value: &'a str, now: i64) -> Option<(&'a str, Id, &'a str)> {
-    let (site, rest) = sites.verify(CONTEXT, value, now)?.split_once('.')?;
+fn verify<'a>(imprints: &Imprints, value: &'a str, now: i64) -> Option<(&'a str, Id, &'a str)> {
+    let (imprint, rest) = imprints.verify(CONTEXT, value, now)?.split_once('.')?;
     let (user, instance) = rest.split_once('.')?;
     let user = user.parse().ok()?;
-    (site_id(site) && valid_instance(instance)).then_some((site, user, instance))
+    (imprint_id(imprint) && valid_instance(instance)).then_some((imprint, user, instance))
 }
 
 #[derive(Deserialize)]
 #[serde(tag = "action", rename_all = "lowercase", deny_unknown_fields)]
 enum Share {
-    Preview { token: String, message: Option<Input> },
-    Post { token: String, channel: String, message: Input, nonce: String },
+    Preview { token: String, message: Option<Fields> },
+    Post { token: String, channel: String, message: Fields, nonce: String },
 }
 
 /// Resolve the destination from Discord, never from a channel selected by a published page.
@@ -58,7 +58,7 @@ pub(super) fn destination(activity: &Value, application: Id, guild: Id, user: Id
     location["channel_id"].as_str()?.parse().ok()
 }
 
-pub(super) async fn request(app: &App, sites: &Sites, application: Id, guild: Id, body: Incoming) -> Result<Reply, String> {
+pub(super) async fn request(app: &App, imprints: &Imprints, application: Id, guild: Id, body: Incoming) -> Result<Reply, String> {
     let share: Share = match read_json(body).await {
         Ok(share) => share,
         Err(status) => return Ok(failure(status, "Invalid share request.")),
@@ -67,7 +67,7 @@ pub(super) async fn request(app: &App, sites: &Sites, application: Id, guild: Id
         Share::Preview { token, .. } | Share::Post { token, .. } => token,
     };
     let at = now();
-    let Some((game, user, instance)) = verify(sites, token, at / 1000) else {
+    let Some((id, user, instance)) = verify(imprints, token, at / 1000) else {
         return Ok(failure(Status::UNAUTHORIZED, "Reopen the Activity in Discord to share."));
     };
     let Ok(Ok(activity)) = timeout(TIMEOUT, app.rest.activity_instance(application, instance)).await else {
@@ -86,12 +86,12 @@ pub(super) async fn request(app: &App, sites: &Sites, application: Id, guild: Id
     }) else {
         return Ok(failure(Status::FORBIDDEN, "Can't post in this channel."));
     };
-    let Some(site) = app.db().site_open(&guild.to_string(), game).await?.filter(|site| site.activity && !site.hub_redirect) else {
+    let Some(imprint) = app.db().imprint_open(&guild.to_string(), id).await?.filter(|imprint| imprint.activity) else {
         return Ok(failure(Status::NOT_FOUND, "That Imprint isn't available."));
     };
     let (confirmed, nonce, message) = match share {
         Share::Preview { message, .. } => {
-            let card = match Card::read(app.db(), &site, message).await {
+            let card = match Card::read(app.db(), &imprint, message).await {
                 Ok(card) => card,
                 Err(status) => return Ok(failure(status, "Use a short headline, detail, and an optional published image.")),
             };
@@ -108,7 +108,7 @@ pub(super) async fn request(app: &App, sites: &Sites, application: Id, guild: Id
     if nonce.len() != 22 || !opaque(&nonce) {
         return Ok(failure(Status::BAD_REQUEST, "Preview the share again."));
     }
-    let card = match Card::read(app.db(), &site, Some(message)).await {
+    let card = match Card::read(app.db(), &imprint, Some(message)).await {
         Ok(card) => card,
         Err(status) => return Ok(failure(status, "Use a short headline, detail, and an optional published image.")),
     };
@@ -118,10 +118,10 @@ pub(super) async fn request(app: &App, sites: &Sites, application: Id, guild: Id
     if member["pending"] == true || member["communication_disabled_until"].as_str().and_then(crate::text::parse_time).is_some_and(|until| until > at) {
         return Ok(failure(Status::FORBIDDEN, "You can't post in this channel right now."));
     }
-    if !app.allow_arcade_share(user, at) {
+    if !app.allow_share(user, at) {
         return Ok(failure(Status::TOO_MANY_REQUESTS, "Wait a moment before sharing again."));
     }
-    let payload = card.discord(&site, Some(user), &nonce);
+    let payload = card.discord(&imprint, Some(user), &nonce);
     if !matches!(timeout(TIMEOUT, app.rest.send(channel, &payload, &[])).await, Ok(Ok(_))) {
         return Ok(failure(Status::BAD_GATEWAY, "Couldn't confirm that Discord posted the card. Check the channel before trying again."));
     }

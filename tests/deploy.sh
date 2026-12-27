@@ -34,7 +34,7 @@ openssl() {
   esac
 }
 python3() {
-  [[ "$1" == scripts/cloudflare-sites.py ]]
+  [[ "$1" == scripts/cloudflare.py ]]
   echo fixture-token
 }
 kubectl_fixture() {
@@ -47,7 +47,7 @@ kubectl_fixture() {
       if [[ "$*" == *'-f -'* ]]; then
         local secret
         secret=$(cat)
-        if [[ "$secret" == imp-arcade ]]; then
+        if [[ "$secret" == imp-activity ]]; then
           [[ "$*" == *"-o jsonpath={.metadata.resourceVersion}"* ]] || return 1
           printf '%s' "$REVISION"
         fi
@@ -60,14 +60,14 @@ kubectl_fixture() {
   esac
 }
 export -f aws openssl python3 kubectl_fixture
-export IMP_NAMESPACE=sample IMP_INSTANCE=fixture DST=registry.example/imp:fixture
+export IMP_NAMESPACE=sample IMP_INSTANCE=fixture DST=registry.example/imp:fixture IMP_MAINTAINER=456
 unset work
 for guild in '' 123; do
-  export IMP_ARCADE_GUILD=$guild IMP_DISCORD_CLIENT_SECRET=${guild:+fixture-secret}
+  export IMP_ACTIVITY_GUILD=$guild IMP_DISCORD_CLIENT_SECRET=${guild:+fixture-secret}
   export COMMANDS="$temp/commands-${guild:-disabled}"
-  bash scripts/deploy-sites.sh >/dev/null
+  bash scripts/deploy.sh >/dev/null
   bash -n "$COMMANDS"
-  grep -Fq 'work=/run/imp-sites-deploy/fixture-key' "$COMMANDS"
+  grep -Fq 'work=/run/imp-deploy/fixture-key' "$COMMANDS"
   test "$(grep -Fc -- '-decrypt -inkey "$work/key"' "$COMMANDS")" = 2
 done
 
@@ -83,13 +83,14 @@ apply_fixture() {
 }
 
 apply_fixture disabled ''
-grep -Fqx '        imp.house/arcade-config: "disabled"' "$ROLLOUT/applied.yaml"
+grep -Fqx '        imp.house/activity-config: "disabled"' "$ROLLOUT/applied.yaml"
+grep -Fqx '              value: "456"' "$ROLLOUT/applied.yaml"
 apply_fixture 123 42
-grep -Fqx '        imp.house/arcade-config: "42"' "$ROLLOUT/applied.yaml"
+grep -Fqx '        imp.house/activity-config: "42"' "$ROLLOUT/applied.yaml"
 apply_fixture 123 43
-grep -Fqx '        imp.house/arcade-config: "43"' "$ROLLOUT/applied.yaml"
+grep -Fqx '        imp.house/activity-config: "43"' "$ROLLOUT/applied.yaml"
 if apply_fixture 123 '' 2>/dev/null; then
-  echo 'Applied an Arcade rollout with no configuration version' >&2
+  echo 'Applied an Activity rollout with no configuration version' >&2
   exit 1
 fi
 test ! -e "$ROLLOUT/applied.yaml"
