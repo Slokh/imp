@@ -92,42 +92,19 @@ pub struct PendingTurn {
 
 pub type Result<T> = std::result::Result<T, String>;
 
-/// Moves a database from before rows named their server to the tables below, once. Drop it when production has run it.
-/// What can't be placed in a server goes; sessions, generations, Mercator runs and memory uses start over.
-const UPGRADE: &str = "DO $$
+/// Empties a database from before rows named their server, once, so the tables below start fresh. Drop it when production has run it.
+const RESET: &str = "DO $$
+DECLARE app TEXT := current_schema();
 BEGIN
-  IF NOT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = current_schema() AND table_name = 'sessions' AND column_name = 'channel_id') THEN
-    RETURN;
+  IF EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = app AND table_name = 'sessions' AND column_name = 'channel_id') THEN
+    DROP SCHEMA IF EXISTS discord, nanocode, workspaces CASCADE;
+    EXECUTE format('DROP SCHEMA %I CASCADE', app);
+    EXECUTE format('CREATE SCHEMA %I', app);
   END IF;
-  CREATE TEMP TABLE homes ON COMMIT DROP AS
-    SELECT id AS channel_id, guild_id FROM channels
-    UNION SELECT DISTINCT channel_id, guild_id FROM messages WHERE guild_id IS NOT NULL AND channel_id NOT IN (SELECT id FROM channels);
-  UPDATE messages m SET guild_id = h.guild_id FROM homes h WHERE h.channel_id = m.channel_id AND m.guild_id IS NULL;
-  DELETE FROM messages WHERE guild_id IS NULL;
-  ALTER TABLE messages ALTER COLUMN guild_id SET NOT NULL;
-  ALTER TABLE turns ADD COLUMN guild_id TEXT;
-  UPDATE turns t SET guild_id = h.guild_id FROM homes h WHERE h.channel_id = t.channel_id;
-  DELETE FROM turns WHERE guild_id IS NULL;
-  ALTER TABLE turns ALTER COLUMN guild_id SET NOT NULL;
-  ALTER TABLE feedback ADD COLUMN guild_id TEXT;
-  UPDATE feedback f SET guild_id = h.guild_id FROM homes h WHERE h.channel_id = f.channel_id;
-  DELETE FROM feedback WHERE guild_id IS NULL;
-  ALTER TABLE feedback ALTER COLUMN guild_id SET NOT NULL;
-  ALTER TABLE zones RENAME TO old_zones;
-  CREATE TABLE zones (guild_id TEXT NOT NULL, user_id TEXT NOT NULL, zone TEXT NOT NULL, source TEXT NOT NULL, updated_at BIGINT NOT NULL, PRIMARY KEY (guild_id, user_id));
-  INSERT INTO zones SELECT DISTINCT m.guild_id, z.user_id, z.zone, z.source, z.updated_at FROM old_zones z JOIN messages m ON m.author_id = z.user_id;
-  CREATE TABLE servers (guild_id TEXT PRIMARY KEY, ambient TEXT NOT NULL DEFAULT '', ambient_paused TEXT NOT NULL DEFAULT '');
-  INSERT INTO servers (guild_id, ambient)
-    SELECT coalesce(h.guild_id, substr(split_part(entry, ':', 1), 2)),
-           string_agg(CASE WHEN entry LIKE '*%' THEN '*:' || split_part(entry, ':', 2) ELSE entry END, ' ')
-    FROM settings, unnest(string_to_array(value, ' ')) entry LEFT JOIN homes h ON h.channel_id = split_part(entry, ':', 1)
-    WHERE key = 'ambient' AND (h.guild_id IS NOT NULL OR entry LIKE '*%') GROUP BY 1;
-  DELETE FROM settings WHERE key IN ('ambient', 'ambient_paused');
-  DROP TABLE old_zones, sessions, generations, mercator_runs, memory_uses;
 END $$";
 
 const SCHEMA: &[&str] = &[
-    UPGRADE,
+    RESET,
     "CREATE TABLE IF NOT EXISTS messages (
        id TEXT PRIMARY KEY,
        guild_id TEXT NOT NULL,
