@@ -46,7 +46,7 @@ ssm() {
   local parameters id status
   parameters=$(jq -cn --arg c "$1" '{commands: [$c], executionTimeout: ["600"]}')
   id=$(aws ssm send-command --instance-ids "$instance" --document-name AWS-RunShellScript \
-    --comment "imp debugging" --timeout-seconds 600 --parameters "$parameters" --query Command.CommandId --output text)
+    --comment "imp debugging" --timeout-seconds 600 --parameters "$parameters" --query Command.CommandId --output text) || return 1
   status=Pending
   for _ in $(seq 1 200); do
     status=$(aws ssm get-command-invocation --command-id "$id" --instance-id "$instance" --query Status --output text 2>/dev/null || echo Pending)

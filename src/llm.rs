@@ -1,7 +1,7 @@
 //! One-off calls to the model imp runs on, on that model's own provider: Anthropic's Messages
 //! API for Claude, Gemini's API for Gemini, OpenAI's Responses API for GPT and OpenRouter's chat
 //! API for any other model. Web
-//! search, page reads, the archive readers and replay's judge all go through here, so a turn
+//! search, page reads and the archive readers all go through here, so a turn
 //! never pays a second model and switching models switches all of them.
 
 use std::{collections::HashMap, sync::OnceLock, time::Duration};
@@ -160,14 +160,19 @@ async fn claude(config: &Config, client: &Client, model: &str, ask: &Ask<'_>) ->
     Ok(out)
 }
 
+/// Google's search takes its domain limit in the query.
+fn google_sites(domains: &[String]) -> String {
+    let sites: Vec<String> = domains.iter().map(|domain| format!("site:{domain}")).collect();
+    sites.join(" OR ")
+}
+
 async fn gemini(config: &Config, client: &Client, model: &str, ask: &Ask<'_>) -> Result<Reply, String> {
     let key = config.gemini_key.as_deref().ok_or("GEMINI_API_KEY is required for a Gemini model")?;
     let mut user = ask.user.clone();
     let tools = match &ask.web {
         Some(Web::Search { domains }) => {
             if !domains.is_empty() {
-                let sites: Vec<String> = domains.iter().map(|domain| format!("site:{domain}")).collect();
-                user = format!("{user}\n\nSearch only these sites: {}", sites.join(" OR "));
+                user = format!("{user}\n\nSearch only these sites: {}", google_sites(domains));
             }
             json!([{ "google_search": {} }])
         }
@@ -496,6 +501,11 @@ mod tests {
         assert_eq!(Model::parse("claude-opus-5-6"), Ok(Model::ClaudeId("claude-opus-5-6".into())));
         assert!(Model::parse("gpt-x").is_ok() && Model::parse("nonsense").is_err());
         assert_eq!(route(Model::OpenRouter("x-ai/grok-4.7".into()), true, true), Model::OpenRouter("x-ai/grok-4.7".into()));
+    }
+
+    #[test]
+    fn a_gemini_search_is_limited_with_googles_site_operator() {
+        assert_eq!(google_sites(&["docs.rs".into(), "rust-lang.org".into()]), "site:docs.rs OR site:rust-lang.org");
     }
 
     fn listed() -> HashMap<String, Price> {

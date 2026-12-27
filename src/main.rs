@@ -11,6 +11,7 @@ mod discord;
 mod fetch;
 mod hangout;
 mod image;
+mod imprints;
 mod llm;
 mod memory;
 mod menu;
@@ -19,8 +20,6 @@ mod noticer;
 mod postgres;
 mod reader;
 mod render;
-mod replay;
-mod sites;
 mod sql_guard;
 mod text;
 mod tools;
@@ -93,18 +92,8 @@ fn main() -> std::process::ExitCode {
         };
     }
     let backfill = args.iter().any(|arg| arg == "--backfill");
-    let replay = match args.first().map(String::as_str) {
-        Some("replay") => match replay::Options::parse(&args[1..]) {
-            Ok(options) => Some(options),
-            Err(error) => {
-                log(json!({ "event": "fatal", "error": error }));
-                return std::process::ExitCode::FAILURE;
-            }
-        },
-        _ => None,
-    };
     let runtime = nanocode_executor::Builder::new_multi_thread().worker_threads(2).enable_all().build();
-    let outcome = runtime.map_err(|error| error.to_string()).and_then(|runtime| runtime.block_on(run(backfill, replay)));
+    let outcome = runtime.map_err(|error| error.to_string()).and_then(|runtime| runtime.block_on(run(backfill)));
     match outcome {
         Ok(()) => std::process::ExitCode::SUCCESS,
         Err(error) => {
@@ -123,7 +112,7 @@ async fn revise(args: &[String]) -> Result<Value, String> {
     let changes = std::io::read_to_string(std::io::stdin()).map_err(|error| error.to_string())?;
     let (sql, options) = postgres::app(&std::env::var("DATABASE_URL").map_err(|_| "Set DATABASE_URL")?).await?;
     let db = Db::open(sql, options).await?;
-    sites::revise(&db, server, slug, activity, &changes).await
+    imprints::revise(&db, server, slug, activity, &changes).await
 }
 
 async fn save_channels(app: &App, event: &DispatchEvent, created: Option<discord::Id>) {
@@ -144,21 +133,6 @@ async fn save_channels(app: &App, event: &DispatchEvent, created: Option<discord
     }
 }
 
-async fn save_reaction(app: &App, reaction: &twilight_model::gateway::GatewayReaction, added: bool) -> db::Reaction {
-    let saved = db::Reaction {
-        message_id: reaction.message_id.to_string(),
-        channel_id: reaction.channel_id.to_string(),
-        user_id: reaction.user_id.to_string(),
-        emoji: reaction_emoji(&reaction.emoji),
-        added,
-        at: agent::now(),
-    };
-    if let Err(error) = app.db().save_reaction(&saved).await {
-        log(json!({ "event": "reaction.unsaved", "message": saved.message_id, "error": error }));
-    }
-    saved
-}
-
 /// A reaction's emoji as text: the unicode emoji, or a custom one as <:name:id>.
 fn reaction_emoji(emoji: &twilight_model::channel::message::EmojiReactionType) -> String {
     use twilight_model::channel::message::EmojiReactionType;
@@ -168,14 +142,8 @@ fn reaction_emoji(emoji: &twilight_model::channel::message::EmojiReactionType) -
     }
 }
 
-async fn run(backfill: bool, mut replay: Option<replay::Options>) -> Result<(), String> {
-    if let Some(text) = replay.as_mut().and_then(|options| options.instructions.take()) {
-        agent::use_instructions(text);
-    }
-    // A replay reads like production but changes nothing: no schedules, triggers, catch-up or answers.
-    let quiet = backfill || replay.is_some();
+async fn run(backfill: bool) -> Result<(), String> {
     let mut config = Config::load(|name| std::env::var(name).ok())?;
-    config.dry = replay.is_some();
     let (sql, options) = postgres::app(&config.database_url).await?;
     let db = Db::open(sql, options).await?;
     // List prices for turns and calls whose provider reports tokens but no dollars, loaded before
@@ -194,9 +162,7 @@ async fn run(backfill: bool, mut replay: Option<replay::Options>) -> Result<(), 
         Some((backend, key, model)) => Some(image::Images::new(backend, key, model)?),
         None => None,
     };
-    // A replay keeps its sessions and workspaces apart, so it never touches production's.
-    let suffix = if replay.is_some() { "_replay" } else { "" };
-    let store = postgres::workspaces(&config.database_url, suffix).await?;
+    let store = postgres::workspaces(&config.database_url).await?;
     let web = web::Web::new(&config)?;
     let rest = Rest::new(&config.discord_token, &config.discord_api).map_err(|error| error.to_string())?;
     let token = config.discord_token.clone();
@@ -208,13 +174,12 @@ async fn run(backfill: bool, mut replay: Option<replay::Options>) -> Result<(), 
         nanocode_executor::spawn(keep_events(Arc::clone(&app), kept));
     }
     app.load_generations(app.db().generations().await?);
-    app.load_maintainer(app.db().setting("maintainer").await?);
     app.load_ambient(app.db().setting("ambient").await?);
     app.load_pauses(app.db().setting("ambient_paused").await?);
-    if !quiet && let Some(port) = app.config.sites_port {
-        let sites = sites::Sites::open(app.db()).await?;
-        let _ = app.sites.set(sites);
-        sites::listen(Arc::clone(&app), port).await?;
+    if !backfill && let Some(port) = app.config.web_port {
+        let imprints = imprints::Imprints::open(app.db()).await?;
+        let _ = app.imprints.set(imprints);
+        imprints::listen(Arc::clone(&app), port).await?;
     }
     if app.config.noticer_model.is_none() {
         log(json!({ "event": "noticer.off" }));
@@ -222,11 +187,11 @@ async fn run(backfill: bool, mut replay: Option<replay::Options>) -> Result<(), 
     if let Some(connected) = mercator::Mercator::new(&app.config, app.db().setting("mercator_oauth").await?)? {
         let _ = app.mercator.set(connected);
     }
-    let (runtime, sessions) = agent::runtime(&app, suffix).await?;
+    let (runtime, sessions) = agent::runtime(&app).await?;
     let fallback = agent::fallback(&app, &sessions).await?;
     let backup = agent::backup(&app, &sessions).await?;
     let agents = agent::Agents::new(Arc::clone(&app), (runtime, sessions), fallback, backup);
-    if !quiet {
+    if !backfill {
         agents.run_schedules();
     }
 
@@ -248,18 +213,17 @@ async fn run(backfill: bool, mut replay: Option<replay::Options>) -> Result<(), 
                 caught_up.clear();
                 log(json!({ "event": "ready", "user": ready.user.name, "guilds": ready.guilds.len() }));
                 // A fresh session starts with Discord's default presence: set the saved one again.
-                if replay.is_none()
-                    && let Ok(Some(presence)) = app.db().setting("presence").await
+                if let Ok(Some(presence)) = app.db().setting("presence").await
                     && let Ok(presence) = serde_json::from_str::<Value>(&presence)
                 {
                     let _ = app.gateway.send(json!({ "op": 3, "d": presence }));
                 }
                 let emojis_app = Arc::clone(&app);
                 let application = ready.application.id.get();
-                if !quiet {
+                if !backfill {
                     let app = Arc::clone(&app);
                     nanocode_executor::spawn(async move {
-                        let commands = actions::commands(app.sites.get().is_some());
+                        let commands = actions::commands(app.imprints.get().is_some());
                         if let Err(error) = app.rest.register_commands(application, &commands).await {
                             log(json!({ "event": "commands.unregistered", "error": error.to_string() }));
                         }
@@ -281,10 +245,10 @@ async fn run(backfill: bool, mut replay: Option<replay::Options>) -> Result<(), 
                     (cache.convert(message), cache.addresses_me(message))
                 };
                 let _ = app.db().save_message(&stored).await;
-                if addressed && !quiet {
+                if addressed && !backfill {
                     agents.enqueue(message.0.clone());
                 }
-                if !quiet {
+                if !backfill {
                     let triggers = Arc::clone(&agents);
                     let stickers: Vec<String> = message.sticker_items.iter().map(|sticker| sticker.id.to_string()).collect();
                     nanocode_executor::spawn(async move {
@@ -294,7 +258,7 @@ async fn run(backfill: bool, mut replay: Option<replay::Options>) -> Result<(), 
                     });
                 }
             }
-            DispatchEvent::InteractionCreate(used) if !quiet => {
+            DispatchEvent::InteractionCreate(used) if !backfill => {
                 nanocode_executor::spawn(actions::on_interaction(Arc::clone(&agents), used.0.clone()));
             }
             DispatchEvent::MessageUpdate(message) if message.guild_id.is_some() => {
@@ -309,38 +273,28 @@ async fn run(backfill: bool, mut replay: Option<replay::Options>) -> Result<(), 
                     let _ = app.db().delete_message(&id.to_string()).await;
                 }
             }
-            // Kept as signals; one on something imp brought up or said on its own also says how it landed.
-            DispatchEvent::ReactionAdd(reaction) if reaction.guild_id.is_some() && !app.config.dry => {
-                let saved = save_reaction(&app, &reaction.0, true).await;
-                if let (false, Some(guild)) = (quiet, reaction.guild_id) {
+            // One on something imp brought up or said on its own says how it landed.
+            DispatchEvent::ReactionAdd(reaction) if !backfill => {
+                if let Some(guild) = reaction.guild_id {
                     let app = Arc::clone(&app);
+                    let added = attention::Reaction {
+                        message_id: reaction.message_id.to_string(),
+                        channel_id: reaction.channel_id.to_string(),
+                        user_id: reaction.user_id.to_string(),
+                        emoji: reaction_emoji(&reaction.emoji),
+                    };
                     nanocode_executor::spawn(async move {
                         let guild = guild.to_string();
-                        attention::on_reaction(&app, &saved, &guild).await;
-                        hangout::on_reaction(&app, &saved, &guild).await;
+                        attention::on_reaction(&app, &added, &guild).await;
+                        hangout::on_reaction(&app, &added, &guild).await;
                     });
                 }
             }
-            DispatchEvent::ReactionRemove(reaction) if reaction.guild_id.is_some() && !app.config.dry => drop(save_reaction(&app, &reaction.0, false).await),
             _ => {}
         }
 
         let Some(guild) = created else { continue };
         if !caught_up.insert(guild) {
-            continue;
-        }
-        if let Some(options) = replay.take() {
-            let (replay_app, replaying) = (Arc::clone(&app), Arc::clone(&agents));
-            nanocode_executor::spawn(async move {
-                let outcome = replay::run(replay_app, replaying, options).await;
-                if let Err(error) = &outcome {
-                    log(json!({ "event": "replay.failed", "error": error }));
-                }
-                std::process::exit(i32::from(outcome.is_err()));
-            });
-            continue;
-        }
-        if quiet && !backfill {
             continue;
         }
         if backfill {

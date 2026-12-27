@@ -60,8 +60,6 @@ pub struct Config {
     pub mercator_run_usd: f64,
     pub mercator_turn_usd: f64,
     pub mercator_day_usd: f64,
-    /// A replay: tools that would change something only say what they'd do (replay.rs).
-    pub dry: bool,
     /// Who maintains imp (a user id); the server owner when unset.
     pub maintainer: Option<u64>,
     /// The model a refused turn is retried on (another family), such as openai/gpt-6.3-astra.
@@ -71,8 +69,8 @@ pub struct Config {
     pub noticer_model: Option<Model>,
     /// The zone for people who have none set or guessed, such as America/New_York.
     pub time_zone: String,
-    pub sites_port: Option<u16>,
-    pub arcade_guild: Option<u64>,
+    pub web_port: Option<u16>,
+    pub activity_guild: Option<u64>,
     pub discord_client_secret: Option<String>,
 }
 
@@ -138,19 +136,21 @@ impl Config {
                 Some(model) => Some(Model::parse(&model).map_err(|error| format!("IMP_NOTICER_MODEL: {error}"))?),
                 None => Some(Model::parse(DEFAULT_NOTICER)?),
             },
-            maintainer: env("IMP_MAINTAINER").and_then(|id| id.trim().parse().ok()),
-            dry: false,
+            maintainer: match number("IMP_MAINTAINER", 0)? {
+                0 => None,
+                user => Some(user),
+            },
             mercator_oauth: env("MERCATOR_OAUTH").filter(|value| !value.is_empty()),
             mercator_run_usd: dollars("IMP_MERCATOR_RUN_USD", 0.50)?,
             mercator_turn_usd: dollars("IMP_MERCATOR_TURN_USD", 1.00)?,
             mercator_day_usd: dollars("IMP_MERCATOR_DAY_USD", 5.00)?,
             model: Model::parse(&env("IMP_MODEL").unwrap_or_else(|| "claude-haiku-5-5".to_owned())).map_err(|error| format!("IMP_MODEL: {error}"))?,
             time_zone: env("IMP_TIME_ZONE").filter(|zone| !zone.is_empty()).unwrap_or_else(|| "America/New_York".to_owned()),
-            sites_port: match number("IMP_SITES_PORT", 0)? {
+            web_port: match number("IMP_WEB_PORT", 0)? {
                 0 => None,
-                port => Some(u16::try_from(port).map_err(|_| "IMP_SITES_PORT must be at most 65535")?),
+                port => Some(u16::try_from(port).map_err(|_| "IMP_WEB_PORT must be at most 65535")?),
             },
-            arcade_guild: match number("IMP_ARCADE_GUILD", 0)? {
+            activity_guild: match number("IMP_ACTIVITY_GUILD", 0)? {
                 0 => None,
                 guild => Some(guild),
             },
@@ -198,7 +198,7 @@ mod tests {
     }
 
     #[test]
-    fn the_noticer_model_is_cheap_by_default_and_can_be_changed_or_off() {
+    fn optional_settings_have_defaults_and_a_bad_value_is_an_error() {
         let load = |extra: &'static [(&'static str, &'static str)]| {
             Config::load(move |name| match name {
                 "ANTHROPIC_API_KEY" => Some("k".into()),
@@ -210,6 +210,9 @@ mod tests {
         assert_eq!(load(&[]).unwrap().noticer_model, Some(Model::parse(DEFAULT_NOTICER).unwrap()));
         assert_eq!(load(&[("IMP_NOTICER_MODEL", "off")]).unwrap().noticer_model, None);
         assert!(load(&[("IMP_NOTICER_MODEL", "x-ai/grok-mini")]).is_err());
+        assert_eq!(load(&[("IMP_MAINTAINER", "")]).unwrap().maintainer, None);
+        assert_eq!(load(&[("IMP_MAINTAINER", "42")]).unwrap().maintainer, Some(42));
+        assert!(load(&[("IMP_MAINTAINER", "someone")]).is_err());
         assert_eq!(
             load(&[("OPENROUTER_API_KEY", "o"), ("IMP_NOTICER_MODEL", "x-ai/grok-mini")]).unwrap().noticer_model,
             Some(Model::OpenRouter("x-ai/grok-mini".into()))

@@ -71,22 +71,31 @@ async fn tire(app: &App, guild: &str, memory: &str, by: &str) -> Result<(), Stri
     Ok(())
 }
 
+/// A reaction someone added.
+pub struct Reaction {
+    pub message_id: String,
+    pub channel_id: String,
+    pub user_id: String,
+    /// A unicode emoji, or a custom one as <:name:id>.
+    pub emoji: String,
+}
+
 /// A reaction someone added: imp reacting with a memory's custom emoji uses it, and a 👎 or 😐 on
 /// imp's callback makes it join_only.
-pub async fn on_reaction(app: &App, reaction: &crate::db::Reaction, guild: &str) {
+pub async fn on_reaction(app: &App, reaction: &Reaction, guild: &str) {
     if let Err(error) = reacted(app, reaction, guild).await {
         crate::log(json!({ "event": "memory.untracked", "message": reaction.message_id, "error": error }));
     }
 }
 
-async fn reacted(app: &App, reaction: &crate::db::Reaction, guild: &str) -> Result<(), String> {
+async fn reacted(app: &App, reaction: &Reaction, guild: &str) -> Result<(), String> {
     let me = app.cache().me.map(|id| id.to_string()).unwrap_or_default();
     let db = app.db();
     if !me.is_empty() && reaction.user_id == me {
         let Some(memory::Alias::Id(id)) = memory::alias(&reaction.emoji) else { return Ok(()) };
         let memories = server_memories(app, guild).await?;
         for found in memory::with_id(&memories, &id) {
-            if db.save_use(&found.id, &reaction.channel_id, &reaction.message_id, "reaction", reaction.at).await? {
+            if db.save_use(&found.id, &reaction.channel_id, &reaction.message_id, "reaction", crate::agent::now()).await? {
                 crate::log(
                     json!({ "event": "memory.used", "memory": found.id, "channel": reaction.channel_id, "message": reaction.message_id, "how": "reaction" }),
                 );
@@ -103,8 +112,8 @@ async fn reacted(app: &App, reaction: &crate::db::Reaction, guild: &str) -> Resu
 }
 
 /// What a turn's prompt gets about memories: what the messages it answers refer to (memory.rs).
-pub async fn recall(app: &App, channel: Id, session: &str, asker: &str, said: &[Said]) -> Option<String> {
+pub async fn recall(app: &App, channel: Id, asker: &str, said: &[Said]) -> Option<String> {
     let readable = app.cache().readable(channel);
-    let memories = app.db().memories(&readable, app.replay_time(session).map_or(i64::MAX, |at| at + 1)).await.ok()?;
+    let memories = app.db().memories(&readable).await.ok()?;
     memory::references_note(&memory::referenced(&memories, said, asker))
 }

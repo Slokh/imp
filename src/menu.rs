@@ -109,7 +109,7 @@ fn read(custom_id: &str) -> Option<(Pick, Id, Vec<Id>)> {
     Some((pick, request, parts.filter_map(|id| id.parse().ok()).collect()))
 }
 
-/// Someone pressed a button under a reply, or picked from the menu replies used to have.
+/// Someone pressed a button under a reply.
 pub async fn on_pick(agents: &Arc<Agents>, used: &Used<'_>, reply: Id, custom_id: &str) {
     let app = used.app;
     let Some((pick, request, earlier)) = read(custom_id) else {

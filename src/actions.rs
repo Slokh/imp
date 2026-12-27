@@ -31,22 +31,19 @@ const WHEN: [(&str, &str); 5] =
     [("hour", "In an hour"), ("hours", "In 3 hours"), ("morning", "Tomorrow at 9 AM"), ("days", "In 3 days"), ("week", "In a week")];
 
 /// What imp adds to every message's Apps menu, and `/imp` for a server's admins.
-pub fn commands(sites: bool) -> Value {
+pub fn commands(imprints: bool) -> Value {
     let on_message = |name: &str| json!({ "name": name, "type": 3, "contexts": [0] });
     let mut commands = vec![on_message(ASK), on_message(REMIND)];
-    if sites {
+    if imprints {
         let word = |name: &str, description: &str, required: bool| {
             json!({
                 "name": name, "description": description, "type": 3, "required": required, "min_length": 1, "max_length": 40
             })
         };
-        let imprint = || word("imprint", "Its name in the link, like pocket-putt", true);
         commands.push(json!({ "name": "imp", "type": 1, "contexts": [0], "description": "Manage this server's Imprints", "options": [
             { "name": "address", "type": 1, "description": "Pick this server's web address", "options": [word("name", "The first part of name.imp.house", true)] },
             { "name": "delete", "type": 1, "description": "Delete an Imprint and everything saved in it",
-                "options": [imprint(), word("server", "Another server's address (imp's maintainer only)", false)] },
-            { "name": "redirect", "type": 1, "description": "Make an Imprint's link open the server library instead", "options": [imprint()] },
-            { "name": "undo-redirect", "type": 1, "description": "Make a redirected Imprint open normally again", "options": [imprint()] }
+                "options": [word("imprint", "Its name in the link, like pocket-putt", true), word("server", "Another server's address (imp's maintainer only)", false)] }
         ] }));
     }
     json!(commands)
@@ -83,14 +80,14 @@ fn button(style: u8, label: &str, custom_id: String) -> Value {
     json!({ "type": 2, "style": style, "label": label, "custom_id": custom_id })
 }
 
-pub fn open_site_row(site: &crate::sites::db::Site, activity_available: bool) -> Value {
-    let activity = site.activity && activity_available;
-    let link = json!({ "type": 2, "style": 5, "label": if activity { "Browser" } else { "Open" }, "url": crate::sites::url(site) });
-    if activity { row(&[button(1, "Play", format!("arcade:{}", site.id)), link]) } else { row(&[link]) }
+pub fn open_row(imprint: &crate::imprints::db::Imprint, activity_available: bool) -> Value {
+    let activity = imprint.activity && activity_available;
+    let link = json!({ "type": 2, "style": 5, "label": if activity { "Browser" } else { "Open" }, "url": crate::imprints::url(imprint) });
+    if activity { row(&[button(1, "Play", format!("play:{}", imprint.id)), link]) } else { row(&[link]) }
 }
 
-pub fn game_hub_row() -> Value {
-    row(&[button(1, "Games", "arcade:hub".into())])
+pub fn library_row() -> Value {
+    row(&[button(1, "Library", "library".into())])
 }
 
 fn row(buttons: &[Value]) -> Value {
@@ -203,7 +200,7 @@ pub async fn on_interaction(agents: Arc<Agents>, interaction: Interaction) {
         Some(InteractionData::ApplicationCommand(command)) if command.name == "imp" => {
             let admin = interaction.member.as_ref().and_then(|member| member.permissions).is_some_and(|p| p.contains(Permissions::ADMINISTRATOR))
                 || app.cache().guild(used.guild).is_some_and(|guild| guild.owner() == used.user);
-            manage_sites(&used, admin, command).await;
+            manage_imprints(&used, admin, command).await;
         }
         Some(InteractionData::ApplicationCommand(command)) => {
             let Some(target) = command.target_id else { return };
@@ -368,8 +365,8 @@ fn about(rest: &str) -> Option<(Made, Id, Id)> {
     Some((made, what.get(1..)?.parse().ok()?, asker.parse().ok()?))
 }
 
-async fn manage_sites(used: &Used<'_>, admin: bool, command: &CommandData) {
-    if used.app.sites.get().is_none() {
+async fn manage_imprints(used: &Used<'_>, admin: bool, command: &CommandData) {
+    if used.app.imprints.get().is_none() {
         return used.say("Imprints are off.").await;
     }
     let Some(action) = command.options.first() else { return };
@@ -377,7 +374,7 @@ async fn manage_sites(used: &Used<'_>, admin: bool, command: &CommandData) {
     // People may type a title, so "Pocket Putt" finds pocket-putt.
     let get = |name: &str| {
         options.iter().find(|option| option.name == name).and_then(|option| match &option.value {
-            CommandOptionValue::String(s) => Some(s.trim().to_lowercase().replace(' ', "-")).filter(|s| crate::sites::label(s)),
+            CommandOptionValue::String(s) => Some(s.trim().to_lowercase().replace(' ', "-")).filter(|s| crate::imprints::label(s)),
             _ => None,
         })
     };
@@ -389,35 +386,22 @@ async fn manage_sites(used: &Used<'_>, admin: bool, command: &CommandData) {
     let guild = used.guild.to_string();
     let said = match action.name.as_str() {
         "address" => {
-            let Some(name) = get("name").filter(|name| !matches!(name.as_str(), "www" | "admin" | "api" | "mail" | "status" | "arcade" | "open")) else {
+            let Some(name) = get("name").filter(|name| !matches!(name.as_str(), "www" | "admin" | "api" | "mail" | "status" | "open")) else {
                 return used.say("Pick another name, using only letters, numbers and hyphens.").await;
             };
-            match used.app.db().site_subdomain(&guild, &name).await {
-                Ok(()) => format!("This server's Imprints are now at https://{name}.imp.house. Old links still work."),
+            match used.app.db().set_imprint_address(&guild, &name).await {
+                Ok(()) => format!("This server's Imprints are now at https://{name}.imp.house. Links to the old address stop working."),
                 Err(_) => "I couldn't set that address. It may already be taken.".to_owned(),
             }
         }
-        "redirect" | "undo-redirect" => {
-            if !crate::sites::arcade::enabled(used.app) {
-                return used.say("The server library isn't enabled.").await;
-            }
-            let Some(site) = get("imprint") else { return used.say(NAME_IT).await };
-            let redirect = action.name == "redirect";
-            match used.app.db().site_hub_redirect(&guild, &site, redirect).await {
-                Ok(true) if redirect => format!("`{site}` now opens the server library. Its versions and saves are kept."),
-                Ok(true) => format!("`{site}` opens normally again."),
-                Ok(false) => "I couldn't find that Imprint.".to_owned(),
-                Err(_) => "I couldn't change that Imprint. Try again in a minute.".to_owned(),
-            }
-        }
         "delete" => {
-            let Some(site) = get("imprint") else { return used.say(NAME_IT).await };
+            let Some(imprint) = get("imprint") else { return used.say(NAME_IT).await };
             let server = get("server");
             if global && server.is_none() {
                 return used.say("Give the server's address, like the name in name.imp.house.").await;
             }
-            match used.app.db().site_delete(server.as_deref(), &guild, &site).await {
-                Ok(true) => format!("Deleted `{site}` and everything saved in it."),
+            match used.app.db().imprint_delete(server.as_deref(), &guild, &imprint).await {
+                Ok(true) => format!("Deleted `{imprint}` and everything saved in it."),
                 Ok(false) => "I couldn't find that Imprint.".to_owned(),
                 Err(_) => "I couldn't delete that Imprint. Try again in a minute.".to_owned(),
             }
@@ -430,32 +414,20 @@ async fn manage_sites(used: &Used<'_>, admin: bool, command: &CommandData) {
 async fn pressed(agents: &Arc<Agents>, used: &Used<'_>, message: Id, text: &str, custom_id: &str) {
     let (name, rest) = custom_id.split_once(':').unwrap_or((custom_id, ""));
     match name {
-        "arcade" => {
-            if !crate::sites::arcade::available(used.app, used.guild) {
-                return used.say("The game library isn't available.").await;
+        "play" | "library" => {
+            if !crate::imprints::launcher::available(used.app, used.guild) {
+                return used.say("The library isn't available.").await;
             }
-            let selected = if rest == "hub" {
-                "hub"
-            } else if crate::sites::arcade::site_id(rest)
-                && let Ok(Some(site)) = used.app.db().site_open(&used.guild.to_string(), rest).await
-                && (site.activity || site.hub_redirect)
+            let imprint = (name == "play").then(|| rest.to_owned());
+            if let Some(id) = &imprint
+                && !used.app.db().imprint_open(&used.guild.to_string(), id).await.is_ok_and(|imprint| imprint.is_some_and(|imprint| imprint.activity))
             {
-                if site.hub_redirect { "hub" } else { rest }
-            } else {
-                return used.say("That app isn't available.").await;
-            };
-            if !used.app.arcade_launch(used.user, selected) {
-                return used.say("Try opening the Imprint again in a moment.").await;
+                return used.say("That Imprint isn't available.").await;
+            }
+            if !used.app.launch(used.user, imprint) {
+                return used.say("Try opening it again in a moment.").await;
             }
             used.respond(&json!({ "type": 12 })).await;
-        }
-        "site" => {
-            let Some(sites) = used.app.sites.get() else { return used.say("Sites are off.").await };
-            let Ok(Some(site)) = used.app.db().site_open(&used.guild.to_string(), rest).await else {
-                return used.say("That site is no longer available.").await;
-            };
-            let open = row(&[json!({ "type": 2, "style": 5, "label": "Open", "url": sites.player_url(&site, used.user) })]);
-            used.respond(&json!({ "type": 4, "data": { "flags": PRIVATE, "components": [open] } })).await;
         }
         "snooze" | "done" => {
             let (when, person) = rest.split_once(':').unwrap_or(("", rest));

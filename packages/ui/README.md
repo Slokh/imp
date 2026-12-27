@@ -4,7 +4,7 @@ Threadlight is a tiny UI kit for tools, guides, games, and other things friends 
 
 ## Use the kit
 
-On an imp-published site:
+On an Imprint:
 
 ```html
 <link rel="stylesheet" href="/imp.css">
@@ -31,7 +31,7 @@ For a Discord Activity, serve the same CSS from the Activity's mapped origin, no
 
 ## SVGs, charts, and exported artifacts
 
-`tokens.json` is the portable source. Import `@imp/ui/tokens.json` in a workspace, or read `/imp-tokens.json` from an imp site. For an exported SVG, resolve a theme to literal colors: use `surface` for the fill, `ink` and `muted` for labels, and keys in `chart.category` for data. Set explicit width and height, label values directly, and add a title and description. Don't use remote fonts, external CSS, or CSS variables in the export. The viewer has an example generated from these same tokens.
+`tokens.json` is the portable source. Import `@imp/ui/tokens.json` in a workspace, or read `/imp-tokens.json` from an Imprint. For an exported SVG, resolve a theme to literal colors: use `surface` for the fill, `ink` and `muted` for labels, and keys in `chart.category` for data. Set explicit width and height, label values directly, and add a title and description. Don't use remote fonts, external CSS, or CSS variables in the export. The viewer has an example generated from these same tokens.
 
 ## Change the kit
 

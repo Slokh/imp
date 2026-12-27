@@ -28,8 +28,6 @@ serde_json = "1"
 twilight-model = "0.16"
 twilight-util = { version = "0.16", default-features = false, features = ["permission-calculator"] }
 
-[dev-dependencies]
-
 # nanocode builds its own forks of these crates; imp must build the same ones.
 [patch.crates-io]
 serde_derive = { git = "https://github.com/nanocodexyz/nanocode.git", rev = "19a57d3677e08781b19e47856f7f81ccc392cd3d" }

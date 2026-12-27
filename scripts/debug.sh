@@ -42,7 +42,7 @@ SELECT coalesce((
   SELECT id FROM nanocode.states WHERE id = '$1'
   UNION ALL
   (SELECT s.id FROM imp.turns t JOIN nanocode.states s
-     ON s.id ~ ('^imp-' || t.channel_id || '-' || coalesce(t.thread_id || '-', '') || '[0-9a-f]{8}\$')
+     ON s.id ~ ('^imp-' || t.channel_id || '-' || t.thread_id || '-[0-9a-f]{8}\$')
    WHERE t.request_id IN ('$1', 'a$1') ORDER BY s.ord DESC LIMIT 1)
   UNION ALL
   -- OpenRouter sessions have hashed UUID ids: find the one whose prompt holds the message.
@@ -235,7 +235,7 @@ WITH t AS (SELECT * FROM imp.turns WHERE created_at > $cut),
 replies AS (SELECT reply_to, string_agg(regexp_replace(content, '\s+', ' ', 'g'), ' ⏎ ' ORDER BY created_at) AS reply,
                    sum(coalesce(jsonb_array_length(attachments::jsonb), 0)) AS files
             FROM imp.messages WHERE bot AND created_at > $cut - 60000 AND reply_to IS NOT NULL GROUP BY reply_to)
-SELECT coalesce(t.thread_id, '-') AS chain, to_char(to_timestamp(t.created_at / 1000) AT TIME ZONE 'America/New_York', 'MM-DD HH24:MI') AS et,
+SELECT t.thread_id AS chain, to_char(to_timestamp(t.created_at / 1000) AT TIME ZONE 'America/New_York', 'MM-DD HH24:MI') AS et,
        coalesce(c.name, t.channel_id) AS channel, t.request_id, t.status, round(coalesce(t.cost_usd, 0)::numeric, 3) AS usd, coalesce(t.tools, '') AS tools,
        coalesce(m.author_name, CASE WHEN t.request_id LIKE 's%' THEN '(schedule)' END) AS who,
        left(coalesce(p.author_name || ': ' || regexp_replace(p.content, '\s+', ' ', 'g'), ''), 300) AS replied_to,
@@ -244,63 +244,8 @@ SELECT coalesce(t.thread_id, '-') AS chain, to_char(to_timestamp(t.created_at / 
        left(coalesce(t.error, ''), 200) AS error
 FROM t LEFT JOIN imp.messages m ON m.id = ltrim(split_part(t.request_id, '~', 1), 'a') LEFT JOIN imp.messages p ON p.id = m.reply_to
 LEFT JOIN replies r ON r.reply_to = ltrim(t.request_id, 'a') LEFT JOIN imp.channels c ON c.id = t.channel_id
-ORDER BY min(t.created_at) OVER (PARTITION BY coalesce(t.thread_id, t.request_id)), t.created_at;
+ORDER BY min(t.created_at) OVER (PARTITION BY t.thread_id), t.created_at;
 SELECT 'next checkpoint: ' || coalesce(max(created_at), 0) FROM imp.turns WHERE created_at > $cut;" | run
-    ;;
-  replay)
-    # Reruns sampled real turns on an image (a commit's, from CI) with its own or a candidate
-    # instructions.md, dry: nothing is posted or changed. Each turn costs about what a real one does
-    # (around $0.20 on Opus), and no turn starts once --max-usd is spent. It runs detached as a pod and keeps its
-    # verdicts in imp.events; read them with: scripts/debug.sh replay-results <label>
-    #   scripts/debug.sh replay --image <commit> --max-usd USD [--label NAME] [--sample 10] [--days 14] [--instructions FILE]
-    shift
-    image="" sample=10 days=14 candidate="" max_usd="" label="r$(date +%s)"
-    while [ $# -gt 0 ]; do
-      case "$1" in
-        --image) image=$2; shift 2 ;;
-        --label) label=$2; shift 2 ;;
-        --sample) sample=$2; shift 2 ;;
-        --days) days=$2; shift 2 ;;
-        --instructions) candidate=$2; shift 2 ;;
-        --max-usd) max_usd=$2; shift 2 ;;
-        *) echo "unknown replay argument $1" >&2; exit 64 ;;
-      esac
-    done
-    [ -n "$image" ] && [[ "$max_usd" =~ ^[0-9]+(\.[0-9]+)?$ ]] || { echo "usage: debug.sh replay --image <commit> --max-usd USD [--label NAME] [--sample N] [--days N] [--instructions FILE]" >&2; exit 64; }
-    namespace=${IMP_NAMESPACE:?set IMP_NAMESPACE to the Kubernetes namespace imp runs in}
-    registry="${IMP_AWS_ACCOUNT:?set IMP_AWS_ACCOUNT to the AWS account holding the ECR registry}.dkr.ecr.us-east-1.amazonaws.com"
-    target="$registry/${IMP_ECR_REPOSITORY:?set IMP_ECR_REPOSITORY to the ECR repository the cluster pulls from}:imp-$image"
-    pull_secret=${IMP_PULL_SECRET:?set IMP_PULL_SECRET to the image pull secret the cluster uses for ECR}
-    # The cluster pulls from ECR: copy the commit's image there from GHCR first.
-    gh auth token | docker login ghcr.io -u "$(gh api user -q .login)" --password-stdin >/dev/null
-    aws ecr get-login-password --region us-east-1 | docker login "$registry" -u AWS --password-stdin >/dev/null
-    docker buildx imagetools create --tag "$target" "ghcr.io/slokh/imp:$image" >/dev/null 2>&1
-    instructions=""
-    [ -n "$candidate" ] && instructions=$(cat "$candidate")
-    run <<EOF
-name=imp-replay-\$(date +%s)
-cat > /tmp/\$name.md <<'CANDIDATE'
-$instructions
-CANDIDATE
-args='["imp","replay","--label","$label","--sample","$sample","--days","$days","--max-usd","$max_usd"]'
-[ -n "\$(tr -d '[:space:]' < /tmp/\$name.md)" ] && args='["imp","replay","--label","$label","--sample","$sample","--days","$days","--max-usd","$max_usd","--instructions","/candidate/instructions.md"]'
-env=\$(k get deploy imp -o json | jq -c '.spec.template.spec.containers[0].env')
-k create configmap \$name --from-file=instructions.md=/tmp/\$name.md >/dev/null
-overrides=\$(jq -n --arg name "\$name" --arg image "$target" --argjson args "\$args" --argjson env "\$env" '{spec: {restartPolicy: "Never", imagePullSecrets: [{name: "$pull_secret"}],
-  volumes: [{name: "candidate", configMap: {name: \$name}}],
-  containers: [{name: \$name, image: \$image, args: \$args, env: \$env, envFrom: [{secretRef: {name: "imp-env"}}],
-    volumeMounts: [{name: "candidate", mountPath: "/candidate"}], resources: {limits: {memory: "512Mi"}}}]}}')
-k run \$name --image="$target" --restart=Never --overrides="\$overrides" >/dev/null
-# The pod and its config map clean themselves up once it finishes.
-nohup sh -c "kubectl --kubeconfig \$KUBECONFIG -n $namespace wait --for=jsonpath='{.status.phase}'=Succeeded pod/\$name --timeout=3600s; kubectl --kubeconfig \$KUBECONFIG -n $namespace delete pod/\$name configmap/\$name --wait=false" >/dev/null 2>&1 &
-rm -f /tmp/\$name.md
-echo "started \$name as run $label"
-EOF
-    ;;
-  replay-results)
-    label=${2:?usage: debug.sh replay-results <label>}
-    sql "\\pset format unaligned
-SELECT line FROM imp.events WHERE event IN ('replay.start', 'replay.turn', 'replay.summary', 'replay.capped', 'replay.failed') AND line::jsonb ->> 'run' = '$label' ORDER BY at;" | run
     ;;
   sql)
     sql "${2:?usage: debug.sh sql '<query>'}" | run

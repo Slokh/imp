@@ -108,16 +108,27 @@ const SCHEMA: &[&str] = &[
     "CREATE INDEX IF NOT EXISTS messages_channel ON messages (channel_id, created_at)",
     "CREATE INDEX IF NOT EXISTS messages_author ON messages (author_id, created_at)",
     "CREATE INDEX IF NOT EXISTS messages_search ON messages USING GIN (search)",
-    "CREATE TABLE IF NOT EXISTS sessions (channel_id TEXT PRIMARY KEY, seen_at BIGINT NOT NULL)",
+    "CREATE TABLE IF NOT EXISTS sessions (
+       channel_id TEXT PRIMARY KEY,
+       seen_at BIGINT NOT NULL,
+       emojis TEXT NOT NULL DEFAULT '',
+       -- The roster the session was last shown.
+       roster TEXT NOT NULL DEFAULT ''
+     )",
     "CREATE TABLE IF NOT EXISTS turns (
        request_id TEXT PRIMARY KEY,
        channel_id TEXT NOT NULL,
        status TEXT NOT NULL,
        prompt TEXT,
        images JSONB,
-       created_at BIGINT NOT NULL
+       created_at BIGINT NOT NULL,
+       thread_id TEXT NOT NULL,
+       error TEXT,
+       -- The model's run, and its sub-calls (web search, page reads, archive readers), with the tools it called.
+       cost_usd DOUBLE PRECISION,
+       tool_cost_usd DOUBLE PRECISION,
+       tools TEXT
      )",
-    "ALTER TABLE sessions ADD COLUMN IF NOT EXISTS emojis TEXT NOT NULL DEFAULT ''",
     "CREATE TABLE IF NOT EXISTS channels (id TEXT PRIMARY KEY, guild_id TEXT NOT NULL, name TEXT NOT NULL, kind TEXT NOT NULL, parent_id TEXT)",
     "DO $$ BEGIN CREATE ROLE imp_reader NOLOGIN NOBYPASSRLS; EXCEPTION WHEN duplicate_object OR unique_violation THEN NULL; END $$",
     "GRANT imp_reader TO CURRENT_USER",
@@ -127,16 +138,13 @@ const SCHEMA: &[&str] = &[
        SELECT id AS message_id, channel_id, author_id, author_name, bot, content, attachments, reply_to,
               to_timestamp(created_at / 1000.0) AS sent_at, search
        FROM messages
-       WHERE channel_id IN (SELECT unnest(string_to_array(current_setting('imp.channels', true), ',')))
-         AND created_at <= coalesce(nullif(current_setting('imp.as_of', true), '')::bigint, 9223372036854775807)",
+       WHERE channel_id IN (SELECT unnest(string_to_array(current_setting('imp.channels', true), ',')))",
     "CREATE OR REPLACE VIEW discord.channels WITH (security_barrier) AS
        SELECT id AS channel_id, name, kind, parent_id
        FROM channels
        WHERE id IN (SELECT unnest(string_to_array(current_setting('imp.channels', true), ',')))",
     "GRANT SELECT ON discord.messages, discord.channels TO imp_reader",
-    "ALTER TABLE turns ADD COLUMN IF NOT EXISTS thread_id TEXT",
     "CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)",
-    "ALTER TABLE turns ADD COLUMN IF NOT EXISTS error TEXT",
     // discord.messages exposes sent_at as this expression, so discord_sql's time filters need indexes on it.
     "CREATE INDEX IF NOT EXISTS messages_author_sent ON messages (author_id, (to_timestamp(created_at / 1000.0)))",
     "CREATE INDEX IF NOT EXISTS messages_sent ON messages ((to_timestamp(created_at / 1000.0)))",
@@ -155,8 +163,7 @@ const SCHEMA: &[&str] = &[
            'SELECT id, channel_id, author_id, author_name, bot, content, attachments, reply_to, to_timestamp(created_at / 1000.0), search
             FROM messages
             WHERE content ~* $1
-              AND channel_id IN (SELECT unnest(string_to_array(current_setting(''imp.channels'', true), '','')))
-              AND created_at <= coalesce(nullif(current_setting(''imp.as_of'', true), '''')::bigint, 9223372036854775807)'
+              AND channel_id IN (SELECT unnest(string_to_array(current_setting(''imp.channels'', true), '','')))'
            USING pattern;
        END $$",
     // Each person's IANA time zone: set when they say it (source set), or guessed from when they post (source guess).
@@ -171,21 +178,23 @@ const SCHEMA: &[&str] = &[
        due_at BIGINT NOT NULL,
        every_ms BIGINT,
        prompt TEXT NOT NULL,
-       created_at BIGINT NOT NULL
+       created_at BIGINT NOT NULL,
+       -- A watch checks a URL each run without the model and runs a turn only when its condition holds (watch.rs).
+       watch TEXT,
+       last_value TEXT,
+       expires_at BIGINT,
+       -- Who else the post may ping, as space-separated user ids.
+       pings TEXT NOT NULL DEFAULT '',
+       -- Set by a scheduled turn (such as a reminder before a poll's winning slot); it can't set another.
+       follow_up BOOLEAN NOT NULL DEFAULT false,
+       -- Sends its prompt as written, with no model turn (a plain reminder costs nothing).
+       post BOOLEAN NOT NULL DEFAULT false,
+       -- A message trigger (JSON OnMessage) fires on matching messages instead of at a time; due_at is when it expires.
+       on_message TEXT,
+       -- Failures in a row (a scheduled turn or a watch check); at 3 the schedule ends and its author is told.
+       failures INT NOT NULL DEFAULT 0
      )",
     "CREATE INDEX IF NOT EXISTS schedules_due ON schedules (due_at)",
-    // What each turn cost: the model's run, and its sub-calls (web search, page reads, archive readers), with the tools it called.
-    "ALTER TABLE turns ADD COLUMN IF NOT EXISTS cost_usd DOUBLE PRECISION",
-    "ALTER TABLE turns ADD COLUMN IF NOT EXISTS tool_cost_usd DOUBLE PRECISION",
-    "ALTER TABLE turns ADD COLUMN IF NOT EXISTS tools TEXT",
-    // A watch checks a URL each run without the model and runs a turn only when its condition holds (watch.rs).
-    "ALTER TABLE schedules ADD COLUMN IF NOT EXISTS watch TEXT",
-    "ALTER TABLE schedules ADD COLUMN IF NOT EXISTS last_value TEXT",
-    "ALTER TABLE schedules ADD COLUMN IF NOT EXISTS expires_at BIGINT",
-    // Who else a schedule's post may ping, as space-separated user ids.
-    "ALTER TABLE schedules ADD COLUMN IF NOT EXISTS pings TEXT NOT NULL DEFAULT ''",
-    // Set by a scheduled turn (such as a reminder before a poll's winning slot); it can't set another.
-    "ALTER TABLE schedules ADD COLUMN IF NOT EXISTS follow_up BOOLEAN NOT NULL DEFAULT false",
     // What people report as broken or want changed in imp, for its maintainer (scripts/debug.sh feedback).
     "CREATE TABLE IF NOT EXISTS feedback (
        id BIGSERIAL PRIMARY KEY,
@@ -193,12 +202,12 @@ const SCHEMA: &[&str] = &[
        author_id TEXT NOT NULL,
        request_id TEXT NOT NULL,
        text TEXT NOT NULL,
-       created_at BIGINT NOT NULL
+       created_at BIGINT NOT NULL,
+       -- How it was dealt with (a PR, or why nothing changed); open while null.
+       resolved TEXT,
+       resolved_at BIGINT,
+       related_to BIGINT REFERENCES feedback(id) ON DELETE SET NULL
      )",
-    // How a report was dealt with (a PR, or why nothing changed); open while null.
-    "ALTER TABLE feedback ADD COLUMN IF NOT EXISTS resolved TEXT",
-    "ALTER TABLE feedback ADD COLUMN IF NOT EXISTS resolved_at BIGINT",
-    "ALTER TABLE feedback ADD COLUMN IF NOT EXISTS related_to BIGINT REFERENCES feedback(id) ON DELETE SET NULL",
     "CREATE UNIQUE INDEX IF NOT EXISTS feedback_related_request ON feedback (related_to, request_id) WHERE related_to IS NOT NULL",
     "CREATE TABLE IF NOT EXISTS feedback_followups (
         feedback_id BIGINT NOT NULL REFERENCES feedback(id) ON DELETE CASCADE,
@@ -222,14 +231,8 @@ const SCHEMA: &[&str] = &[
     // A reply chain's session generation: bumped when its session can't go on (a model refusal
     // or a session that won't resume), so the chain's next turn starts a fresh session.
     "CREATE TABLE IF NOT EXISTS generations (thread TEXT PRIMARY KEY, generation BIGINT NOT NULL)",
-    // A post schedule sends its prompt as written, with no model turn (a plain reminder costs nothing).
-    "ALTER TABLE schedules ADD COLUMN IF NOT EXISTS post BOOLEAN NOT NULL DEFAULT false",
-    // A message trigger (JSON OnMessage) fires on matching messages instead of at a time; due_at is when it expires.
-    "ALTER TABLE schedules ADD COLUMN IF NOT EXISTS on_message TEXT",
-    // Failures in a row (a scheduled turn or a watch check); at 3 the schedule ends and its author is told.
-    "ALTER TABLE schedules ADD COLUMN IF NOT EXISTS failures INT NOT NULL DEFAULT 0",
     // What each paid Mercator run cost, for the daily cap.
-    "CREATE TABLE IF NOT EXISTS mercator_runs (job_id TEXT PRIMARY KEY, request_id TEXT NOT NULL, usd DOUBLE PRECISION NOT NULL, created_at BIGINT NOT NULL)",
+    "CREATE TABLE IF NOT EXISTS mercator_runs (job_id TEXT PRIMARY KEY, usd DOUBLE PRECISION NOT NULL, created_at BIGINT NOT NULL)",
     // The server store: JSON values imp keeps under keys it names (bets, leaderboards, queues). Like a memory,
     // a key is readable from the channels that can read the one it was made in.
     "CREATE TABLE IF NOT EXISTS store (
@@ -242,7 +245,16 @@ const SCHEMA: &[&str] = &[
        PRIMARY KEY (guild_id, key)
      )",
     // What imp did unprompted, for its manners and budget (ambient.rs); each start drops those over two days old.
-    "CREATE TABLE IF NOT EXISTS chimes (guild_id TEXT NOT NULL, channel_id TEXT NOT NULL, at BIGINT NOT NULL)",
+    "CREATE TABLE IF NOT EXISTS chimes (
+       guild_id TEXT NOT NULL,
+       channel_id TEXT NOT NULL,
+       at BIGINT NOT NULL,
+       -- What it was (ambient::Kind), on whose message, with which emoji, and what the noticer's call cost.
+       kind TEXT NOT NULL,
+       user_id TEXT NOT NULL,
+       emoji TEXT NOT NULL,
+       cost_usd DOUBLE PRECISION NOT NULL
+     )",
     "DELETE FROM chimes WHERE at < (extract(epoch FROM now() - interval '2 days') * 1000)::bigint",
     // Server memory (memory.rs): what people asked imp to remember, seen from channels that can read the one it was
     // made in. aliases is a JSON array; about holds user ids separated by spaces.
@@ -258,11 +270,6 @@ const SCHEMA: &[&str] = &[
        created_by TEXT NOT NULL,
        created_at BIGINT NOT NULL
      )",
-    // Notes, the memory before memories, were copied into memories once and are gone, with what tracked the copy.
-    "DROP TABLE IF EXISTS notes",
-    "ALTER TABLE sessions DROP COLUMN IF EXISTS notes",
-    "ALTER TABLE memories DROP COLUMN IF EXISTS note_id",
-    "DELETE FROM settings WHERE key = 'memories_from_notes'",
     // The nicknames each person gave themselves (a JSON array), for the roster.
     "CREATE TABLE IF NOT EXISTS nicknames (guild_id TEXT NOT NULL, user_id TEXT NOT NULL, nicknames TEXT NOT NULL, updated_at BIGINT NOT NULL, PRIMARY KEY (guild_id, user_id))",
     // Boundaries people set about themselves: lasting (until null) or a hold until a time; each start drops ended holds.
@@ -276,22 +283,10 @@ const SCHEMA: &[&str] = &[
        PRIMARY KEY (guild_id, user_id, kind)
      )",
     "DELETE FROM boundaries WHERE until < (extract(epoch FROM now()) * 1000)::bigint",
-    // Reactions people add and remove, kept 60 days as signals for later; each start drops older ones.
-    "CREATE TABLE IF NOT EXISTS reactions (message_id TEXT NOT NULL, channel_id TEXT NOT NULL, user_id TEXT NOT NULL, emoji TEXT NOT NULL, added BOOLEAN NOT NULL, at BIGINT NOT NULL)",
-    "CREATE INDEX IF NOT EXISTS reactions_message ON reactions (message_id)",
-    "CREATE INDEX IF NOT EXISTS reactions_at ON reactions (at)",
-    "DELETE FROM reactions WHERE at < (extract(epoch FROM now() - interval '60 days') * 1000)::bigint",
-    // The roster a session was last shown.
-    "ALTER TABLE sessions ADD COLUMN IF NOT EXISTS roster TEXT NOT NULL DEFAULT ''",
     // imp's own uses of memories (how: message or reaction), so "again?" in reply to one is about that memory; kept 30 days.
     "CREATE TABLE IF NOT EXISTS memory_uses (memory_id BIGINT NOT NULL, channel_id TEXT NOT NULL, message_id TEXT NOT NULL, how TEXT NOT NULL, at BIGINT NOT NULL, PRIMARY KEY (memory_id, message_id))",
     "CREATE INDEX IF NOT EXISTS memory_uses_message ON memory_uses (message_id)",
     "DELETE FROM memory_uses WHERE at < (extract(epoch FROM now() - interval '30 days') * 1000)::bigint",
-    // What each entry is (ambient::Kind), on whose message, with which emoji, and what the noticer's call cost.
-    "ALTER TABLE chimes ADD COLUMN IF NOT EXISTS kind TEXT NOT NULL DEFAULT 'line'",
-    "ALTER TABLE chimes ADD COLUMN IF NOT EXISTS user_id TEXT NOT NULL DEFAULT ''",
-    "ALTER TABLE chimes ADD COLUMN IF NOT EXISTS emoji TEXT NOT NULL DEFAULT ''",
-    "ALTER TABLE chimes ADD COLUMN IF NOT EXISTS cost_usd DOUBLE PRECISION NOT NULL DEFAULT 0",
     // imp's own polls and events, until one closes or starts (awaited.rs).
     "CREATE TABLE IF NOT EXISTS awaited (id TEXT PRIMARY KEY, poll BOOLEAN NOT NULL, guild_id TEXT NOT NULL, channel_id TEXT NOT NULL, author_id TEXT NOT NULL, due_at BIGINT NOT NULL, plan BOOLEAN NOT NULL)",
 ];
@@ -380,18 +375,6 @@ pub struct NewMemory<'a> {
     pub created_by: &'a str,
 }
 
-/// A reaction someone added or removed.
-#[derive(Clone, Debug, PartialEq)]
-pub struct Reaction {
-    pub message_id: String,
-    pub channel_id: String,
-    pub user_id: String,
-    /// A unicode emoji, or a custom one as <:name:id>.
-    pub emoji: String,
-    pub added: bool,
-    pub at: i64,
-}
-
 /// The server store's limits: keys per server, a key's length and a value's size (as JSON).
 pub const STORE_KEYS: usize = 1000;
 pub const STORE_KEY_CHARS: usize = 100;
@@ -443,6 +426,20 @@ macro_rules! select {
     };
 }
 
+/// The columns to_schedule reads.
+macro_rules! select_schedule {
+    ($rest:literal) => {
+        concat!("SELECT id::text, channel_id, author_id, author_name, due_at::text, every_ms::text, prompt, watch, last_value, expires_at::text, pings, follow_up::text, post::text, on_message FROM schedules ", $rest)
+    };
+}
+
+/// The columns to_memory reads.
+macro_rules! select_memory {
+    ($rest:literal) => {
+        concat!("SELECT id::text, text, aliases, about, join_only::text, sensitive::text, channel_id, created_by, created_at::text FROM memories ", $rest)
+    };
+}
+
 const MESSAGE: &str = select!("FROM messages WHERE id = $1");
 const ANCESTORS: &str = select!(
     "FROM (WITH RECURSIVE chain AS (
@@ -486,28 +483,25 @@ pub struct ReadRows {
 
 impl Db {
     pub async fn open(sql: Arc<dyn Sql>, options: PgOptions) -> Result<Self> {
-        let statements: Vec<SqlStatement<'_>> = SCHEMA.iter().chain(crate::sites::db::SCHEMA).map(|sql| SqlStatement { params: Vec::new(), sql }).collect();
+        let statements: Vec<SqlStatement<'_>> = SCHEMA.iter().chain(crate::imprints::db::SCHEMA).map(|sql| SqlStatement { params: Vec::new(), sql }).collect();
         sql.run(SqlAccess::Schema, "imp.migrate", &statements).await.map_err(|error| error.to_string())?;
         Ok(Self { options, sql })
     }
 
-    /// Runs a model's query as imp_reader over the channels it may read; as_of (a replay)
-    /// hides messages newer than that.
-    pub async fn read_only(&self, channels: &Readable, query: &str, as_of: Option<i64>) -> Result<ReadRows> {
+    /// Runs a model's query as imp_reader over the channels it may read.
+    pub async fn read_only(&self, channels: &Readable, query: &str) -> Result<ReadRows> {
         let query = crate::sql_guard::check(query)?;
         let channels: Vec<&str> = channels.ids().iter().map(String::as_str).filter(|id| id.bytes().all(|byte| byte.is_ascii_digit())).collect();
         let batch = format!(
             "BEGIN READ ONLY; \
              SET LOCAL statement_timeout = '5s'; \
              SELECT set_config('imp.channels', '{}', true); \
-             SELECT set_config('imp.as_of', '{}', true); \
              SET LOCAL ROLE imp_reader; \
              SET LOCAL search_path = discord, pg_catalog; \
              SELECT current_user::text; \
              SELECT left(row_to_json(read)::text, {ROW_CHARS}) FROM (\n{query}\n) read LIMIT {}; \
              ROLLBACK",
             channels.join(","),
-            as_of.map(|at| at.to_string()).unwrap_or_default(),
             READ_ROWS + 1,
         );
         let mut connection = PgConnection::connect(&self.options).await.map_err(|error| error.to_string())?;
@@ -741,15 +735,14 @@ impl Db {
         Ok(!rows.is_empty())
     }
 
-    /// The memories made in these channels before a time (a replay sees only those that existed then), oldest first.
-    pub async fn memories(&self, channels: &Readable, before: i64) -> Result<Vec<Memory>> {
+    /// The memories made in these channels, oldest first.
+    pub async fn memories(&self, channels: &Readable) -> Result<Vec<Memory>> {
         let rows = self
             .query(
                 SqlAccess::Read,
                 "imp.memories",
-                "SELECT id::text, text, aliases, about, join_only::text, sensitive::text, channel_id, created_by, created_at::text FROM memories
-                 WHERE channel_id = ANY($1::text[]) AND created_at < $3::bigint ORDER BY memories.id LIMIT $2::bigint",
-                &[&array(channels.ids()), &MEMORIES.to_string(), &before.to_string()],
+                select_memory!("WHERE channel_id = ANY($1::text[]) ORDER BY memories.id LIMIT $2::bigint"),
+                &[&array(channels.ids()), &MEMORIES.to_string()],
             )
             .await?;
         Ok(rows.iter().map(to_memory).collect())
@@ -761,8 +754,7 @@ impl Db {
             .query(
                 SqlAccess::Read,
                 "imp.guild_memories",
-                "SELECT id::text, text, aliases, about, join_only::text, sensitive::text, channel_id, created_by, created_at::text FROM memories
-                 WHERE guild_id = $1 ORDER BY memories.id LIMIT $2::bigint",
+                select_memory!("WHERE guild_id = $1 ORDER BY memories.id LIMIT $2::bigint"),
                 &[guild, &MEMORIES.to_string()],
             )
             .await?;
@@ -904,41 +896,6 @@ impl Db {
                     created_by: text(row, 3),
                     created_at: number(row, 4).unwrap_or_default(),
                 })
-            })
-            .collect())
-    }
-
-    pub async fn save_reaction(&self, reaction: &Reaction) -> Result<()> {
-        self.query(
-            SqlAccess::Write,
-            "imp.save_reaction",
-            "INSERT INTO reactions (message_id, channel_id, user_id, emoji, added, at) VALUES ($1, $2, $3, $4, $5::boolean, $6::bigint)",
-            &[&reaction.message_id, &reaction.channel_id, &reaction.user_id, &reaction.emoji, &reaction.added.to_string(), &reaction.at.to_string()],
-        )
-        .await
-        .map(drop)
-    }
-
-    /// A message's reaction events, oldest first.
-    #[cfg(test)]
-    pub async fn reactions(&self, message: &str) -> Result<Vec<Reaction>> {
-        let rows = self
-            .query(
-                SqlAccess::Read,
-                "imp.reactions",
-                "SELECT message_id, channel_id, user_id, emoji, added::text, at::text FROM reactions WHERE message_id = $1 ORDER BY reactions.at",
-                &[message],
-            )
-            .await?;
-        Ok(rows
-            .iter()
-            .map(|row| Reaction {
-                message_id: text(row, 0),
-                channel_id: text(row, 1),
-                user_id: text(row, 2),
-                emoji: text(row, 3),
-                added: text(row, 4) == "true",
-                at: number(row, 5).unwrap_or_default(),
             })
             .collect())
     }
@@ -1142,32 +1099,12 @@ impl Db {
         .map(drop)
     }
 
-    /// Answered turns to replay, picked at random since a time: asked by someone, with a reply and no error.
-    pub async fn replay_sample(&self, after: i64, limit: usize) -> Result<Vec<crate::replay::Sampled>> {
-        const SQL: &str = "WITH replies AS (SELECT reply_to, string_agg(content, ' / ' ORDER BY created_at) AS reply FROM messages
-                                           WHERE bot AND created_at > $1::bigint AND reply_to IS NOT NULL GROUP BY reply_to)
-            SELECT t.request_id, t.channel_id, coalesce(t.prompt, ''), coalesce(t.thread_id, t.request_id), m.author_name, m.content, r.reply
-            FROM turns t JOIN messages m ON m.id = t.request_id JOIN replies r ON r.reply_to = t.request_id
-            WHERE t.created_at > $1::bigint AND t.status = 'delivered' AND t.error IS NULL AND t.request_id NOT LIKE 's%' AND t.request_id NOT LIKE 'a%'
-            ORDER BY random() LIMIT $2::bigint";
-        let rows = self.query(SqlAccess::Read, "imp.replay_sample", SQL, &[&after.to_string(), &limit.to_string()]).await?;
-        Ok(rows
-            .iter()
-            .map(|row| crate::replay::Sampled {
-                pending: PendingTurn { request_id: text(row, 0), channel_id: text(row, 1), prompt: text(row, 2), images: Vec::new(), thread_id: text(row, 3) },
-                asker: text(row, 4),
-                asked: text(row, 5),
-                reply: text(row, 6),
-            })
-            .collect())
-    }
-
-    pub async fn save_mercator_run(&self, job: &str, request: &str, usd: f64, now: i64) -> Result<()> {
+    pub async fn save_mercator_run(&self, job: &str, usd: f64, now: i64) -> Result<()> {
         self.query(
             SqlAccess::Write,
             "imp.save_mercator_run",
-            "INSERT INTO mercator_runs (job_id, request_id, usd, created_at) VALUES ($1, $2, $3::double precision, $4::bigint) ON CONFLICT (job_id) DO NOTHING RETURNING job_id",
-            &[job, request, &usd.to_string(), &now.to_string()],
+            "INSERT INTO mercator_runs (job_id, usd, created_at) VALUES ($1, $2::double precision, $3::bigint) ON CONFLICT (job_id) DO NOTHING RETURNING job_id",
+            &[job, &usd.to_string(), &now.to_string()],
         )
         .await
         .map(drop)
@@ -1263,8 +1200,7 @@ impl Db {
 
     /// The schedules in these channels, soonest first.
     pub async fn schedules(&self, channels: &Readable) -> Result<Vec<Schedule>> {
-        const SQL: &str = "SELECT id::text, channel_id, author_id, author_name, due_at::text, every_ms::text, prompt, watch, last_value, expires_at::text, pings, follow_up::text, post::text, on_message FROM schedules
-                           WHERE channel_id = ANY($1::text[]) ORDER BY schedules.due_at";
+        const SQL: &str = select_schedule!("WHERE channel_id = ANY($1::text[]) ORDER BY schedules.due_at");
         let rows = self.query(SqlAccess::Read, "imp.schedules", SQL, &[&array(channels.ids())]).await?;
         Ok(rows.iter().map(to_schedule).collect())
     }
@@ -1282,8 +1218,7 @@ impl Db {
     }
 
     pub async fn due_schedules(&self, now: i64) -> Result<Vec<Schedule>> {
-        const SQL: &str = "SELECT id::text, channel_id, author_id, author_name, due_at::text, every_ms::text, prompt, watch, last_value, expires_at::text, pings, follow_up::text, post::text, on_message FROM schedules
-                           WHERE due_at <= $1::bigint ORDER BY schedules.due_at LIMIT 20";
+        const SQL: &str = select_schedule!("WHERE due_at <= $1::bigint ORDER BY schedules.due_at LIMIT 20");
         let rows = self.query(SqlAccess::Read, "imp.due_schedules", SQL, &[&now.to_string()]).await?;
         Ok(rows.iter().map(to_schedule).collect())
     }
@@ -1323,8 +1258,7 @@ impl Db {
 
     /// The message triggers waiting on a channel.
     pub async fn message_triggers(&self, channel_id: &str) -> Result<Vec<Schedule>> {
-        const SQL: &str = "SELECT id::text, channel_id, author_id, author_name, due_at::text, every_ms::text, prompt, watch, last_value, expires_at::text, pings, follow_up::text, post::text, on_message FROM schedules
-                           WHERE on_message IS NOT NULL AND (on_message::jsonb)->>'channel_id' = $1";
+        const SQL: &str = select_schedule!("WHERE on_message IS NOT NULL AND (on_message::jsonb)->>'channel_id' = $1");
         let rows = self.query(SqlAccess::Read, "imp.message_triggers", SQL, &[channel_id]).await?;
         Ok(rows.iter().map(to_schedule).collect())
     }
@@ -1421,27 +1355,27 @@ impl Db {
         .map(|rows| !rows.is_empty())
     }
 
-    pub async fn finish_turn(&self, request_id: &str, channel_id: &str, status: TurnStatus, now: i64) -> Result<()> {
+    pub async fn finish_turn(&self, turn: &PendingTurn, status: TurnStatus, now: i64) -> Result<()> {
         self.query(
             SqlAccess::Write,
             "imp.finish_turn",
-            "INSERT INTO turns (request_id, channel_id, status, created_at) VALUES ($1, $2, $3, $4::bigint)
+            "INSERT INTO turns (request_id, channel_id, thread_id, status, created_at) VALUES ($1, $2, $3, $4, $5::bigint)
              ON CONFLICT (request_id) DO UPDATE SET status = excluded.status, prompt = NULL, images = NULL",
-            &[request_id, channel_id, status.as_str(), &now.to_string()],
+            &[&turn.request_id, &turn.channel_id, &turn.thread_id, status.as_str(), &now.to_string()],
         )
         .await
         .map(drop)
     }
 
     /// Finishes a turn whose reply Discord refused, adding why to any error it already has.
-    pub async fn undelivered_turn(&self, request_id: &str, channel_id: &str, error: &str, now: i64) -> Result<()> {
+    pub async fn undelivered_turn(&self, turn: &PendingTurn, error: &str, now: i64) -> Result<()> {
         let error: String = error.chars().take(ROW_CHARS).collect();
         self.query(
             SqlAccess::Write,
             "imp.undelivered_turn",
-            "INSERT INTO turns (request_id, channel_id, status, error, created_at) VALUES ($1, $2, $3, $4, $5::bigint)
+            "INSERT INTO turns (request_id, channel_id, thread_id, status, error, created_at) VALUES ($1, $2, $3, $4, $5, $6::bigint)
              ON CONFLICT (request_id) DO UPDATE SET status = excluded.status, error = concat_ws('; then ', turns.error, excluded.error), prompt = NULL, images = NULL",
-            &[request_id, channel_id, TurnStatus::Undelivered.as_str(), &error, &now.to_string()],
+            &[&turn.request_id, &turn.channel_id, &turn.thread_id, TurnStatus::Undelivered.as_str(), &error, &now.to_string()],
         )
         .await
         .map(drop)
@@ -1486,7 +1420,7 @@ impl Db {
             .query(
                 SqlAccess::Read,
                 "imp.trace_turn",
-                "SELECT status, coalesce(error, ''), created_at::text, coalesce(thread_id, '') FROM turns WHERE request_id IN ($1, 'a' || $1) OR request_id LIKE $1 || '~%' ORDER BY turns.created_at DESC",
+                "SELECT status, coalesce(error, ''), created_at::text, thread_id FROM turns WHERE request_id IN ($1, 'a' || $1) OR request_id LIKE $1 || '~%' ORDER BY turns.created_at DESC",
                 &[request],
             )
             .await?;
@@ -1554,7 +1488,7 @@ impl Db {
             .query(
                 SqlAccess::Read,
                 "imp.pending_turns",
-                "SELECT request_id, channel_id, prompt, images::text, coalesce(thread_id, request_id) FROM turns WHERE status = 'pending' ORDER BY created_at",
+                "SELECT request_id, channel_id, prompt, images::text, thread_id FROM turns WHERE status = 'pending' ORDER BY created_at",
                 &[],
             )
             .await?;
@@ -1602,7 +1536,7 @@ fn is_word(c: char) -> bool {
 
 /// The newest Claude session of a reply chain (its id is the chain plus an instructions fingerprint).
 const TRACE_SESSION: &str = "SELECT id FROM nanocode.states WHERE id LIKE $1 AND strpos(id, ':') = 0 ORDER BY ord DESC LIMIT 1";
-/// Otherwise (an OpenRouter session's hashed id, or an old turn): the first session whose prompt held the message.
+/// Otherwise (an OpenRouter session's hashed id): the first session whose prompt held the message.
 const TRACE_HOLDER: &str = r#"SELECT holder FROM nanocode.records
  WHERE holder IS NOT NULL AND strpos(value, 'message_id=\"' || $1 || '\"') > 0 ORDER BY id LIMIT 1"#;
 /// A session's transcript from the prompt that carried the message on: what imp thought,
@@ -1801,9 +1735,9 @@ mod tests {
                 eprintln!("IMP_TEST_DATABASE_URL is not set; skipping the database test");
                 return;
             };
-            crate::sites::db::verify_quota(&db).await;
+            crate::imprints::db::verify_quota(&db).await;
             assert!(db.save_message(&message("1", "general", "board game night is on thursday", 1)).await.unwrap());
-            crate::sites::db::verify_revisions(&db).await;
+            crate::imprints::db::verify_revisions(&db).await;
             db.save_message(&message("2", "general", "lunch is at noon", 2)).await.unwrap();
             db.save_message(&message("3", "mods", "game night ban list", 3)).await.unwrap();
             let general = Readable::of(&["general"]);
@@ -1828,7 +1762,7 @@ mod tests {
                 PendingTurn { channel_id: "c".into(), images: vec!["data:x".into()], prompt: "hi".into(), request_id: "r".into(), thread_id: "t".into() };
             assert!(db.start_turn(&turn, 1).await.unwrap());
             assert!(!db.start_turn(&turn, 1).await.unwrap(), "a turn starts once");
-            let turn_to_refuse = turn.clone();
+            let started = turn.clone();
 
             let winter = 1_765_216_620_000; // 2025-12-08T17:57:00Z
             assert_eq!(db.local(winter, "America/New_York").await.unwrap(), "Mon 2025-12-08 12:57 UTC-05:00");
@@ -1844,17 +1778,20 @@ mod tests {
             db.clear_zone("u1").await.unwrap();
             assert_eq!(db.zone("u1").await.unwrap(), None);
             assert_eq!(db.pending_turns().await.unwrap(), [turn]);
-            db.finish_turn("r", "c", TurnStatus::Delivered, 2).await.unwrap();
+            db.finish_turn(&started, TurnStatus::Delivered, 2).await.unwrap();
             assert!(db.pending_turns().await.unwrap().is_empty());
             assert_eq!(db.turn_status("r").await.unwrap(), Some(TurnStatus::Delivered));
-            let refused = PendingTurn { request_id: "refused".into(), ..turn_to_refuse };
+            let refused = PendingTurn { request_id: "refused".into(), ..started.clone() };
             db.start_turn(&refused, 1).await.unwrap();
             db.fail_turn("refused", "HTTP 500").await.unwrap();
-            db.undelivered_turn("refused", "c", "403 Missing Permissions", 2).await.unwrap();
-            db.undelivered_turn("unstarted", "c", "403", 2).await.unwrap();
+            db.undelivered_turn(&refused, "403 Missing Permissions", 2).await.unwrap();
+            let unstarted = PendingTurn { request_id: "unstarted".into(), ..started };
+            db.undelivered_turn(&unstarted, "403", 2).await.unwrap();
+            assert_eq!(db.turn_thread("unstarted").await.unwrap().as_deref(), Some("t"));
             assert!(db.pending_turns().await.unwrap().is_empty());
             assert_eq!(db.turn_status("refused").await.unwrap(), Some(TurnStatus::Undelivered));
-            let errors = db.query(SqlAccess::Read, "imp.test_refused", "SELECT error FROM turns WHERE status = 'undelivered' ORDER BY request_id", &[]).await.unwrap();
+            let errors =
+                db.query(SqlAccess::Read, "imp.test_refused", "SELECT error FROM turns WHERE status = 'undelivered' ORDER BY request_id", &[]).await.unwrap();
             assert_eq!((errors[0][0].as_deref(), errors[1][0].as_deref()), (Some("HTTP 500; then 403 Missing Permissions"), Some("403")));
             db.cost_turn("r", Some(0.25), 0.03, "exec,discord_ask").await.unwrap();
             let cost = db
@@ -1884,20 +1821,18 @@ mod tests {
             assert_eq!(db.message_in(&allowed, "11").await.unwrap(), None);
             assert_eq!(db.recent_in(&allowed, "1001", None, None, 5).await.unwrap().len(), 1);
             assert!(db.recent_in(&allowed, "1002", None, None, 5).await.unwrap().is_empty());
-            let read = db.read_only(&allowed, "SELECT channel_id, count(*) AS n FROM messages GROUP BY 1", None).await.unwrap();
+            let read = db.read_only(&allowed, "SELECT channel_id, count(*) AS n FROM messages GROUP BY 1").await.unwrap();
             assert_eq!(read.rows, [serde_json::json!({ "channel_id": "1001", "n": 1 })]);
-            let names = db.read_only(&allowed, "SELECT name FROM channels", None).await.unwrap();
+            let names = db.read_only(&allowed, "SELECT name FROM channels").await.unwrap();
             assert_eq!(names.rows, [serde_json::json!({ "name": "general" })]);
-            assert!(db.read_only(&allowed, "SELECT count(*) FROM imp.messages", None).await.is_err());
-            assert!(db.read_only(&allowed, "SELECT 1; RESET ROLE", None).await.is_err());
-            let long = db.read_only(&allowed, "SELECT repeat('x', 100000) AS text", None).await.unwrap();
+            assert!(db.read_only(&allowed, "SELECT count(*) FROM imp.messages").await.is_err());
+            assert!(db.read_only(&allowed, "SELECT 1; RESET ROLE").await.is_err());
+            let long = db.read_only(&allowed, "SELECT repeat('x', 100000) AS text").await.unwrap();
             assert_eq!(long.rows[0].as_str().map(str::len), Some(ROW_CHARS));
             db.save_message(&message("12", "1002", "visible elsewhere", 12)).await.unwrap();
-            let matched = db.read_only(&allowed, "SELECT message_id FROM matching('VISIB')", None).await.unwrap();
+            let matched = db.read_only(&allowed, "SELECT message_id FROM matching('VISIB')").await.unwrap();
             assert_eq!(matched.rows, [serde_json::json!({ "message_id": "10" })]);
-            let empty = db.read_only(&allowed, "SELECT * FROM messages WHERE false", None).await.unwrap();
-            let before_everything = db.read_only(&allowed, "SELECT message_id FROM messages", Some(-1)).await.unwrap();
-            assert!(before_everything.rows.is_empty());
+            let empty = db.read_only(&allowed, "SELECT * FROM messages WHERE false").await.unwrap();
             assert!(empty.rows.is_empty());
 
             db.save_event(5, "turn.failed", r#"{"event":"turn.failed","error":"402"}"#).await.unwrap();
@@ -1906,46 +1841,29 @@ mod tests {
                 db.query(SqlAccess::Read, "imp.test_events", "SELECT line->>'error', length(line #>> '{}') FROM events ORDER BY at", &[]).await.unwrap();
             assert_eq!(events[0][0].as_deref(), Some("402"));
             assert_eq!(events[1][1].as_deref(), Some(ROW_CHARS.to_string().as_str()));
-            assert!(db.read_only(&allowed, "SELECT count(*) FROM imp.events", None).await.is_err());
+            assert!(db.read_only(&allowed, "SELECT count(*) FROM imp.events").await.is_err());
 
             let plain = |text| NewMemory { text, aliases: &[], about: &[], join_only: false, sensitive: false, created_by: "u1" };
             let kept = db.remember("g1", "1001", &plain("pizza friday"), 1).await.unwrap().unwrap();
             db.remember("g1", "1002", &plain("mods only"), 2).await.unwrap().unwrap();
-            let memories = db.memories(&allowed, i64::MAX).await.unwrap();
+            let memories = db.memories(&allowed).await.unwrap();
             assert_eq!((memories.len(), memories[0].id.as_str(), memories[0].text.as_str()), (1, kept.as_str(), "pizza friday"));
             let aliases = ["the couch".to_owned(), "<:couch:42>".to_owned()];
             let about = ["7".to_owned()];
             let joke = NewMemory { text: "the couch saga", aliases: &aliases, about: &about, join_only: true, sensitive: true, created_by: "u2" };
             let joke = db.remember("g1", "1001", &joke, 3).await.unwrap().unwrap();
-            let memories = db.memories(&allowed, i64::MAX).await.unwrap();
+            let memories = db.memories(&allowed).await.unwrap();
             let saved = &memories[1];
-            assert_eq!((saved.aliases.as_slice(), saved.about.as_slice(), saved.join_only, saved.sensitive), (aliases.as_slice(), about.as_slice(), true, true));
+            assert_eq!(
+                (saved.aliases.as_slice(), saved.about.as_slice(), saved.join_only, saved.sensitive),
+                (aliases.as_slice(), about.as_slice(), true, true)
+            );
             assert_eq!((saved.channel_id.as_str(), saved.created_by.as_str(), saved.created_at), ("1001", "u2", 3));
-            // A replay sees only what existed then.
-            assert_eq!(db.memories(&allowed, 3).await.unwrap().len(), 1);
             assert!(db.forget(&joke, &allowed).await.unwrap());
-            assert!(db.read_only(&allowed, "SELECT count(*) FROM imp.memories", None).await.is_err());
+            assert!(db.read_only(&allowed, "SELECT count(*) FROM imp.memories").await.is_err());
             assert!(!db.forget(&kept, &Readable::of(&["1002"])).await.unwrap());
             assert!(db.forget(&kept, &allowed).await.unwrap());
-            assert!(db.memories(&allowed, i64::MAX).await.unwrap().is_empty());
-
-            // A database from before memories still has notes: migrating drops them, and again changes nothing.
-            let old = ["CREATE TABLE notes (id BIGSERIAL PRIMARY KEY, text TEXT NOT NULL)", "ALTER TABLE sessions ADD COLUMN notes TEXT NOT NULL DEFAULT ''", "ALTER TABLE memories ADD COLUMN note_id BIGINT UNIQUE"];
-            let old: Vec<SqlStatement<'_>> = old.iter().map(|sql| SqlStatement { params: Vec::new(), sql }).collect();
-            db.sql.run(SqlAccess::Schema, "imp.test_old_schema", &old).await.unwrap();
-            let schema: Vec<SqlStatement<'_>> = SCHEMA.iter().map(|sql| SqlStatement { params: Vec::new(), sql }).collect();
-            db.sql.run(SqlAccess::Schema, "imp.migrate", &schema).await.unwrap();
-            db.sql.run(SqlAccess::Schema, "imp.migrate", &schema).await.unwrap();
-            let left = db
-                .query(
-                    SqlAccess::Read,
-                    "imp.test_notes_gone",
-                    "SELECT count(*)::text FROM information_schema.columns WHERE table_schema = current_schema() AND (table_name = 'notes' OR column_name IN ('notes', 'note_id'))",
-                    &[],
-                )
-                .await
-                .unwrap();
-            assert_eq!(left[0], [Some("0".to_owned())]);
+            assert!(db.memories(&allowed).await.unwrap().is_empty());
 
             // Nicknames and zones make the roster: whoever named themselves first, then the most active.
             db.set_nicknames("g1", "u9", &["niner".to_owned()], 1).await.unwrap();
@@ -1969,13 +1887,8 @@ mod tests {
             assert!(db.boundaries("g2", &[], 0).await.unwrap().is_empty());
             assert!(db.lift_boundary("g1", "u1", Kind::NoReact).await.unwrap());
             assert!(!db.lift_boundary("g1", "u1", Kind::NoReact).await.unwrap());
-            assert!(db.read_only(&allowed, "SELECT count(*) FROM imp.boundaries", None).await.is_err());
+            assert!(db.read_only(&allowed, "SELECT count(*) FROM imp.boundaries").await.is_err());
 
-            let added = Reaction { message_id: "10".into(), channel_id: "1001".into(), user_id: "u1".into(), emoji: "<:pog:42>".into(), added: true, at: 5 };
-            let removed = Reaction { added: false, at: 6, ..added.clone() };
-            db.save_reaction(&added).await.unwrap();
-            db.save_reaction(&removed).await.unwrap();
-            assert_eq!(db.reactions("10").await.unwrap(), [added, removed]);
             let here = Readable::of(&["1001"]);
             let both = Readable::of(&["1001", "1002"]);
             let entry = |key: &str, value: &str, by: &str, at| Stored { key: key.into(), value: value.into(), updated_at: at, updated_by: by.into() };
@@ -1992,7 +1905,7 @@ mod tests {
             assert_eq!(db.store_list("g1", "", &both).await.unwrap().len(), 3);
             assert!(!db.store_delete("g1", "bets/mods", &here).await.unwrap());
             assert!(db.store_delete("g1", "queue", &here).await.unwrap());
-            assert!(db.read_only(&allowed, "SELECT count(*) FROM imp.store", None).await.is_err());
+            assert!(db.read_only(&allowed, "SELECT count(*) FROM imp.store").await.is_err());
             db.query(
                 SqlAccess::Write,
                 "imp.test_fill",
@@ -2003,7 +1916,8 @@ mod tests {
             .unwrap();
             assert_eq!(db.store_set("g2", "1001", &entry("one-more", "1", "u1", 1), &here).await.unwrap(), Err(Unset::Full));
             assert_eq!(db.store_set("g2", "1001", &entry("k1", "2", "u1", 1), &here).await.unwrap(), Ok(()));
-            let reacted = crate::ambient::Initiative { channel: "1001".into(), kind: crate::ambient::Kind::React, user: "u1".into(), emoji: "😂".into(), at: 50 };
+            let reacted =
+                crate::ambient::Initiative { channel: "1001".into(), kind: crate::ambient::Kind::React, user: "u1".into(), emoji: "😂".into(), at: 50 };
             db.save_chime("g1", &reacted, 0.25).await.unwrap();
             db.save_chime("g2", &crate::ambient::Initiative { at: 60, ..reacted.clone() }, 4.0).await.unwrap();
             assert_eq!(db.chimes_since("g1", 0).await.unwrap(), [reacted]);
@@ -2013,7 +1927,8 @@ mod tests {
             db.save_message(&robot).await.unwrap();
             // The day's ambient cost is the noticer's calls and imp's unprompted turns, not the ones people asked for.
             for (request, cost) in [("a13", 0.5), ("13", 8.0)] {
-                let turn = PendingTurn { channel_id: "1001".into(), images: Vec::new(), prompt: "p".into(), request_id: request.into(), thread_id: "13".into() };
+                let turn =
+                    PendingTurn { channel_id: "1001".into(), images: Vec::new(), prompt: "p".into(), request_id: request.into(), thread_id: "13".into() };
                 assert!(db.start_turn(&turn, 70).await.unwrap());
                 db.cost_turn(request, Some(cost), 1.0, "").await.unwrap();
             }
@@ -2075,7 +1990,15 @@ mod tests {
             assert_eq!(db.follow_up_feedback(id, "1002", "u2", "t", "outside channel", 3).await.unwrap(), None);
             assert_eq!(db.follow_up_feedback(id, "1001", "u1", "t", "also on mobile", 3).await.unwrap(), Some((report.clone(), true)));
             db.follow_up_feedback(id, "1001", "u1", "t", "duplicate request", 4).await.unwrap();
-            let ranked = db.query(SqlAccess::Read, "test.feedback_order", "SELECT id::text, updated_at::text FROM feedback_activity f WHERE f.resolved IS NULL ORDER BY f.updated_at DESC, f.id DESC", &[]).await.unwrap();
+            let ranked = db
+                .query(
+                    SqlAccess::Read,
+                    "test.feedback_order",
+                    "SELECT id::text, updated_at::text FROM feedback_activity f WHERE f.resolved IS NULL ORDER BY f.updated_at DESC, f.id DESC",
+                    &[],
+                )
+                .await
+                .unwrap();
             assert_eq!(ranked, vec![vec![Some(report.clone()), Some("3".into())], vec![Some(newer), Some("2".into())]]);
 
             assert!(!db.resolve_feedback(id, "1002", "wrong channel", 5).await.unwrap());
@@ -2088,16 +2011,28 @@ mod tests {
             assert_ne!(related, report);
             assert_eq!(db.follow_up_feedback(id, "1001", "u1", "u", "duplicate new report", 7).await.unwrap(), Some((related.clone(), false)));
 
-            let notes = db.query(SqlAccess::Read, "test.notes", "SELECT text FROM feedback_followups WHERE feedback_id = $1::bigint", &[&report]).await.unwrap();
+            let notes =
+                db.query(SqlAccess::Read, "test.notes", "SELECT text FROM feedback_followups WHERE feedback_id = $1::bigint", &[&report]).await.unwrap();
             assert_eq!(notes.len(), 1);
             assert_eq!(text(&notes[0], 0), "also on mobile");
-            let closed = db.query(SqlAccess::Read, "test.resolved", "SELECT resolved, updated_at::text FROM feedback_activity WHERE id=$1::bigint", &[&report]).await.unwrap();
+            let closed = db
+                .query(SqlAccess::Read, "test.resolved", "SELECT resolved, updated_at::text FROM feedback_activity WHERE id=$1::bigint", &[&report])
+                .await
+                .unwrap();
             assert_eq!(closed, vec![vec![Some("fixed".into()), Some("5".into())]]);
-            let successor = db.query(SqlAccess::Read, "test.related", "SELECT id::text, text, updated_at::text FROM feedback_activity WHERE related_to=$1::bigint AND resolved IS NULL", &[&report]).await.unwrap();
+            let successor = db
+                .query(
+                    SqlAccess::Read,
+                    "test.related",
+                    "SELECT id::text, text, updated_at::text FROM feedback_activity WHERE related_to=$1::bigint AND resolved IS NULL",
+                    &[&report],
+                )
+                .await
+                .unwrap();
             assert_eq!(successor, vec![vec![Some(related), Some("new problem after the fix".into()), Some("6".into())]]);
-            assert!(db.read_only(&allowed, "SELECT count(*) FROM imp_test.feedback", None).await.is_err());
-            assert!(db.read_only(&allowed, "SELECT count(*) FROM imp_test.feedback_followups", None).await.is_err());
-            assert!(db.read_only(&allowed, "SELECT count(*) FROM imp_test.feedback_activity", None).await.is_err());
+            assert!(db.read_only(&allowed, "SELECT count(*) FROM imp_test.feedback").await.is_err());
+            assert!(db.read_only(&allowed, "SELECT count(*) FROM imp_test.feedback_followups").await.is_err());
+            assert!(db.read_only(&allowed, "SELECT count(*) FROM imp_test.feedback_activity").await.is_err());
 
             // imp's uses of a memory, so "again?" in reply to one is about that memory.
             let aliases = ["the couch".to_owned()];

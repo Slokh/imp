@@ -24,6 +24,16 @@ pub fn discord_links(text: &str) -> Vec<(std::ops::Range<usize>, String)> {
     found
 }
 
+/// Percent-encodes text as one part of a URL's path or query.
+pub fn encode(text: &str) -> String {
+    text.bytes()
+        .map(|byte| match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' | b':' => (byte as char).to_string(),
+            _ => format!("%{byte:02X}"),
+        })
+        .collect()
+}
+
 pub fn split(text: &str, limit: usize) -> Vec<String> {
     let mut parts = Vec::new();
     let mut rest = text.trim();
@@ -253,6 +263,13 @@ fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn url_parts_are_percent_encoded() {
+        assert_eq!(encode("👍"), "%F0%9F%91%8D");
+        assert_eq!(encode("a b/c"), "a%20b%2Fc");
+        assert_eq!(encode("party:123"), "party:123");
+    }
 
     #[test]
     fn discord_links_are_found_however_they_were_written() {

@@ -44,27 +44,27 @@ jobs:
         run: sh postgres-init.sh
       - run: cargo clippy --locked --all-targets -- -D warnings
       - run: cargo test --locked
-      - name: Check site provisioning
+      - name: Check deploy provisioning
         run: |
-          python3 -B tests/cloudflare-sites.py
-          bash tests/deploy-sites.sh
-      - name: Publish and open a site with fake Discord
+          python3 -B tests/cloudflare.py
+          bash tests/deploy.sh
+      - name: Publish and open an Imprint with fake Discord
         env:
-          MODE: sites
+          MODE: imprints
           DATABASE_URL: postgres://imp:imp@localhost:5432/imp
         run: tests/smoke/run.sh
       - name: Verify the bundled Discord SDK
-        working-directory: src/sites/arcade-ui
+        working-directory: src/imprints/launcher-ui
         run: |
           npm ci --ignore-scripts --no-audit --no-fund
           npm run --silent bundle | cmp discord-sdk.mjs -
       - name: Publish and launch a game across both surfaces
         env:
-          MODE: arcade
-          DATABASE_URL: postgres://imp:imp@localhost:5432/imp_arcade
+          MODE: activity
+          DATABASE_URL: postgres://imp:imp@localhost:5432/imp_activity
           PGPASSWORD: imp
         run: |
-          createdb -h localhost -U postgres -O imp imp_arcade
+          createdb -h localhost -U postgres -O imp imp_activity
           tests/smoke/run.sh
 
   image:
@@ -75,8 +75,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: docker/setup-buildx-action@v3
-      # Pull requests from this repository publish their image too (by commit only), so a change can be replayed before it merges.
-      - if: github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository
+      - if: github.event_name == 'push'
         uses: docker/login-action@v3
         with:
           registry: ghcr.io
@@ -85,10 +84,10 @@ jobs:
       - uses: docker/build-push-action@v6
         with:
           context: .
-          push: ${{ github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository }}
+          push: ${{ github.event_name == 'push' }}
           tags: |
-            ${{ github.event_name == 'push' && 'ghcr.io/slokh/imp:latest' || '' }}
-            ghcr.io/slokh/imp:${{ github.event.pull_request.head.sha || github.sha }}
+            ghcr.io/slokh/imp:latest
+            ghcr.io/slokh/imp:${{ github.sha }}
           # Only main writes the build cache; PRs read it. GitHub keeps 10 GB of cache per repo, and
           # PR builds writing their own copies evicted main's, so every build compiled from scratch.
           cache-from: type=gha,scope=imp
@@ -142,39 +141,38 @@ jobs:
       - name: Reconcile the tunnel and roll out on the host
         env:
           IMP_CLOUDFLARE_API_TOKEN: ${{ secrets.IMP_CLOUDFLARE_API_TOKEN }}
-          IMP_ARCADE_GUILD: ${{ vars.IMP_ARCADE_GUILD }}
+          IMP_MAINTAINER: ${{ vars.IMP_MAINTAINER }}
+          IMP_ACTIVITY_GUILD: ${{ vars.IMP_ACTIVITY_GUILD }}
           IMP_DISCORD_CLIENT_SECRET: ${{ secrets.IMP_DISCORD_CLIENT_SECRET }}
         run: |
           if [ -z "$IMP_CLOUDFLARE_API_TOKEN" ]; then
-            echo "::error::Set the repository secret IMP_CLOUDFLARE_API_TOKEN to deploy sites"
+            echo "::error::Set the repository secret IMP_CLOUDFLARE_API_TOKEN to deploy"
             exit 1
           fi
-          scripts/deploy-sites.sh
-      - name: Check the public landing page and site hosts
+          scripts/deploy.sh
+      - name: Check the public landing page and Imprint hosts
         run: |
           curl --fail --silent --show-error --max-time 10 --retry 12 --retry-all-errors --retry-delay 10 \
-            -D "$RUNNER_TEMP/sites-headers" -o "$RUNNER_TEMP/sites-landing" https://imp.house/
-          grep -qi '^x-robots-tag: noindex' "$RUNNER_TEMP/sites-headers"
-          grep -Fq 'id="title">Make it in' "$RUNNER_TEMP/sites-landing"
+            -D "$RUNNER_TEMP/home-headers" -o "$RUNNER_TEMP/home-landing" https://imp.house/
+          grep -qi '^x-robots-tag: noindex' "$RUNNER_TEMP/home-headers"
+          grep -Fq 'id="title">Make it in' "$RUNNER_TEMP/home-landing"
           curl --fail --silent --show-error --max-time 10 --retry 12 --retry-all-errors --retry-delay 10 \
-            -D "$RUNNER_TEMP/sites-wildcard-headers" -o "$RUNNER_TEMP/sites-helper" https://probe-sites.imp.house/imp.js
-          grep -qi '^x-robots-tag: noindex' "$RUNNER_TEMP/sites-wildcard-headers"
-          grep -Fq 'window.imp' "$RUNNER_TEMP/sites-helper"
+            -D "$RUNNER_TEMP/imprint-headers" -o "$RUNNER_TEMP/imprint-helper" https://probe.imp.house/imp.js
+          grep -qi '^x-robots-tag: noindex' "$RUNNER_TEMP/imprint-headers"
+          grep -Fq 'window.imp' "$RUNNER_TEMP/imprint-helper"
       - name: Check the public design system viewer
         run: |
           curl --fail --silent --show-error --max-time 10 https://imp.house/hex/ \
             -D "$RUNNER_TEMP/design-headers" -o "$RUNNER_TEMP/design-viewer"
           grep -qi '^x-robots-tag: noindex' "$RUNNER_TEMP/design-headers"
-          grep -Fq 'Threadlight · default' "$RUNNER_TEMP/design-viewer"
+          grep -Fq 'imp design system' "$RUNNER_TEMP/design-viewer"
           curl --fail --silent --show-error --max-time 10 https://imp.house/imp-tokens.json | jq -e '.themes.dark.ink'
       - name: Check the imp launcher when enabled
-        if: ${{ vars.IMP_ARCADE_GUILD != '' }}
+        if: ${{ vars.IMP_ACTIVITY_GUILD != '' }}
         run: |
           curl --fail --silent --show-error --max-time 10 --retry 12 --retry-all-errors --retry-delay 10 \
-            -D "$RUNNER_TEMP/arcade-headers" -o "$RUNNER_TEMP/arcade-landing" https://arcade.imp.house/
-          grep -qi '^x-robots-tag: noindex' "$RUNNER_TEMP/arcade-headers"
-          cmp src/sites/arcade-ui/index.html "$RUNNER_TEMP/arcade-landing"
+            -D "$RUNNER_TEMP/launcher-headers" -o "$RUNNER_TEMP/launcher-landing" https://open.imp.house/
+          grep -qi '^x-robots-tag: noindex' "$RUNNER_TEMP/launcher-headers"
+          cmp src/imprints/launcher-ui/index.html "$RUNNER_TEMP/launcher-landing"
           curl --fail --silent --show-error --max-time 10 https://open.imp.house/api/config \
             | jq -e '.redirect == "https://open.imp.house/oauth/callback"'
-          curl --fail --silent --show-error --max-time 10 https://open.imp.house/ -o "$RUNNER_TEMP/open-landing"
-          cmp "$RUNNER_TEMP/open-landing" "$RUNNER_TEMP/arcade-landing"

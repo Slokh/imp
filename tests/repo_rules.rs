@@ -87,12 +87,10 @@ fn std_paths(source: &str) -> Vec<String> {
     paths
 }
 
-/// The workspace is virtual and nanocode's executor does all I/O: no `std` processes or sockets,
-/// and host files only where a command-line flag names one.
+/// The workspace is virtual and nanocode's executor does all I/O: no `std` processes,
+/// sockets or files.
 #[test]
 fn no_host_programs_sockets_or_files() {
-    // replay.rs reads the candidate instructions file named by --instructions.
-    let host_files = ["src/replay.rs"];
     // Address types only, as fetch.rs uses to refuse private addresses; sockets come from nanocode_executor.
     let addresses = ["IpAddr", "Ipv4Addr", "Ipv6Addr", "SocketAddr", "SocketAddrV4", "SocketAddrV6"];
     for (path, source) in rust_sources() {
@@ -104,7 +102,7 @@ fn no_host_programs_sockets_or_files() {
                 let name = rest.trim_start_matches("::").split("::").next().unwrap_or_default();
                 assert!(addresses.contains(&name), "{path} uses {used}; open sockets through nanocode_executor");
             }
-            if (module == "fs" || module.starts_with("fs::")) && !host_files.contains(&path.as_str()) {
+            if module == "fs" || module.starts_with("fs::") {
                 panic!("{path} uses {used}; the workspace is virtual");
             }
         }

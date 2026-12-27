@@ -36,19 +36,8 @@ const INSTRUCTIONS: &str = include_str!("instructions.md");
 /// The instructions with what this deployment runs on, set once when the runtime starts.
 static FULL_INSTRUCTIONS: std::sync::OnceLock<String> = std::sync::OnceLock::new();
 
-/// A replay's candidate instructions, used in place of instructions.md.
-static CANDIDATE: std::sync::OnceLock<String> = std::sync::OnceLock::new();
-
-pub fn use_instructions(text: String) {
-    let _ = CANDIDATE.set(text);
-}
-
 fn instructions() -> &'static str {
-    FULL_INSTRUCTIONS.get().map_or(base(), String::as_str)
-}
-
-fn base() -> &'static str {
-    CANDIDATE.get().map_or(INSTRUCTIONS, String::as_str)
+    FULL_INSTRUCTIONS.get().map_or(INSTRUCTIONS, String::as_str)
 }
 
 /// What you run on, so questions about your models and costs get real answers.
@@ -205,7 +194,7 @@ struct Done {
     text: String,
     files: Vec<File>,
     offer: Option<actions::Offer>,
-    game_hub: bool,
+    library: bool,
 }
 
 /// How a form that asked something is answered: as Discord's reply to it, for the 15 minutes its token lasts.
@@ -285,14 +274,12 @@ const IN_FLIGHT: usize = 128;
 /// shorter yield makes the model spend whole calls on `wait` with nothing to read.
 const CELL_YIELD: Duration = Duration::from_secs(90);
 const CELL_GUARD: CellGuard = CellGuard { calls_per_tool: 2_000, refused_before_stop: 50, failing_streak: 10, failing_stall: Duration::from_secs(600) };
-pub async fn runtime(app: &Arc<App>, schema_suffix: &str) -> Result<(Nanocode, SessionStore), String> {
-    let store = crate::postgres::sessions(&app.config.database_url, schema_suffix).await?;
+pub async fn runtime(app: &Arc<App>) -> Result<(Nanocode, SessionStore), String> {
+    let store = crate::postgres::sessions(&app.config.database_url).await?;
     let runtime = build(app, &store, &app.config.model).await?;
     Ok((runtime, store))
 }
 
-/// The runtime a turn moves to when the main model refuses it: another model family, so the
-/// same request isn't refused again for the same reason. None when IMP_FALLBACK_MODEL is unset.
 /// The main model through OpenRouter, for a turn whose own provider stays overloaded after a
 /// retry (Google's 503 "high demand"): OpenRouter reaches the model on other capacity. None when
 /// the main model already runs there, there's no OpenRouter key, or OpenRouter doesn't list it.
@@ -315,6 +302,8 @@ pub async fn backup(app: &Arc<App>, store: &SessionStore) -> Result<Option<(Nano
     Ok(Some((runtime, id)))
 }
 
+/// The runtime a turn moves to when the main model refuses it: another model family, so the
+/// same request isn't refused again for the same reason. None when IMP_FALLBACK_MODEL is unset.
 pub async fn fallback(app: &Arc<App>, store: &SessionStore) -> Result<Option<(Nanocode, String)>, String> {
     let Some(model) = app.config.fallback_model.clone() else { return Ok(None) };
     let runtime = build(app, store, &model).await?;
@@ -341,7 +330,7 @@ async fn build(app: &Arc<App>, store: &SessionStore, model: &Model) -> Result<Na
         .durability(store.clone())
         .instructions({
             let image_model = app.images.as_ref().map(|images| images.model().to_owned());
-            let full = format!("{}\n{}\n", base(), about(&app.config, image_model.as_deref()));
+            let full = format!("{}\n{}\n", INSTRUCTIONS, about(&app.config, image_model.as_deref()));
             FULL_INSTRUCTIONS.get_or_init(|| full).as_str()
         })
         .tools_factory(move |handle| session_tools(&factory_app, handle.session_id()));
@@ -432,13 +421,11 @@ fn session_tools(app: &Arc<App>, session: &str) -> Result<Tools, ToolsBuildError
     builder.build()
 }
 
-/// One session per reply chain: a top-level message starts one, and every reply
-/// under it, however deep, continues it. The instructions are part of the id, and so
-/// is an OpenRouter model, so switching backends starts fresh sessions (a saved
-/// session only resumes on the backend that wrote it). The Codex backend that runs
-/// OpenAI and OpenRouter models only takes UUIDv7 ids, so there the same name is hashed into one.
-/// A reply chain's session id. A new generation (after a refusal or a session that won't
-/// resume) gives the chain a fresh session.
+/// A reply chain's session id: a top-level message starts a session, and every reply under it,
+/// however deep, continues it. The instructions are part of the id, and so is an OpenAI or
+/// OpenRouter model, because a saved session only resumes on the backend that wrote it. The Codex
+/// backend that runs those models only takes UUIDv7 ids, so there the same name is hashed into one.
+/// A new generation (after a refusal or a session that won't resume) starts a fresh session.
 pub fn session_id(channel: Id, thread: &str, model: &str, generation: u32) -> String {
     let base = match generation {
         0 => instructions().to_owned(),
@@ -454,14 +441,6 @@ pub fn session_id(channel: Id, thread: &str, model: &str, generation: u32) -> St
     let bits = (hash & !(0xf_u128 << 76) & !(0x3_u128 << 62)) | (0x7_u128 << 76) | (0x2_u128 << 62);
     let hex = format!("{bits:032x}");
     format!("{}-{}-{}-{}-{}", &hex[..8], &hex[8..12], &hex[12..16], &hex[16..20], &hex[20..])
-}
-
-pub fn channel_of(session: &str) -> Option<Id> {
-    session.strip_prefix("imp-")?.split('-').next()?.parse().ok()
-}
-
-pub fn thread_of(session: &str) -> Option<&str> {
-    session.strip_prefix("imp-")?.split('-').nth(1)
 }
 
 /// The message a reply chain starts from: the oldest archived ancestor, or the
@@ -647,7 +626,7 @@ impl Agents {
         }
         let stickers: Vec<String> = message.sticker_items.iter().map(|sticker| sticker.id.to_string()).collect();
         let said = [crate::memory::Said::new(&target.content, &stickers)];
-        lines.extend(crate::attention::recall(&self.app, channel, &session, &target.author_id, &said).await);
+        lines.extend(crate::attention::recall(&self.app, channel, &target.author_id, &said).await);
         lines.push(note.to_owned());
         let turn =
             PendingTurn { channel_id: channel.to_string(), images, prompt: lines.join("\n"), request_id: format!("a{id}"), thread_id: thread.to_owned() };
@@ -680,7 +659,7 @@ impl Agents {
                 Done::default()
             }
         };
-        let posted = self.deliver(channel, &turn.request_id, &text, files, Buttons::None).await.unwrap_or_default();
+        let posted = self.deliver(channel, turn, &text, files, Buttons::None).await.unwrap_or_default();
         hangout::finished(self, channel, target, turn, &posted).await;
     }
 
@@ -693,7 +672,7 @@ impl Agents {
             let Ok(channel) = turn.channel_id.parse::<Id>() else { continue };
             // The moment a turn nobody asked for was about is gone, and so is what an answer to a form is posted with.
             if unprompted(&turn.request_id).is_some() || menu::asked_in_form(&turn.request_id) {
-                let _ = self.app.db().undelivered_turn(&turn.request_id, &turn.channel_id, "cut short by a restart", now()).await;
+                let _ = self.app.db().undelivered_turn(&turn, "cut short by a restart", now()).await;
                 continue;
             }
             if guild_channels(channel) {
@@ -799,7 +778,7 @@ impl Agents {
                 let _ = self.app.rest.unreact(channel, request, "👀").await;
             }
             let failed = outcome.as_ref().err().cloned();
-            let Done { text, files, offer, game_hub } = match outcome {
+            let Done { text, files, offer, library } = match outcome {
                 Ok(done) => done,
                 Err(error) => {
                     crate::log(json!({ "event": "turn.failed", "session": session, "channel": channel, "request": turn.request_id, "error": error }));
@@ -811,7 +790,7 @@ impl Agents {
                 }
             };
             let guild = self.app.cache().guild_of(channel).map(|guild| guild.id);
-            let site = if self.app.sites.get().is_some()
+            let imprint = if self.app.imprints.get().is_some()
                 && menu::form(&turn.request_id).is_none()
                 && let Some(request) = menu::answers(&turn.request_id)
                 && let Some(guild) = guild
@@ -820,15 +799,17 @@ impl Agents {
             } else {
                 None
             };
-            let buttons = match (&failed, &offer, site) {
-                (_, _, Some(site)) => Buttons::Row(actions::open_site_row(&site, guild.is_some_and(|guild| crate::sites::arcade::available(&self.app, guild)))),
+            let buttons = match (&failed, &offer, imprint) {
+                (_, _, Some(imprint)) => {
+                    Buttons::Row(actions::open_row(&imprint, guild.is_some_and(|guild| crate::imprints::launcher::available(&self.app, guild))))
+                }
                 (Some(_), _, None) => Buttons::Failed,
                 (None, Some(offer), None) => Buttons::Row(actions::offer_row(offer)),
-                (None, None, None) if game_hub => Buttons::Hub,
+                (None, None, None) if library => Buttons::Library,
                 (None, None, None) => Buttons::None,
             };
             let text = if matches!(&buttons, Buttons::Row(_)) && text.trim().is_empty() && files.is_empty() { "Done.".to_owned() } else { text };
-            let posted = self.deliver(channel, &turn.request_id, &text, files, buttons).await;
+            let posted = self.deliver(channel, &turn, &text, files, buttons).await;
             if failed.is_none() && posted.as_ref().is_ok_and(|posted| !posted.is_empty()) {
                 menu::remove(&self.app, channel, menu::replaces(&turn.request_id)).await;
             }
@@ -894,48 +875,6 @@ impl Agents {
         crate::log(json!({ "event": "schedule.stopped", "schedule": schedule, "failures": failures, "told": told }));
     }
 
-    /// Runs a past turn again in a fresh session and returns the reply without posting it
-    /// (replay.rs). The chain above it is shown first, since its own prompt may carry only what was new.
-    pub async fn replay(self: &Arc<Self>, turn: &PendingTurn, run: &str, attempt: u32) -> Result<String, String> {
-        let channel: Id = turn.channel_id.parse().map_err(|_| "bad channel id")?;
-        // Each run and attempt gets its own session, so a rerun never reopens an earlier one's history.
-        let thread = format!("replay{}r{}a{attempt}", turn.request_id, fingerprint(run));
-        let session = session_id(channel, &thread, self.app.config.model.id(), 0);
-        self.app.place(&session, channel, &thread);
-        let sent = self.app.db().message(&turn.request_id).await?.map(|message| message.created_at);
-        if let Some(sent) = sent {
-            self.app.set_replay_time(&session, sent);
-        }
-        // Delivered turns keep no prompt, so it's built again from the archive as a first turn
-        // would see it: the channel's recent messages and the chain above, then the message.
-        let db = self.app.db();
-        let message = db.message(&turn.request_id).await?.ok_or("the message is no longer archived")?;
-        let ancestors = match message.reply_to.as_deref() {
-            Some(parent) => db.ancestors(parent).await.unwrap_or_default(),
-            None => Vec::new(),
-        };
-        let limit = self.app.config.context_messages;
-        let recent = db.recent(&turn.channel_id, None, Some(message.created_at), limit).await.unwrap_or_default();
-        let me = self.app.cache().me.map(|id| id.to_string()).unwrap_or_default();
-        let chat = context(recent, &ancestors, None, &me, limit);
-        let (mut lines, zone) = self.header(channel, &session, &message.author_id).await;
-        lines.extend(chat.iter().map(|entry| text::render(entry, "chat")));
-        lines.push(text::render_in(&message, "message", Some(&zone)));
-        let mut said = vec![crate::memory::Said::new(&message.content, &[])];
-        said.extend(ancestors.first().map(|parent| crate::memory::Said::new(&parent.content, &[])));
-        lines.extend(crate::attention::recall(&self.app, channel, &session, &message.author_id, &said).await);
-        let replayed = PendingTurn { prompt: lines.join("\n"), ..turn.clone() };
-        let running = Mutex::new(Running::default());
-        let mut live = None;
-        let key = format!("{}.{}", turn.request_id, &session[session.len().saturating_sub(8)..]);
-        let outcome = self.run(&self.runtime, &session, &key, &replayed, &mut live, &running).await;
-        if let Some(open) = live {
-            let _ = open.agent.shutdown().await;
-        }
-        self.app.forget_workspace(&session);
-        outcome.map(|done| done.text)
-    }
-
     /// Answers a turn in a fresh session after its own can't go on: the chain moves to a new
     /// generation, so later turns start fresh too. A refused turn runs on the fallback model when
     /// one is set, an overloaded one on the same model through OpenRouter, and a session that won't
@@ -963,7 +902,7 @@ impl Agents {
     }
 
     /// Runs one attempt at a turn. `key` is the attempt's durable request id: nanocode keys a
-    /// request by it across the store, so a retry, a fresh session or a replay needs its own.
+    /// request by it across the store, so a retry or a fresh session needs its own.
     async fn run(
         self: &Arc<Self>,
         runtime: &Nanocode,
@@ -1014,10 +953,7 @@ impl Agents {
         .await;
         let spent = self.app.web.take_spent(session);
         let cost = seen.cost.as_ref().and_then(Value::as_f64).or(seen.priced);
-        // A replay reruns real turns: its cost counts toward the replay's cap and must not overwrite theirs.
-        if self.app.config.dry {
-            *self.app.replay_usd.lock().expect("replay usd lock") += cost.unwrap_or(crate::replay::UNPRICED_USD) + spent;
-        } else if cost.is_some() || spent > 0.0 {
+        if cost.is_some() || spent > 0.0 {
             let tools = seen.tools.join(",");
             if let Err(error) = self.app.db().cost_turn(&turn.request_id, cost, spent, &tools).await {
                 crate::log(json!({ "event": "turn.cost_unsaved", "request": turn.request_id, "error": error }));
@@ -1031,7 +967,7 @@ impl Agents {
         };
         for steer in steers {
             if seen.steered.contains(&steer.request_id) {
-                let _ = self.app.db().finish_turn(&steer.request_id, &steer.channel_id, TurnStatus::Steered, now()).await;
+                let _ = self.app.db().finish_turn(&steer, TurnStatus::Steered, now()).await;
             } else {
                 crate::log(json!({ "event": "steer.unread", "request": steer.request_id }));
                 let _ = self.app.db().start_turn(&steer, now()).await;
@@ -1042,8 +978,8 @@ impl Agents {
         // Nobody else could see what a private answer's buttons did, and a schedule's own turn has nobody asking.
         let offered = request != 0 && !matches!(form, Some((menu::Form::AskPrivately, _)));
         let offer = if offered { actions::offer(&state.made.lock().expect("made lock")) } else { None };
-        let game_hub = offered && *state.game_hub.lock().expect("game hub lock");
-        Ok(Done { text: outcome?, files: state.take_files(), offer, game_hub })
+        let library = offered && *state.library.lock().expect("library lock");
+        Ok(Done { text: outcome?, files: state.take_files(), offer, library })
     }
 
     async fn open(&self, runtime: &Nanocode, session: &str) -> Result<Live, String> {
@@ -1102,8 +1038,9 @@ impl Agents {
     }
 
     /// Posts a turn's reply and keeps whether all of it reached Discord; the error is Discord's refusal.
-    async fn deliver(&self, channel: Id, request: &str, text: &str, mut files: Vec<File>, buttons: Buttons) -> Result<Vec<Id>, String> {
-        let mut text = if matches!(buttons, Buttons::Hub) {
+    async fn deliver(&self, channel: Id, turn: &PendingTurn, text: &str, mut files: Vec<File>, buttons: Buttons) -> Result<Vec<Id>, String> {
+        let request = turn.request_id.as_str();
+        let mut text = if matches!(buttons, Buttons::Library) {
             files.clear();
             String::new()
         } else {
@@ -1115,13 +1052,13 @@ impl Agents {
             text = format!("{}\n{said}", answer.lead);
         }
         components::name_images(&mut files);
-        let parts = if matches!(buttons, Buttons::Hub) { vec![String::new()] } else { components::parts(&text) };
+        let parts = if matches!(buttons, Buttons::Library) { vec![String::new()] } else { components::parts(&text) };
         let posted = post_parts(&parts, &files, &nonce(request), &Reply { agents: self, channel, request, buttons }).await;
         self.answers.lock().expect("answers lock").remove(request);
         let db = self.app.db();
         let saved = match &posted {
-            Ok(_) => db.finish_turn(request, &channel.to_string(), TurnStatus::Delivered, now()).await,
-            Err(error) => db.undelivered_turn(request, &channel.to_string(), error, now()).await,
+            Ok(_) => db.finish_turn(turn, TurnStatus::Delivered, now()).await,
+            Err(error) => db.undelivered_turn(turn, error, now()).await,
         };
         if let Err(error) = saved {
             crate::log(json!({ "event": "turn.unsaved", "request": request, "error": error }));
@@ -1549,7 +1486,7 @@ impl Agents {
         let stickers = |message: &DiscordMessage| message.sticker_items.iter().map(|sticker| sticker.id.to_string()).collect::<Vec<_>>();
         let mut said = vec![crate::memory::Said::new(&stored.content, &stickers(message))];
         said.extend(message.referenced_message.as_deref().map(|parent| crate::memory::Said::new(&parent.content, &stickers(parent))));
-        lines.extend(crate::attention::recall(&self.app, channel, key, &stored.author_id, &said).await);
+        lines.extend(crate::attention::recall(&self.app, channel, &stored.author_id, &said).await);
         (lines.join("\n"), images)
     }
 
@@ -1565,7 +1502,7 @@ impl Agents {
             if workspace.write(path.as_bytes(), &bytes).await.is_ok() {
                 saved.push(path);
             }
-            if let Some(kind) = crate::tools::image_type(&bytes)
+            if let Some(kind) = crate::image::image_type(&bytes)
                 && bytes.len() as u64 <= IMAGE_BYTES
             {
                 images.push(format!("data:{kind};base64,{}", text::base64(&bytes)));
@@ -1674,15 +1611,15 @@ enum Buttons {
     /// The reply only says the turn failed: Try again and Delete, which name its messages.
     Failed,
     Row(Value),
-    Hub,
+    Library,
 }
 
 impl Poster for Reply<'_> {
     async fn send(&self, post: Post<'_>) -> Result<Vec<Id>, String> {
-        if matches!(self.buttons, Buttons::Hub) {
+        if matches!(self.buttons, Buttons::Library) {
             return self
                 .agents
-                .post(self.channel, self.request, json!({"components":[actions::game_hub_row()]}), &post, &[], &post.nonce)
+                .post(self.channel, self.request, json!({"components":[actions::library_row()]}), &post, &[], &post.nonce)
                 .await
                 .map(|sent| sent.into_iter().collect());
         }
@@ -1944,14 +1881,11 @@ mod tests {
     }
 
     #[test]
-    fn session_ids_carry_their_channel_and_thread() {
+    fn session_ids_differ_by_thread_model_and_generation() {
         let session = session_id(1234, "99", "claude-opus-5-5", 0);
-        assert_eq!(channel_of(&session), Some(1234));
-        assert_eq!(thread_of(&session), Some("99"));
         assert_ne!(session, session_id(1234, "100", "claude-opus-5-5", 0));
         assert_ne!(session, session_id(1234, "99", "google/gemini-4-neon", 0));
         assert_ne!(session, session_id(1234, "99", "claude-opus-5-5", 1));
-        assert_eq!(thread_of(&session_id(1234, "99", "claude-opus-5-5", 2)), Some("99"));
     }
 
     #[test]
