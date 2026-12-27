@@ -24,28 +24,29 @@ use crate::{
 pub const PRIVATE: u64 = 1 << 6;
 const ASK: &str = "Ask imp";
 const REMIND: &str = "Remind me";
+const NAME_IT: &str = "Use the Imprint's name from its link, like `pocket-putt`.";
 const HOUR: i64 = 3_600_000;
 /// When a reminder can come back, as a form's choices.
 const WHEN: [(&str, &str); 5] =
     [("hour", "In an hour"), ("hours", "In 3 hours"), ("morning", "Tomorrow at 9 AM"), ("days", "In 3 days"), ("week", "In a week")];
 
-/// What imp adds to every message's Apps menu.
+/// What imp adds to every message's Apps menu, and `/imp` for a server's admins.
 pub fn commands(sites: bool) -> Value {
     let on_message = |name: &str| json!({ "name": name, "type": 3, "contexts": [0] });
     let mut commands = vec![on_message(ASK), on_message(REMIND)];
     if sites {
-        let word = |name: &str, description: &str| {
+        let word = |name: &str, description: &str, required: bool| {
             json!({
-                "name": name, "description": description, "type": 3, "required": true, "min_length": 1, "max_length": 40
+                "name": name, "description": description, "type": 3, "required": required, "min_length": 1, "max_length": 40
             })
         };
-        commands.push(json!({ "name": "sites", "type": 1, "contexts": [0], "description": "Manage published sites", "options": [
-            { "name": "subdomain", "type": 1, "description": "Set this server's imp.house name", "options": [word("name", "Server subdomain")] },
-            { "name": "hub-alias", "type": 1, "description": "Send an old hub to the server library", "options": [word("site", "Old hub name in its URL")] },
-            { "name": "hub-restore", "type": 1, "description": "Restore a site that was redirected to the library", "options": [word("site", "Site name in its URL")] },
-            { "name": "delete", "type": 1, "description": "Delete a site, its versions and its state", "options": [word("site", "Site name in its URL")] },
-            { "name": "delete-global", "type": 1, "description": "Delete a site in any server (imp maintainer only)",
-                "options": [word("server", "Server subdomain"), word("site", "Site name in its URL")] }
+        let imprint = || word("imprint", "Its name in the link, like pocket-putt", true);
+        commands.push(json!({ "name": "imp", "type": 1, "contexts": [0], "description": "Manage this server's Imprints", "options": [
+            { "name": "address", "type": 1, "description": "Pick this server's web address", "options": [word("name", "The first part of name.imp.house", true)] },
+            { "name": "delete", "type": 1, "description": "Delete an Imprint and everything saved in it",
+                "options": [imprint(), word("server", "Another server's address (imp's maintainer only)", false)] },
+            { "name": "redirect", "type": 1, "description": "Make an Imprint's link open the server library instead", "options": [imprint()] },
+            { "name": "undo-redirect", "type": 1, "description": "Make a redirected Imprint open normally again", "options": [imprint()] }
         ] }));
     }
     json!(commands)
@@ -199,7 +200,7 @@ pub async fn on_interaction(agents: Arc<Agents>, interaction: Interaction) {
     let (Some(user), Some(guild), Some(channel)) = (interaction.author(), interaction.guild_id, &interaction.channel) else { return };
     let used = Used { app, id: interaction.id.get(), token: &interaction.token, guild: guild.get(), channel: channel.id.get(), user: user.id.get() };
     match &interaction.data {
-        Some(InteractionData::ApplicationCommand(command)) if command.name == "sites" => {
+        Some(InteractionData::ApplicationCommand(command)) if command.name == "imp" => {
             let admin = interaction.member.as_ref().and_then(|member| member.permissions).is_some_and(|p| p.contains(Permissions::ADMINISTRATOR))
                 || app.cache().guild(used.guild).is_some_and(|guild| guild.owner() == used.user);
             manage_sites(&used, admin, command).await;
@@ -369,55 +370,56 @@ fn about(rest: &str) -> Option<(Made, Id, Id)> {
 
 async fn manage_sites(used: &Used<'_>, admin: bool, command: &CommandData) {
     if used.app.sites.get().is_none() {
-        return used.say("Sites are off.").await;
+        return used.say("Imprints are off.").await;
     }
     let Some(action) = command.options.first() else { return };
     let CommandOptionValue::SubCommand(options) = &action.value else { return };
+    // People may type a title, so "Pocket Putt" finds pocket-putt.
     let get = |name: &str| {
         options.iter().find(|option| option.name == name).and_then(|option| match &option.value {
-            CommandOptionValue::String(s) if crate::sites::label(s) => Some(s.as_str()),
+            CommandOptionValue::String(s) => Some(s.trim().to_lowercase().replace(' ', "-")).filter(|s| crate::sites::label(s)),
             _ => None,
         })
     };
-    let global = action.name == "delete-global";
+    let global = action.name == "delete" && options.iter().any(|option| option.name == "server");
     let maintainer = used.app.global_maintainer(used.user);
     if !(if global { maintainer } else { admin || maintainer }) {
         return used.say(if global { "Only imp's maintainer can do that." } else { "Only a server administrator can do that." }).await;
     }
     let guild = used.guild.to_string();
     let said = match action.name.as_str() {
-        "subdomain" => {
-            let Some(name) = get("name").filter(|name| !matches!(*name, "www" | "admin" | "api" | "mail" | "status" | "arcade" | "open")) else {
-                return used.say("Use an available name with lowercase letters, numbers or hyphens.").await;
+        "address" => {
+            let Some(name) = get("name").filter(|name| !matches!(name.as_str(), "www" | "admin" | "api" | "mail" | "status" | "arcade" | "open")) else {
+                return used.say("Pick another name, using only letters, numbers and hyphens.").await;
             };
-            match used.app.db().site_subdomain(&guild, name).await {
-                Ok(()) => format!("This server's sites are now at `{name}.imp.house`."),
-                Err(_) => "I couldn't set that subdomain. It may already be taken.".to_owned(),
+            match used.app.db().site_subdomain(&guild, &name).await {
+                Ok(()) => format!("This server's Imprints are now at https://{name}.imp.house. Old links still work."),
+                Err(_) => "I couldn't set that address. It may already be taken.".to_owned(),
             }
         }
-        "hub-alias" | "hub-restore" => {
+        "redirect" | "undo-redirect" => {
             if !crate::sites::arcade::enabled(used.app) {
                 return used.say("The server library isn't enabled.").await;
             }
-            let Some(site) = get("site") else { return used.say("Give the old hub name from its URL.").await };
-            let redirect = action.name == "hub-alias";
-            match used.app.db().site_hub_redirect(&guild, site, redirect).await {
-                Ok(true) if redirect => "Old links now open the server library. The original versions and data are kept.".to_owned(),
-                Ok(true) => "Restored the original site.".to_owned(),
-                Ok(false) => "I couldn't find that site.".to_owned(),
-                Err(_) => "I couldn't update that site.".to_owned(),
+            let Some(site) = get("imprint") else { return used.say(NAME_IT).await };
+            let redirect = action.name == "redirect";
+            match used.app.db().site_hub_redirect(&guild, &site, redirect).await {
+                Ok(true) if redirect => format!("`{site}` now opens the server library. Its versions and saves are kept."),
+                Ok(true) => format!("`{site}` opens normally again."),
+                Ok(false) => "I couldn't find that Imprint.".to_owned(),
+                Err(_) => "I couldn't change that Imprint. Try again in a minute.".to_owned(),
             }
         }
-        "delete" | "delete-global" => {
-            let Some(site) = get("site") else { return used.say("Give the site name from its URL.").await };
+        "delete" => {
+            let Some(site) = get("imprint") else { return used.say(NAME_IT).await };
             let server = get("server");
             if global && server.is_none() {
-                return used.say("Give the server subdomain from the URL.").await;
+                return used.say("Give the server's address, like the name in name.imp.house.").await;
             }
-            match used.app.db().site_delete(if global { server } else { None }, &guild, site).await {
-                Ok(true) => format!("Deleted `{site}` and all its versions and state."),
-                Ok(false) => "I couldn't find that site.".to_owned(),
-                Err(_) => "I couldn't delete that site.".to_owned(),
+            match used.app.db().site_delete(server.as_deref(), &guild, &site).await {
+                Ok(true) => format!("Deleted `{site}` and everything saved in it."),
+                Ok(false) => "I couldn't find that Imprint.".to_owned(),
+                Err(_) => "I couldn't delete that Imprint. Try again in a minute.".to_owned(),
             }
         }
         _ => return,

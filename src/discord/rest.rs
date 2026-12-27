@@ -201,9 +201,11 @@ impl Rest {
         self.call_with(method, &path, body, first).await.map_err(|error| without(error, token))
     }
 
-    /// Sets the commands in a message's Apps menu, replacing the ones there.
+    /// Sets the app's commands, replacing the ones there.
     pub async fn register_commands(&self, application: Id, commands: &Value) -> Result<()> {
-        self.call(Method::PUT, &format!("/applications/{application}/commands"), Body::Json(commands)).await.map(drop)
+        let path = format!("/applications/{application}/commands");
+        let registered: Value = self.get(&path).await?;
+        self.call(Method::PUT, &path, Body::Json(&with_entry_point(commands, &registered))).await.map(drop)
     }
 
     pub async fn delete(&self, channel: Id, message: Id) -> Result<()> {
@@ -374,6 +376,12 @@ fn reaction(emoji: &str) -> String {
     trimmed.trim_matches(':').to_owned()
 }
 
+/// Discord creates the command that launches the Activity, and refuses an update that leaves it out.
+fn with_entry_point(commands: &Value, registered: &Value) -> Value {
+    let entry_point = registered.as_array().into_iter().flatten().filter(|command| command["type"] == 4);
+    commands.as_array().into_iter().flatten().chain(entry_point).cloned().collect()
+}
+
 fn emoji_mention(emoji: &Value) -> Option<String> {
     let (name, id) = (emoji["name"].as_str()?, emoji["id"].as_str()?);
     let animated = if emoji["animated"].as_bool() == Some(true) { "a" } else { "" };
@@ -392,6 +400,15 @@ fn encode(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn registering_commands_keeps_only_the_activity_launcher() {
+        let launch = json!({ "id": "1", "name": "launch", "type": 4, "handler": 2 });
+        let ask = json!({ "name": "Ask imp", "type": 3 });
+        let registered = json!([{ "id": "2", "name": "old", "type": 1 }, launch]);
+        assert_eq!(with_entry_point(&json!([ask]), &registered), json!([ask, launch]));
+        assert_eq!(with_entry_point(&json!([ask]), &json!([])), json!([ask]));
+    }
 
     #[test]
     fn reactions_take_any_emoji_spelling() {
