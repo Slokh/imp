@@ -24,7 +24,7 @@ spec:
           imagePullPolicy: IfNotPresent
           env:
             - name: IMP_MODEL
-              value: claude-opus-5-5
+              value: google/gemini-helium
             - name: IMP_THINKING
               value: medium
             - name: IMP_MAINTAINER

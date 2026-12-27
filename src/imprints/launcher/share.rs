@@ -118,7 +118,7 @@ pub(super) async fn request(app: &App, imprints: &Imprints, application: Id, gui
     if member["pending"] == true || member["communication_disabled_until"].as_str().and_then(crate::text::parse_time).is_some_and(|until| until > at) {
         return Ok(failure(Status::FORBIDDEN, "You can't post in this channel right now."));
     }
-    if !app.allow_share(user, at) {
+    if !app.allow_share(guild, user, at) {
         return Ok(failure(Status::TOO_MANY_REQUESTS, "Wait a moment before sharing again."));
     }
     let payload = card.discord(&imprint, Some(user), &nonce);

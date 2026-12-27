@@ -22,35 +22,48 @@ use crate::db;
 
 const READABLE: Permissions = Permissions::VIEW_CHANNEL.union(Permissions::READ_MESSAGE_HISTORY);
 
-/// The channels everyone who can read a channel can also read: what a reply there may draw on.
+/// The channels everyone who can read a channel can also read, all in its server: what a reply there may draw on.
 /// Only the cache makes one, so a lookup that takes a Readable can't be handed any other list.
 /// It always holds the channel it was made for.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Readable(Vec<String>);
+pub struct Readable {
+    guild: String,
+    channels: Vec<String>,
+}
 
 impl Readable {
-    fn only(channel: Id) -> Self {
-        Self(vec![channel.to_string()])
+    fn only(guild: Option<&Guild>, channel: Id) -> Self {
+        Self { guild: guild.map(|guild| guild.id.to_string()).unwrap_or_default(), channels: vec![channel.to_string()] }
     }
 
     #[cfg(test)]
     pub fn of(channels: &[&str]) -> Self {
-        Self(channels.iter().map(|&id| id.to_owned()).collect())
+        Self { guild: "g1".into(), channels: channels.iter().map(|&id| id.to_owned()).collect() }
+    }
+
+    #[cfg(test)]
+    pub fn within(self, guild: &str) -> Self {
+        Self { guild: guild.into(), ..self }
+    }
+
+    /// The server they are in; empty when imp doesn't know the channel.
+    pub fn guild(&self) -> &str {
+        &self.guild
     }
 
     pub fn contains(&self, channel: &str) -> bool {
-        self.0.iter().any(|id| id == channel)
+        self.channels.iter().any(|id| id == channel)
     }
 
     /// Just this channel when it is readable, else nothing.
     pub fn narrow(mut self, channel: Id) -> Self {
         let channel = channel.to_string();
-        self.0.retain(|id| *id == channel);
+        self.channels.retain(|id| *id == channel);
         self
     }
 
     pub fn ids(&self) -> &[String] {
-        &self.0
+        &self.channels
     }
 }
 
@@ -220,6 +233,11 @@ impl Cache {
         self.channel_guild.get(&channel_id).and_then(|guild| self.guilds.get(guild))
     }
 
+    /// The servers imp is in.
+    pub fn guild_ids(&self) -> Vec<String> {
+        self.guilds.keys().map(Id::to_string).collect()
+    }
+
     pub fn guild(&self, id: Id) -> Option<&Guild> {
         self.guilds.get(&id)
     }
@@ -246,7 +264,9 @@ impl Cache {
     }
 
     pub fn convert(&self, message: &Message) -> db::Message {
-        let guild = message.guild_id.and_then(|id| self.guilds.get(&id.get()));
+        // Messages read over REST don't name their server.
+        let guild_id = message.guild_id.map(|id| id.get()).or_else(|| self.channel_guild.get(&message.channel_id.get()).copied());
+        let guild = guild_id.and_then(|id| self.guilds.get(&id));
         let author_name = message
             .member
             .as_ref()
@@ -277,7 +297,7 @@ impl Cache {
             channel_id: message.channel_id.to_string(),
             content,
             created_at: message.timestamp.as_micros() / 1000,
-            guild_id: message.guild_id.map(|id| id.to_string()),
+            guild_id: guild_id.map(|id| id.to_string()).unwrap_or_default(),
             id: message.id.to_string(),
             reply_to: message
                 .reference
@@ -382,13 +402,13 @@ impl Cache {
     /// The channels a reply in `from` may draw on. While the member list loads that is only
     /// `from` itself; searchable says when the full answer is known.
     pub fn readable(&self, from: Id) -> Readable {
-        self.searchable(from).unwrap_or_else(|| Readable::only(from))
+        self.searchable(from).unwrap_or_else(|| Readable::only(self.guild_of(from), from))
     }
 
     /// The channels everyone who can read `from` can also read, or None while the
     /// member list is still loading and the audience can't be known yet.
     pub fn searchable(&self, from: Id) -> Option<Readable> {
-        let Some(guild) = self.guild_of(from) else { return Some(Readable::only(from)) };
+        let Some(guild) = self.guild_of(from) else { return Some(Readable::only(None, from)) };
         if !guild.members_ready {
             return None;
         }
@@ -427,7 +447,7 @@ impl Cache {
                 ids.push(id.to_string());
             }
         }
-        Some(Readable(ids))
+        Some(Readable { guild: guild.id.to_string(), channels: ids })
     }
 
     /// Channels imp can read that hold threads (text, announcement, forum and media).
@@ -736,7 +756,7 @@ mod tests {
     }
 
     fn sorted(readable: Option<Readable>) -> Option<Vec<String>> {
-        readable.map(|Readable(mut ids)| {
+        readable.map(|Readable { channels: mut ids, .. }| {
             ids.sort();
             ids
         })

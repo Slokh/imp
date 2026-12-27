@@ -261,7 +261,7 @@ impl Mercator {
         let legs: f64 = job["payments"]["legs"].as_array().into_iter().flatten().filter_map(|leg| leg["amount"].as_str()?.parse::<f64>().ok()).sum();
         let paid = if legs > 0.0 { legs } else { total };
         *turn.mercator_spent.lock().expect("mercator spent lock") += paid;
-        if let Err(error) = app.db().save_mercator_run(job["jobId"].as_str().unwrap_or(&key), paid, crate::agent::now()).await {
+        if let Err(error) = app.db().save_mercator_run(&turn.guild.to_string(), job["jobId"].as_str().unwrap_or(&key), paid, crate::agent::now()).await {
             crate::log(json!({ "event": "mercator.unsaved", "request": turn.request, "usd": paid, "error": error }));
         }
         app.web.charge(&turn.session, paid);

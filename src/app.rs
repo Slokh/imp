@@ -14,6 +14,9 @@ use crate::{
     discord::{Cache, Id, Rest, cache::Readable, rest::File},
 };
 
+/// The Imprint an Activity should open, and until when; kept by server and person.
+type Launch = (Option<String>, i64);
+
 pub struct App {
     pub cache: Mutex<Cache>,
     pub config: Config,
@@ -24,8 +27,8 @@ pub struct App {
     pub store: Arc<dyn Store>,
     pub web: Arc<crate::web::Web>,
     pub imprints: OnceLock<crate::imprints::Imprints>,
-    launches: Mutex<HashMap<Id, (Option<String>, i64)>>,
-    shares: Mutex<HashMap<Id, i64>>,
+    launches: Mutex<HashMap<(Id, Id), Launch>>,
+    shares: Mutex<HashMap<(Id, Id), i64>>,
     pub images: Option<crate::image::Images>,
     /// Paid outside APIs, when the maintainer connected Mercator (mercator.rs).
     pub mercator: OnceLock<crate::mercator::Mercator>,
@@ -41,10 +44,8 @@ pub struct App {
     scheduled: Mutex<HashMap<String, Scheduled>>,
     /// Each reply chain's session generation ("channel:thread"), loaded on start.
     generations: Mutex<HashMap<String, u32>>,
-    /// Where ambient is on, as the maintainer set it (the ambient setting), loaded on start.
-    ambient: Mutex<crate::ambient::Modes>,
-    /// Channels where someone paused ambient chime-ins (the ambient_paused setting), loaded on start.
-    pauses: Mutex<crate::ambient::Pauses>,
+    /// Each server's ambient: where the maintainer turned it on and where someone paused it, loaded on start.
+    ambient: Mutex<HashMap<Id, crate::ambient::Ambient>>,
     /// Each server's roster and when it was made, so a busy channel doesn't rebuild it every turn.
     pub rosters: Mutex<HashMap<Id, (i64, String)>>,
     /// Who posted the images imp saved, by a hash of their bytes, so a copy or crop of a protected
@@ -88,6 +89,8 @@ pub struct Turn {
     pub library: Mutex<bool>,
     /// Nobody asked for it, so it only looks things up and talks (tools::call).
     pub unprompted: bool,
+    /// The server the request came from: everything a tool reads or changes is its.
+    pub guild: Id,
     pub channel: Id,
     pub files: Mutex<Vec<File>>,
     pub request: Id,
@@ -134,7 +137,6 @@ impl App {
             scheduled: Mutex::new(HashMap::new()),
             generations: Mutex::new(HashMap::new()),
             ambient: Mutex::default(),
-            pauses: Mutex::default(),
             rosters: Mutex::default(),
             posted: Mutex::default(),
             hangouts: Mutex::default(),
@@ -144,31 +146,31 @@ impl App {
     }
 
     /// Discord's Activity callback opens the launcher, but doesn't say which Imprint was pressed. None is the library.
-    pub fn launch(&self, user: Id, imprint: Option<String>) -> bool {
+    pub fn launch(&self, guild: Id, user: Id, imprint: Option<String>) -> bool {
         let now = crate::agent::now();
         let mut launches = self.launches.lock().expect("launches lock");
         launches.retain(|_, (_, expires)| *expires > now);
-        if launches.len() >= 128 && !launches.contains_key(&user) {
+        if launches.len() >= 128 && !launches.contains_key(&(guild, user)) {
             return false;
         }
-        launches.insert(user, (imprint, now + 180_000));
+        launches.insert((guild, user), (imprint, now + 180_000));
         true
     }
 
-    pub fn launched(&self, user: Id) -> Option<String> {
+    pub fn launched(&self, guild: Id, user: Id) -> Option<String> {
         let now = crate::agent::now();
         let launches = self.launches.lock().expect("launches lock");
-        launches.get(&user).filter(|(_, expires)| *expires > now).and_then(|(imprint, _)| imprint.clone())
+        launches.get(&(guild, user)).filter(|(_, expires)| *expires > now).and_then(|(imprint, _)| imprint.clone())
     }
 
     /// Bound chat traffic from Activity pages without adding any work when nobody shares.
-    pub fn allow_share(&self, user: Id, now: i64) -> bool {
+    pub fn allow_share(&self, guild: Id, user: Id, now: i64) -> bool {
         let mut shares = self.shares.lock().expect("shares lock");
         shares.retain(|_, until| *until > now);
-        if shares.len() >= 256 || shares.contains_key(&user) {
+        if shares.len() >= 256 || shares.contains_key(&(guild, user)) {
             return false;
         }
-        shares.insert(user, now + 10_000);
+        shares.insert((guild, user), now + 10_000);
         true
     }
 
@@ -211,22 +213,32 @@ impl App {
         self.config.maintainer == Some(user)
     }
 
-    /// The ambient setting, as ambient::Modes reads it.
-    pub fn load_ambient(&self, saved: Option<String>) {
-        *self.ambient() = crate::ambient::Modes::parse(&saved.unwrap_or_default());
+    /// Each server's saved modes and pauses.
+    pub fn load_ambient(&self, saved: Vec<(String, String, String)>) {
+        let read = |(guild, modes, pauses): (String, String, String)| Some((guild.parse().ok()?, crate::ambient::Ambient::parse(&modes, &pauses)));
+        self.ambient.lock().expect("ambient lock").extend(saved.into_iter().filter_map(read));
     }
 
-    /// Where ambient is on, as the maintainer set it.
-    pub fn ambient(&self) -> std::sync::MutexGuard<'_, crate::ambient::Modes> {
-        self.ambient.lock().expect("ambient lock")
+    /// Where ambient is on and paused in a server.
+    pub fn ambient(&self, guild: Id) -> crate::ambient::Ambient {
+        self.ambient.lock().expect("ambient lock").get(&guild).cloned().unwrap_or_default()
+    }
+
+    /// Changes a server's ambient and saves it, returning what it is now.
+    pub async fn change_ambient(&self, guild: Id, change: impl FnOnce(&mut crate::ambient::Ambient)) -> Result<crate::ambient::Ambient, String> {
+        let changed = {
+            let mut servers = self.ambient.lock().expect("ambient lock");
+            let ambient = servers.entry(guild).or_default();
+            change(ambient);
+            ambient.clone()
+        };
+        self.db.save_ambient(&guild.to_string(), &changed.modes.saved(), &changed.pauses.saved()).await?;
+        Ok(changed)
     }
 
     pub fn ambient_mode(&self, channel: Id) -> crate::ambient::Mode {
-        let (server, parent) = {
-            let cache = self.cache();
-            cache.guild_of(channel).map_or((0, None), |guild| (guild.id, guild.thread_parent(channel)))
-        };
-        self.ambient().get(server, channel, parent)
+        let place = self.cache().guild_of(channel).map(|guild| (guild.id, guild.thread_parent(channel)));
+        place.map(|(guild, parent)| self.ambient(guild).modes.get(channel, parent)).unwrap_or_default()
     }
 
     /// Forgets a server's memories read for matching, after one changed.
@@ -234,23 +246,9 @@ impl App {
         self.memories.lock().expect("memories lock").remove(guild);
     }
 
-    /// The ambient_paused setting.
-    pub fn load_pauses(&self, saved: Option<String>) {
-        *self.pauses.lock().expect("pauses lock") = crate::ambient::Pauses::parse(&saved.unwrap_or_default());
-    }
-
     pub fn ambient_paused(&self, channel: Id, now: i64) -> bool {
-        self.pauses.lock().expect("pauses lock").paused(channel, now)
-    }
-
-    /// Pauses ambient in a channel until a time (None lifts the pause), returning the setting to save.
-    pub fn pause_ambient(&self, channel: Id, until: Option<i64>, now: i64) -> String {
-        self.pauses.lock().expect("pauses lock").set(channel, until, now)
-    }
-
-    /// The channels where ambient is paused, and until when.
-    pub fn ambient_pauses(&self, now: i64) -> Vec<(Id, i64)> {
-        self.pauses.lock().expect("pauses lock").running(now)
+        let guild = self.cache().guild_of(channel).map(|guild| guild.id);
+        guild.is_some_and(|guild| self.ambient(guild).pauses.paused(channel, now))
     }
 
     /// Notes who posted an image imp saved.
@@ -277,7 +275,7 @@ impl App {
     }
 
     /// Moves a reply chain on to a fresh session, returning the new generation.
-    pub async fn next_generation(&self, channel: Id, thread: &str) -> u32 {
+    pub async fn next_generation(&self, guild: &str, channel: Id, thread: &str) -> u32 {
         let key = format!("{channel}:{thread}");
         let generation = {
             let mut generations = self.generations.lock().expect("generations lock");
@@ -285,7 +283,7 @@ impl App {
             *generation += 1;
             *generation
         };
-        if let Err(error) = self.db.save_generation(&key, generation).await {
+        if let Err(error) = self.db.save_generation(guild, &key, generation).await {
             crate::log(serde_json::json!({ "event": "generation.unsaved", "thread": key, "error": error }));
         }
         generation
@@ -306,7 +304,7 @@ impl App {
     pub fn begin(
         &self,
         session: &str,
-        channel: Id,
+        (guild, channel): (Id, Id),
         request: Id,
         asker: Option<Id>,
         unprompted: bool,
@@ -318,6 +316,7 @@ impl App {
             made: Mutex::default(),
             library: Mutex::default(),
             unprompted,
+            guild,
             channel,
             files: Mutex::new(Vec::new()),
             generated: Mutex::default(),

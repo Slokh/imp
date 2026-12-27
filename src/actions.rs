@@ -327,7 +327,7 @@ async fn remind(used: &Used<'_>, text: &str, when: &str) -> Result<i64, String> 
             "days" => now + 3 * 24 * HOUR,
             "week" => now + 7 * 24 * HOUR,
             _ => {
-                let zone = db.zone(&user).await?.map_or_else(|| app.config.time_zone.clone(), |(zone, _)| zone);
+                let zone = db.zone(&used.guild.to_string(), &user).await?.map_or_else(|| app.config.time_zone.clone(), |(zone, _)| zone);
                 db.tomorrow_at_nine(now, &zone).await?
             }
         };
@@ -424,7 +424,7 @@ async fn pressed(agents: &Arc<Agents>, used: &Used<'_>, message: Id, text: &str,
             {
                 return used.say("That Imprint isn't available.").await;
             }
-            if !used.app.launch(used.user, imprint) {
+            if !used.app.launch(used.guild, used.user, imprint) {
                 return used.say("Try opening it again in a moment.").await;
             }
             used.respond(&json!({ "type": 12 })).await;
@@ -475,7 +475,7 @@ async fn pressed(agents: &Arc<Agents>, used: &Used<'_>, message: Id, text: &str,
 
 async fn cancel(used: &Used<'_>, made: Made, id: Id) -> Result<(), String> {
     match made {
-        Made::Schedule => used.app.db().end_schedule(&id.to_string()).await.map(drop),
+        Made::Schedule => used.app.db().end_schedule(&used.guild.to_string(), &id.to_string()).await.map(drop),
         Made::Event => {
             let rest = &used.app.rest;
             let found = rest.event(used.guild, id).await.map_err(|error| error.to_string())?;

@@ -124,7 +124,7 @@ mod tests {
             channel_id: "c1".into(),
             content: content.into(),
             created_at: id as i64 * 1000,
-            guild_id: None,
+            guild_id: "g1".into(),
             id: id.to_string(),
             reply_to: None,
         }

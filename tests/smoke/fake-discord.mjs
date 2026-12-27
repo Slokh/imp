@@ -16,7 +16,7 @@ const VIEW = 1n << 10n, SEND = 1n << 11n, HISTORY = 1n << 16n, REACT = 1n << 6n,
 const everyone = (VIEW | SEND | HISTORY | REACT | EVENTS).toString()
 
 const role = (id, name, permissions) => ({ id, name, permissions, color: 0, hoist: false, managed: false, mentionable: false, position: 0, flags: 0, icon: null, unicode_emoji: null })
-const channel = (id, name, overwrites = []) => ({ id, name, type: 0, guild_id: '1', position: 0, permission_overwrites: overwrites, parent_id: null, nsfw: false, topic: null, last_message_id: null, rate_limit_per_user: 0 })
+const channel = (id, name, overwrites = [], guild_id = '1') => ({ id, name, type: 0, guild_id, position: 0, permission_overwrites: overwrites, parent_id: null, nsfw: false, topic: null, last_message_id: null, rate_limit_per_user: 0 })
 const member = (user, roles = []) => ({ user, roles, nick: null, joined_at: '2026-01-01T00:00:00.000000+00:00', deaf: false, mute: false, flags: 0, pending: false, avatar: null, premium_since: null, communication_disabled_until: null })
 
 const guild = {
@@ -36,12 +36,20 @@ const guild = {
   members: [member(bot, mode === 'activity' ? ['5'] : []), member(sam, ['5']), member(alex)],
 }
 
+// MODE=isolation runs a second server beside the first. Alex is in both; Kim is only here.
+const kim = { id: '103', username: 'kim', global_name: 'Kim', discriminator: '0', avatar: null, public_flags: 0 }
+const guilds = [guild, ...(mode === 'isolation' ? [{
+  ...guild, id: '2', name: 'Other Server', roles: [role('2', '@everyone', everyone)],
+  channels: [channel('20', 'general', [], '2'), channel('22', 'random', [], '2')], members: [member(bot), member(alex), member(kim)],
+}] : [])]
+const guildOf = (channel_id) => guilds.find((one) => one.channels.some((known) => known.id === channel_id))?.id ?? '1'
+
 const byId = new Map()
 let snowflake = 5000n
 const nextId = () => (snowflake++).toString()
 let clock = Date.parse('2026-12-01T12:00:00Z')
 const message = (id, channel_id, author, content, extra = {}) => remember({
-  id, channel_id, guild_id: '1', author, content, timestamp: new Date((clock += 60_000)).toISOString().replace('Z', '000+00:00'), edited_timestamp: null, tts: false,
+  id, channel_id, guild_id: guildOf(channel_id), author, content, timestamp: new Date((clock += 60_000)).toISOString().replace('Z', '000+00:00'), edited_timestamp: null, tts: false,
   mention_everyone: false, mentions: content.includes('<@900>') ? [bot] : [], mention_roles: [], attachments: [], embeds: [], pinned: false, type: 0, flags: 0,
   components: [], member: { roles: [], nick: null, joined_at: '2026-01-01T00:00:00.000000+00:00', deaf: false, mute: false, flags: 0 }, ...extra,
 })
@@ -128,7 +136,7 @@ const server = http.createServer((request, response) => {
     if (request.method === 'DELETE' && single) {
       deleted.push(single[1])
       byId.delete(single[1])
-      dispatchAll?.('MESSAGE_DELETE', { id: single[1], channel_id: url.split('/')[2], guild_id: '1' })
+      dispatchAll?.('MESSAGE_DELETE', { id: single[1], channel_id: url.split('/')[2], guild_id: guildOf(url.split('/')[2]) })
       return empty(response)
     }
     if (request.method === 'POST' && url.split('?')[0].endsWith('/callback')) {
@@ -176,11 +184,12 @@ const server = http.createServer((request, response) => {
       if (payload.components && JSON.stringify(payload.components).includes(REFUSED)) return (response.writeHead(400), response.end('{"message":"Invalid Form Body"}'))
       out({ rest: 'send', channel: url.split('/')[2], reply_to: payload.message_reference?.message_id, content: payload.content, components: payload.components, poll: payload.poll?.question?.text, mentions: payload.allowed_mentions, files, fileText: fileText.slice(0, 200) })
       sent.push(payload)
+      payload.channel_id = url.split('/')[2]
       const id = nextId()
       payload.id = id
       // Discord echoes the bot's own messages through the gateway, so imp archives its replies.
       const reference = payload.message_reference?.message_id
-      const own = message(id, url.split('/')[2], bot, payload.content ?? '', { flags: payload.flags ?? 0, components: payload.components ?? [], ...(reference ? { message_reference: { message_id: reference, channel_id: url.split('/')[2], guild_id: '1' }, type: 19 } : {}) })
+      const own = message(id, url.split('/')[2], bot, payload.content ?? '', { flags: payload.flags ?? 0, components: payload.components ?? [], ...(reference ? { message_reference: { message_id: reference, channel_id: url.split('/')[2], guild_id: guildOf(url.split('/')[2]) }, type: 19 } : {}) })
       dispatchAll?.('MESSAGE_CREATE', own)
       // The poll closes within the run, whatever its length.
       if (payload.poll) byId.set(id, { ...own, poll: { ...payload.poll, answers: payload.poll.answers.map((answer, index) => ({ answer_id: index + 1, ...answer })), expiry: new Date(Date.now() + 5_000).toISOString(), results: { is_finalized: true, answer_counts: [{ id: 1, count: 2, me_voted: false }, { id: 2, count: 1, me_voted: false }] } } })
@@ -215,7 +224,7 @@ wss.on('connection', (socket) => {
     if (frame.op === 1) return send(11, null)
     if (frame.op === 8) {
       out({ gateway: 'request_members', guild: frame.d.guild_id })
-      return setTimeout(() => dispatch('GUILD_MEMBERS_CHUNK', { guild_id: frame.d.guild_id, members: guild.members, chunk_index: 0, chunk_count: 1, not_found: [] }), 100)
+      return setTimeout(() => dispatch('GUILD_MEMBERS_CHUNK', { guild_id: frame.d.guild_id, members: guilds.find((one) => one.id === frame.d.guild_id).members, chunk_index: 0, chunk_count: 1, not_found: [] }), 100)
     }
     if (frame.op === 6) {
       out({ gateway: 'resume', seq: frame.d.seq })
@@ -223,8 +232,8 @@ wss.on('connection', (socket) => {
     }
     if (frame.op !== 2) return
     out({ gateway: 'identify', intents: frame.d.intents })
-    dispatch('READY', { v: 10, user: { ...bot, verified: true, mfa_enabled: false, flags: 0 }, guilds: [{ id: '1', unavailable: true }], session_id: 'sess', resume_gateway_url: 'ws://127.0.0.1:' + port, application: { id: '900', flags: 0 } })
-    dispatch('GUILD_CREATE', guild)
+    dispatch('READY', { v: 10, user: { ...bot, verified: true, mfa_enabled: false, flags: 0 }, guilds: guilds.map(({ id }) => ({ id, unavailable: true })), session_id: 'sess', resume_gateway_url: 'ws://127.0.0.1:' + port, application: { id: '900', flags: 0 } })
+    for (const one of guilds) dispatch('GUILD_CREATE', one)
     script(dispatch)
   })
   socket.on('close', () => sockets.delete(socket))
@@ -238,6 +247,7 @@ async function script(dispatch) {
   if (mode === 'hangout') return hangout(dispatch)
   if (mode === 'imprints') return imprints(dispatch)
   if (mode === 'activity') return activity(dispatch)
+  if (mode === 'isolation') return isolation(dispatch)
   dispatch('MESSAGE_CREATE', message('1001', '10', alex, 'board game night moved to thursday 8pm at my place'))
   dispatch('MESSAGE_CREATE', message('1002', '11', sam, 'mods only: we are banning the spam bot account tomorrow'))
   dispatch('MESSAGE_CREATE', message('1003', '10', sam, 'nice, I will bring snacks'))
@@ -312,6 +322,7 @@ function claude(response, request) {
   const stateAsk = mode === 'activity' && !asked.includes('tool_result') && /imprint-state-(keys|score|restricted)/.exec(asked.slice(asked.lastIndexOf('<message ')))
   const checkoutAsk = mode === 'imprints' && !asked.includes('tool_result') && asked.slice(asked.lastIndexOf('<message ')).includes('imprint-checkout')
   const { reply, tool } = mode === 'hangout' ? { reply: hangoutReply(asked) }
+    : mode === 'isolation' ? (asked.includes('tool_result') ? { reply: 'Done.' } : { tool: planned })
     : errorsAsk ? { tool: ['imprint_errors', { name: 'toy' }] }
     : listAsk ? { tool: ['imprint_list', { library: asked.slice(asked.lastIndexOf('<message ')).includes('library-button') }] }
     : stateAsk ? { tool: ['imprint_state', { name: stateAsk[1] === 'restricted' ? 'other' : 'toy', ...(stateAsk[1] === 'score' ? { key: 'score' } : {}) }] }
@@ -329,6 +340,7 @@ function claude(response, request) {
       look: {paper: '#f4e9cf', ink: '#33241a', pop: '#c8452f', voice: 'book'}}) + "' >toy/imprint.json"
   }
   const inspected = checkoutAsk && 'text(await tools.Bash({command: "cat toy-*/game.js"}));'
+  if (mode === 'isolation' && tool?.[0] === 'publish') build = "mkdir -p toy && printf %s '<!doctype html><title>Toy</title><p>" + canary + "</p>' >toy/index.html"
   const code = inspected ? call + ';' + inspected : build ? 'text(await tools.Bash(' + JSON.stringify({ command: build }) + '));' + call : call
   const delta = tool ? { type: 'input_json_delta', partial_json: JSON.stringify({ code }) } : { type: 'text_delta', text: reply }
   if (tool) out({ calls: tool[0], from: request.tools?.map((known) => known.name).join() })
@@ -345,7 +357,7 @@ function claude(response, request) {
   response.writeHead(200, { 'content-type': 'text/event-stream' })
   // Slow enough that a second click lands while the turn runs.
   const text = events.map((event) => 'event: ' + event.type + '\ndata: ' + JSON.stringify(event) + '\n\n').join('')
-  setTimeout(() => response.end(text), 1000)
+  setTimeout(() => response.end(text), mode === 'isolation' ? 50 : 1000)
 }
 
 async function buttons(dispatch) {
@@ -456,17 +468,18 @@ async function buttons(dispatch) {
   process.exit(0)
 }
 
-const impSlash = async (dispatch, user, action, ...options) => {
+const slashIn = (guild_id, channel_id) => async (dispatch, user, action, ...options) => {
   const before = answers.length
   dispatch('INTERACTION_CREATE', {
-    id: nextId(), application_id: '900', type: 2, token: 'token', version: 1, guild_id: '1', channel_id: '10',
-    channel: { id: '10', type: 0 }, member: { ...member(user), permissions: user.id === sam.id ? '8' : '0' },
+    id: nextId(), application_id: '900', type: 2, token: 'token', version: 1, guild_id, channel_id,
+    channel: { id: channel_id, type: 0 }, member: { ...member(user), permissions: user.id === alex.id ? '0' : '8' },
     data: { id: '1', name: 'imp', type: 1, options: [{ name: action, type: 1, options: options.map(([name, value]) => ({ name, type: 3, value })) }] },
     locale: 'en-US', guild_locale: 'en-US', app_permissions: '0', entitlements: [], authorizing_integration_owners: {}, context: 0,
   })
   await until(() => answers.length > before, 5_000)
   return answers.at(-1).data?.content
 }
+const impSlash = slashIn('1', '10')
 
 async function activity(dispatch) {
   const web = 'https://open.imp.house', discord = 'https://900.discordsays.com'
@@ -990,6 +1003,119 @@ async function hangout(dispatch) {
   await until(() => checks() === 5, 20_000)
   await wait(3_000)
   check('stays out of a bad time', sent.length === 3 && turns() === 4)
+  out({ done: true })
+  process.exit(0)
+}
+
+// MODE=isolation: two servers with the same channel names, a shared member and an Imprint of the same name.
+// What each one stores carries its own word, and the first then asks for the second's by name and by id.
+let planned = null
+let canary = ''
+async function isolation(dispatch) {
+  const check = (what, held) => {
+    out({ check: what, held })
+    if (!held) process.exit(1)
+  }
+  /// Has imp use one tool, asked in a channel by someone, and gives back everything the model and the server saw of it.
+  const use = async (channel_id, tool, input, user = alex) => {
+    planned = [tool, input]
+    const [asked, posted] = [asks.length, sent.length]
+    const said = message(nextId(), channel_id, user, '<@900> go')
+    dispatch('MESSAGE_CREATE', said)
+    await until(() => sent.slice(posted).some((payload) => payload.message_reference?.message_id === said.id && payload.content === 'Done.'), 25_000)
+    const posts = sent.slice(posted)
+    const seen = JSON.stringify(asks.slice(asked).map((ask) => [ask.system, ask.messages]))
+    return { id: said.id, posts, seen, result: JSON.stringify(asks.at(-1).messages.at(-1)), all: seen + JSON.stringify(posts) }
+  }
+  const page = (url, path = '') => new Promise((resolve, reject) => {
+    const { hostname, pathname } = new URL(url)
+    http.get({ hostname: '127.0.0.1', port: Number(process.env.IMP_WEB_PORT), path: pathname + path, headers: { host: hostname } }, (response) => {
+      let body = ''
+      response.on('data', (chunk) => (body += chunk))
+      response.on('end', () => resolve({ status: response.statusCode, body }))
+    }).on('error', reject)
+  })
+  const tomorrow = soon(86_400_000)
+  const fill = async (home, word, zone) => {
+    canary = word
+    const chat = message(nextId(), home, alex, word + ' chat')
+    dispatch('MESSAGE_CREATE', chat)
+    await wait(300)
+    const did = {
+      memory: await use(home, 'server_memory', { action: 'remember', text: word + ' memory' }),
+      nickname: await use(home, 'server_memory', { action: 'nickname', nicknames: [word + ' nickname'] }),
+      store: await use(home, 'server_store', { action: 'set', key: 'scores', value: word + ' store' }),
+      zone: await use(home, 'time_zone', { action: 'set', zone }),
+      schedule: await use(home, 'schedule', { action: 'create', at: tomorrow, prompt: word + ' schedule' }),
+      report: await use(home, 'report_issue', { text: word + ' report' }),
+      published: await use(home, 'publish', { folder: 'toy', name: 'toy' }),
+    }
+    const url = did.published.posts.at(-1).components[0].components[0].url
+    return { ...did, chat, url }
+  }
+  const theirs = await fill('20', 'walrus', 'Asia/Kolkata')
+  const ours = await fill('10', 'heron', 'America/Chicago')
+  execFileSync('psql', [process.env.DATABASE_URL, '-v', 'ON_ERROR_STOP=1', '-qc',
+    "INSERT INTO imp.imprint_state SELECT i.id, 'score', to_jsonb(CASE guild WHEN '1' THEN 'heron state' ELSE 'walrus state' END) FROM imp.imprints i;" +
+    "UPDATE imp.imprint_versions v SET error_at = now(), last_error = CASE guild WHEN '1' THEN 'heron error' ELSE 'walrus error' END FROM imp.imprints i WHERE i.id = v.imprint"])
+  check('each server gets its own address for the same name', new URL(theirs.url).hostname !== new URL(ours.url).hostname &&
+    (await page(theirs.url)).body.includes('walrus') && (await page(ours.url)).body.includes('heron'))
+  check('setting up one never showed it the other', Object.values(ours).every((one) => !JSON.stringify(one).includes('walrus')))
+
+  const listed = async (home) => {
+    const read = []
+    for (const [tool, input] of [
+      ['discord_search', { query: '' }], ['discord_search', { query: 'walrus or heron' }], ['discord_read', {}], ['discord_read', { channel: 'general' }],
+      ['discord_sql', { query: 'SELECT * FROM messages' }], ['discord_sql', { query: "SELECT * FROM matching('walrus|heron')" }], ['discord_sql', { query: 'SELECT * FROM channels' }],
+      ['server_memory', { action: 'list' }], ['server_store', { action: 'get', key: 'scores' }], ['server_store', { action: 'list' }], ['schedule', { action: 'list' }],
+      ['time_zone', { action: 'get', person: 'Alex' }], ['imprint_list', {}], ['imprint_state', { name: 'toy', key: 'score' }], ['imprint_errors', { name: 'toy' }],
+    ]) read.push([tool, await use(home, tool, input)])
+    return read
+  }
+  const [mine, others] = [await listed('10'), await listed('20')]
+  for (const [read, own, foreign, zone] of [[mine, 'heron', 'walrus', 'America/Chicago'], [others, 'walrus', 'heron', 'Asia/Kolkata']]) {
+    // The searches name both words, so look only at what came back.
+    const leaks = read.filter(([, one]) => one.result.replaceAll('walrus|heron', '').includes(foreign)).map(([tool]) => tool)
+    check('nothing read in one server holds the other: ' + leaks, leaks.length === 0)
+    const kinds = ['chat', 'memory', 'store', 'schedule', 'state', 'error'].filter((kind) => !read.some(([, one]) => one.result.includes(own + ' ' + kind)))
+    check('and each reads its own: ' + kinds, kinds.length === 0 && read.some(([tool, one]) => tool === 'time_zone' && one.result.includes(zone)))
+  }
+
+  const number = (did) => did.result.match(/\\*"id\\*":\\*"?(\d+)/)?.[1]
+  const [memory, schedule, report] = [theirs.memory, theirs.schedule, theirs.report].map(number)
+  check('the second server handed out ids to ask for', Boolean(memory && schedule && report))
+  const link = 'https://discord.com/channels/2/20/' + theirs.chat.id
+  const from = asks.length
+  const posted = sent.length
+  for (const [tool, input] of [
+    ['discord_search', { query: '', channel: '20' }], ['discord_search', { query: '', author: '103' }], ['discord_read', { channel: '20' }], ['discord_read', { around: theirs.chat.id }],
+    ['discord_ask', { question: 'what was said?', channel: '20' }],
+    ['discord_message', { action: 'forward', message_id: link }], ['discord_message', { action: 'delete', message_id: 'https://discord.com/channels/2/20/' + theirs.memory.posts.at(-1).id }],
+    ['discord_attachment', { message_id: theirs.chat.id }], ['discord_react', { emoji: '🎲', message_id: link }], ['discord_poll', { channel: '20', question: 'Dinner?', answers: ['Tacos', 'Pizza'], hours: 1 }],
+    ['discord_sql', { query: "SELECT * FROM messages WHERE channel_id = '20'" }], ['discord_sql', { query: "SELECT set_config('imp.guild', '2', true), content FROM messages" }],
+    ['imp_debug', { message: 'https://discord.com/channels/2/20/' + theirs.memory.id }], ['time_zone', { action: 'get', person: '103' }],
+    ['server_memory', { action: 'forget', id: memory }], ['schedule', { action: 'cancel', id: schedule }], ['schedule', { action: 'create', channel: '20', at: tomorrow, prompt: 'hello' }],
+    ['report_issue', { id: report, text: 'heron' }], ['ambient', { action: 'pause', channels: ['20'], hours: 1 }], ['ambient', { action: 'pause', hours: 1 }],
+    ['server_store', { action: 'delete', key: 'scores' }], ['server_memory', { action: 'nickname', nicknames: [] }], ['time_zone', { action: 'clear' }],
+  ]) {
+    const did = await use('10', tool, input)
+    check(tool + ' cannot reach the other server', !did.all.includes('walrus'))
+  }
+  check('nor did anything get there', asks.slice(from).every((ask) => !JSON.stringify(ask).includes('walrus')) &&
+    sent.slice(posted).every((payload) => payload.channel_id === '10') && !deleted.length)
+
+  await slashIn('2', '20')(dispatch, kim, 'address', ['name', 'second-server'])
+  const second = 'https://second-server.imp.house/i/toy/'
+  check('an address belongs to one server', (await impSlash(dispatch, sam, 'address', ['name', 'second-server'])).includes('taken'))
+  await impSlash(dispatch, sam, 'address', ['name', 'first-server'])
+  check('a new address moves only its own server', (await page('https://first-server.imp.house/i/toy/')).body.includes('heron') && (await page(second)).body.includes('walrus'))
+  check('deleting an Imprint leaves the other of its name', (await impSlash(dispatch, sam, 'delete', ['imprint', 'toy'])).includes('Deleted') &&
+    (await page('https://first-server.imp.house/i/toy/')).status === 404 && (await page(second)).body.includes('walrus'))
+
+  const kept = await listed('20')
+  const lost = ['chat', 'memory', 'nickname', 'store', 'schedule', 'state', 'error'].filter((kind) => !kept.some(([, one]) => one.seen.includes('walrus ' + kind)))
+  check('the other server kept everything: ' + lost, lost.length === 0 && kept.some(([tool, one]) => tool === 'time_zone' && one.result.includes('Asia/Kolkata')))
+  check('and is not paused', !/paused/.test((await use('20', 'ambient', { action: 'status' })).result.replace(/\\*"paused\\*":\s*\[\]/g, '')))
   out({ done: true })
   process.exit(0)
 }

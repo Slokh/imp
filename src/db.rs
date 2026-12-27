@@ -29,7 +29,7 @@ pub struct Message {
     pub channel_id: String,
     pub content: String,
     pub created_at: i64,
-    pub guild_id: Option<String>,
+    pub guild_id: String,
     pub id: String,
     pub reply_to: Option<String>,
 }
@@ -82,6 +82,7 @@ impl TurnStatus {
 #[derive(Clone, Debug, PartialEq)]
 pub struct PendingTurn {
     pub channel_id: String,
+    pub guild_id: String,
     pub images: Vec<String>,
     pub prompt: String,
     pub request_id: String,
@@ -91,10 +92,22 @@ pub struct PendingTurn {
 
 pub type Result<T> = std::result::Result<T, String>;
 
+/// Empties a database from before rows named their server, once, so the tables below start fresh. Drop it when production has run it.
+const RESET: &str = "DO $$
+DECLARE app TEXT := current_schema();
+BEGIN
+  IF EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = app AND table_name = 'sessions' AND column_name = 'channel_id') THEN
+    DROP SCHEMA IF EXISTS discord, nanocode, workspaces CASCADE;
+    EXECUTE format('DROP SCHEMA %I CASCADE', app);
+    EXECUTE format('CREATE SCHEMA %I', app);
+  END IF;
+END $$";
+
 const SCHEMA: &[&str] = &[
+    RESET,
     "CREATE TABLE IF NOT EXISTS messages (
        id TEXT PRIMARY KEY,
-       guild_id TEXT,
+       guild_id TEXT NOT NULL,
        channel_id TEXT NOT NULL,
        author_id TEXT NOT NULL,
        author_name TEXT NOT NULL,
@@ -109,7 +122,8 @@ const SCHEMA: &[&str] = &[
     "CREATE INDEX IF NOT EXISTS messages_author ON messages (author_id, created_at)",
     "CREATE INDEX IF NOT EXISTS messages_search ON messages USING GIN (search)",
     "CREATE TABLE IF NOT EXISTS sessions (
-       channel_id TEXT PRIMARY KEY,
+       session TEXT PRIMARY KEY,
+       guild_id TEXT NOT NULL,
        seen_at BIGINT NOT NULL,
        emojis TEXT NOT NULL DEFAULT '',
        -- The roster the session was last shown.
@@ -117,6 +131,7 @@ const SCHEMA: &[&str] = &[
      )",
     "CREATE TABLE IF NOT EXISTS turns (
        request_id TEXT PRIMARY KEY,
+       guild_id TEXT NOT NULL,
        channel_id TEXT NOT NULL,
        status TEXT NOT NULL,
        prompt TEXT,
@@ -138,13 +153,15 @@ const SCHEMA: &[&str] = &[
        SELECT id AS message_id, channel_id, author_id, author_name, bot, content, attachments, reply_to,
               to_timestamp(created_at / 1000.0) AS sent_at, search
        FROM messages
-       WHERE channel_id IN (SELECT unnest(string_to_array(current_setting('imp.channels', true), ',')))",
+       WHERE guild_id = current_setting('imp.guild', true) AND channel_id IN (SELECT unnest(string_to_array(current_setting('imp.channels', true), ',')))",
     "CREATE OR REPLACE VIEW discord.channels WITH (security_barrier) AS
        SELECT id AS channel_id, name, kind, parent_id
        FROM channels
-       WHERE id IN (SELECT unnest(string_to_array(current_setting('imp.channels', true), ',')))",
+       WHERE guild_id = current_setting('imp.guild', true) AND id IN (SELECT unnest(string_to_array(current_setting('imp.channels', true), ',')))",
     "GRANT SELECT ON discord.messages, discord.channels TO imp_reader",
+    // The whole bot's settings, then each server's own (ambient.rs reads both columns).
     "CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)",
+    "CREATE TABLE IF NOT EXISTS servers (guild_id TEXT PRIMARY KEY, ambient TEXT NOT NULL DEFAULT '', ambient_paused TEXT NOT NULL DEFAULT '')",
     // discord.messages exposes sent_at as this expression, so discord_sql's time filters need indexes on it.
     "CREATE INDEX IF NOT EXISTS messages_author_sent ON messages (author_id, (to_timestamp(created_at / 1000.0)))",
     "CREATE INDEX IF NOT EXISTS messages_sent ON messages ((to_timestamp(created_at / 1000.0)))",
@@ -162,12 +179,12 @@ const SCHEMA: &[&str] = &[
          RETURN QUERY EXECUTE
            'SELECT id, channel_id, author_id, author_name, bot, content, attachments, reply_to, to_timestamp(created_at / 1000.0), search
             FROM messages
-            WHERE content ~* $1
+            WHERE content ~* $1 AND guild_id = current_setting(''imp.guild'', true)
               AND channel_id IN (SELECT unnest(string_to_array(current_setting(''imp.channels'', true), '','')))'
            USING pattern;
        END $$",
-    // Each person's IANA time zone: set when they say it (source set), or guessed from when they post (source guess).
-    "CREATE TABLE IF NOT EXISTS zones (user_id TEXT PRIMARY KEY, zone TEXT NOT NULL, source TEXT NOT NULL, updated_at BIGINT NOT NULL)",
+    // Each person's IANA time zone in a server: set when they say it (source set), or guessed from when they post (source guess).
+    "CREATE TABLE IF NOT EXISTS zones (guild_id TEXT NOT NULL, user_id TEXT NOT NULL, zone TEXT NOT NULL, source TEXT NOT NULL, updated_at BIGINT NOT NULL, PRIMARY KEY (guild_id, user_id))",
     // Turns imp runs later on its own: reminders and recurring posts. A one-off row goes when it runs; a recurring one moves to its next time.
     "CREATE TABLE IF NOT EXISTS schedules (
        id BIGSERIAL PRIMARY KEY,
@@ -198,6 +215,7 @@ const SCHEMA: &[&str] = &[
     // What people report as broken or want changed in imp, for its maintainer (scripts/debug.sh feedback).
     "CREATE TABLE IF NOT EXISTS feedback (
        id BIGSERIAL PRIMARY KEY,
+       guild_id TEXT NOT NULL,
        channel_id TEXT NOT NULL,
        author_id TEXT NOT NULL,
        request_id TEXT NOT NULL,
@@ -219,7 +237,7 @@ const SCHEMA: &[&str] = &[
     )",
     "CREATE OR REPLACE VIEW feedback_activity AS
         SELECT f.id, f.channel_id, f.author_id, f.request_id, f.text, f.created_at, f.resolved, f.resolved_at, f.related_to,
-               greatest(f.created_at, f.resolved_at, n.last_at) AS updated_at, n.followups
+               greatest(f.created_at, f.resolved_at, n.last_at) AS updated_at, n.followups, f.guild_id
         FROM feedback f
         LEFT JOIN LATERAL (
             SELECT max(created_at) AS last_at,
@@ -230,9 +248,9 @@ const SCHEMA: &[&str] = &[
         ) n ON true",
     // A reply chain's session generation: bumped when its session can't go on (a model refusal
     // or a session that won't resume), so the chain's next turn starts a fresh session.
-    "CREATE TABLE IF NOT EXISTS generations (thread TEXT PRIMARY KEY, generation BIGINT NOT NULL)",
+    "CREATE TABLE IF NOT EXISTS generations (thread TEXT PRIMARY KEY, guild_id TEXT NOT NULL, generation BIGINT NOT NULL)",
     // What each paid Mercator run cost, for the daily cap.
-    "CREATE TABLE IF NOT EXISTS mercator_runs (job_id TEXT PRIMARY KEY, usd DOUBLE PRECISION NOT NULL, created_at BIGINT NOT NULL)",
+    "CREATE TABLE IF NOT EXISTS mercator_runs (job_id TEXT PRIMARY KEY, guild_id TEXT NOT NULL, usd DOUBLE PRECISION NOT NULL, created_at BIGINT NOT NULL)",
     // The server store: JSON values imp keeps under keys it names (bets, leaderboards, queues). Like a memory,
     // a key is readable from the channels that can read the one it was made in.
     "CREATE TABLE IF NOT EXISTS store (
@@ -284,7 +302,7 @@ const SCHEMA: &[&str] = &[
      )",
     "DELETE FROM boundaries WHERE until < (extract(epoch FROM now()) * 1000)::bigint",
     // imp's own uses of memories (how: message or reaction), so "again?" in reply to one is about that memory; kept 30 days.
-    "CREATE TABLE IF NOT EXISTS memory_uses (memory_id BIGINT NOT NULL, channel_id TEXT NOT NULL, message_id TEXT NOT NULL, how TEXT NOT NULL, at BIGINT NOT NULL, PRIMARY KEY (memory_id, message_id))",
+    "CREATE TABLE IF NOT EXISTS memory_uses (memory_id BIGINT NOT NULL, guild_id TEXT NOT NULL, channel_id TEXT NOT NULL, message_id TEXT NOT NULL, how TEXT NOT NULL, at BIGINT NOT NULL, PRIMARY KEY (memory_id, message_id))",
     "CREATE INDEX IF NOT EXISTS memory_uses_message ON memory_uses (message_id)",
     "DELETE FROM memory_uses WHERE at < (extract(epoch FROM now() - interval '30 days') * 1000)::bigint",
     // imp's own polls and events, until one closes or starts (awaited.rs).
@@ -313,6 +331,7 @@ pub const SCHEDULES: usize = 25;
 #[derive(Clone, Debug, PartialEq)]
 pub struct Schedule {
     pub id: String,
+    pub guild_id: String,
     pub channel_id: String,
     pub author_id: String,
     pub author_name: String,
@@ -416,7 +435,7 @@ pub const READ_ROWS: usize = 200;
 pub const ROW_CHARS: usize = 8_000;
 
 const SAVE: &str = "INSERT INTO messages (id, guild_id, channel_id, author_id, author_name, bot, content, attachments, reply_to, created_at)
-     VALUES ($1, NULLIF($2, ''), $3, $4, $5, $6::boolean, $7, $8::jsonb, NULLIF($9, ''), $10::bigint)
+     VALUES ($1, $2, $3, $4, $5, $6::boolean, $7, $8::jsonb, NULLIF($9, ''), $10::bigint)
      ON CONFLICT (id) DO UPDATE SET content = excluded.content, attachments = excluded.attachments, author_name = excluded.author_name
      RETURNING (xmax = 0)::text";
 
@@ -429,7 +448,7 @@ macro_rules! select {
 /// The columns to_schedule reads.
 macro_rules! select_schedule {
     ($rest:literal) => {
-        concat!("SELECT id::text, channel_id, author_id, author_name, due_at::text, every_ms::text, prompt, watch, last_value, expires_at::text, pings, follow_up::text, post::text, on_message FROM schedules ", $rest)
+        concat!("SELECT id::text, channel_id, author_id, author_name, due_at::text, every_ms::text, prompt, watch, last_value, expires_at::text, pings, follow_up::text, post::text, on_message, guild_id FROM schedules ", $rest)
     };
 }
 
@@ -440,23 +459,23 @@ macro_rules! select_memory {
     };
 }
 
-const MESSAGE: &str = select!("FROM messages WHERE id = $1");
+const MESSAGE: &str = select!("FROM messages WHERE guild_id = $1 AND id = $2");
 const ANCESTORS: &str = select!(
     "FROM (WITH RECURSIVE chain AS (
-             SELECT messages.*, 0 AS depth FROM messages WHERE id = $1
+             SELECT messages.*, 0 AS depth FROM messages WHERE guild_id = $1 AND id = $2
              UNION ALL
              SELECT messages.*, chain.depth + 1 FROM messages JOIN chain ON messages.id = chain.reply_to
-             WHERE chain.depth < 1000)
+             WHERE messages.guild_id = $1 AND chain.depth < 1000)
            SELECT * FROM chain) chain ORDER BY depth"
 );
-const OLDEST: &str = select!("FROM messages WHERE channel_id = $1 ORDER BY messages.created_at ASC LIMIT 1");
+const OLDEST: &str = select!("FROM messages WHERE guild_id = $1 AND channel_id = $2 ORDER BY messages.created_at ASC LIMIT 1");
 const RECENT: &str = select!(
-    "FROM (SELECT * FROM messages WHERE channel_id = $1 AND created_at > $2::bigint AND created_at < $3::bigint
-           ORDER BY created_at DESC LIMIT $4::bigint) recent ORDER BY recent.created_at ASC"
+    "FROM (SELECT * FROM messages WHERE guild_id = $1 AND channel_id = $2 AND created_at > $3::bigint AND created_at < $4::bigint
+           ORDER BY created_at DESC LIMIT $5::bigint) recent ORDER BY recent.created_at ASC"
 );
 const LATEST: &str = select!(
     ", content AS snippet FROM messages
-     WHERE channel_id = ANY($1::text[])
+     WHERE guild_id = $6 AND channel_id = ANY($1::text[])
        AND (cardinality($2::text[]) = 0 OR author_id = ANY($2::text[]))
        AND created_at > $3::bigint AND created_at < $4::bigint
      ORDER BY messages.created_at DESC LIMIT $5::bigint"
@@ -464,7 +483,7 @@ const LATEST: &str = select!(
 const MATCHING: &str = select!(
     ", ts_headline('english', content, query, 'StartSel=**, StopSel=**, MaxWords=35, MinWords=12, MaxFragments=1') AS snippet
      FROM messages, websearch_to_tsquery('english', $6) query
-     WHERE search @@ query
+     WHERE search @@ query AND guild_id = $7
        AND channel_id = ANY($1::text[])
        AND (cardinality($2::text[]) = 0 OR author_id = ANY($2::text[]))
        AND created_at > $3::bigint AND created_at < $4::bigint
@@ -491,11 +510,13 @@ impl Db {
     /// Runs a model's query as imp_reader over the channels it may read.
     pub async fn read_only(&self, channels: &Readable, query: &str) -> Result<ReadRows> {
         let query = crate::sql_guard::check(query)?;
-        let channels: Vec<&str> = channels.ids().iter().map(String::as_str).filter(|id| id.bytes().all(|byte| byte.is_ascii_digit())).collect();
+        let digits = |id: &&str| id.bytes().all(|byte| byte.is_ascii_digit());
+        let guild = Some(channels.guild()).filter(|id| id.bytes().all(|byte| byte.is_ascii_alphanumeric())).unwrap_or_default();
+        let channels: Vec<&str> = channels.ids().iter().map(String::as_str).filter(digits).collect();
         let batch = format!(
             "BEGIN READ ONLY; \
              SET LOCAL statement_timeout = '5s'; \
-             SELECT set_config('imp.channels', '{}', true); \
+             SELECT set_config('imp.guild', '{guild}', true), set_config('imp.channels', '{}', true); \
              SET LOCAL ROLE imp_reader; \
              SET LOCAL search_path = discord, pg_catalog; \
              SELECT current_user::text; \
@@ -555,7 +576,7 @@ impl Db {
             SAVE,
             &[
                 &message.id,
-                message.guild_id.as_deref().unwrap_or_default(),
+                &message.guild_id,
                 &message.channel_id,
                 &message.author_id,
                 &message.author_name,
@@ -570,40 +591,40 @@ impl Db {
         .map(|rows| rows.first().and_then(|row| row.first().cloned().flatten()).as_deref() == Some("true"))
     }
 
-    pub async fn delete_message(&self, id: &str) -> Result<()> {
-        self.query(SqlAccess::Write, "imp.delete_message", "DELETE FROM messages WHERE id = $1", &[id]).await.map(drop)
+    pub async fn delete_message(&self, guild: &str, id: &str) -> Result<()> {
+        self.query(SqlAccess::Write, "imp.delete_message", "DELETE FROM messages WHERE guild_id = $1 AND id = $2", &[guild, id]).await.map(drop)
     }
 
-    pub async fn message(&self, id: &str) -> Result<Option<Message>> {
-        let rows = self.query(SqlAccess::Read, "imp.message", MESSAGE, &[id]).await?;
+    pub async fn message(&self, guild: &str, id: &str) -> Result<Option<Message>> {
+        let rows = self.query(SqlAccess::Read, "imp.message", MESSAGE, &[guild, id]).await?;
         rows.first().map(to_message).transpose()
     }
 
     /// A message in one of these channels, for tools: they never see one from elsewhere.
     pub async fn message_in(&self, channels: &Readable, id: &str) -> Result<Option<Message>> {
-        Ok(self.message(id).await?.filter(|message| channels.contains(&message.channel_id)))
+        Ok(self.message(channels.guild(), id).await?.filter(|message| channels.contains(&message.channel_id)))
     }
 
-    /// Who wrote a message, wherever it is: the author is all it gives.
-    pub async fn author(&self, id: &str) -> Result<Option<Author>> {
-        Ok(self.message(id).await?.map(|message| Author { author_id: message.author_id, author_name: message.author_name }))
+    /// Who wrote a message, wherever in the server it is: the author is all it gives.
+    pub async fn author(&self, guild: &str, id: &str) -> Result<Option<Author>> {
+        Ok(self.message(guild, id).await?.map(|message| Author { author_id: message.author_id, author_name: message.author_name }))
     }
 
     /// A message and the messages it replies to, nearest first, as far as the
     /// archive reaches.
-    pub async fn ancestors(&self, id: &str) -> Result<Vec<Message>> {
-        let rows = self.query(SqlAccess::Read, "imp.ancestors", ANCESTORS, &[id]).await?;
+    pub async fn ancestors(&self, guild: &str, id: &str) -> Result<Vec<Message>> {
+        let rows = self.query(SqlAccess::Read, "imp.ancestors", ANCESTORS, &[guild, id]).await?;
         rows.iter().map(to_message).collect()
     }
 
-    pub async fn oldest(&self, channel_id: &str) -> Result<Option<Message>> {
-        let rows = self.query(SqlAccess::Read, "imp.oldest", OLDEST, &[channel_id]).await?;
+    pub async fn oldest(&self, guild: &str, channel_id: &str) -> Result<Option<Message>> {
+        let rows = self.query(SqlAccess::Read, "imp.oldest", OLDEST, &[guild, channel_id]).await?;
         rows.first().map(to_message).transpose()
     }
 
-    pub async fn recent(&self, channel_id: &str, after: Option<i64>, before: Option<i64>, limit: usize) -> Result<Vec<Message>> {
+    pub async fn recent(&self, guild: &str, channel_id: &str, after: Option<i64>, before: Option<i64>, limit: usize) -> Result<Vec<Message>> {
         let (after, before, limit) = (after.unwrap_or(-1).to_string(), before.unwrap_or(i64::MAX).to_string(), limit.to_string());
-        let rows = self.query(SqlAccess::Read, "imp.recent", RECENT, &[channel_id, &after, &before, &limit]).await?;
+        let rows = self.query(SqlAccess::Read, "imp.recent", RECENT, &[guild, channel_id, &after, &before, &limit]).await?;
         rows.iter().map(to_message).collect()
     }
 
@@ -612,11 +633,11 @@ impl Db {
         if !channels.contains(channel_id) {
             return Ok(Vec::new());
         }
-        self.recent(channel_id, after, before, limit).await
+        self.recent(channels.guild(), channel_id, after, before, limit).await
     }
 
     pub async fn search(&self, channels: &Readable, filter: &SearchFilter<'_>) -> Result<Vec<(Message, String)>> {
-        let channels = array(channels.ids());
+        let (guild, channels) = (channels.guild(), array(channels.ids()));
         let authors = array(filter.author_ids.unwrap_or_default());
         let after = filter.after.unwrap_or(-1).to_string();
         let before = filter.before.unwrap_or(i64::MAX).to_string();
@@ -624,25 +645,32 @@ impl Db {
         let query = filter.query.map(search_query).filter(|query| !query.is_empty());
 
         let rows = match &query {
-            Some(query) => self.query(SqlAccess::Read, "imp.search", MATCHING, &[&channels, &authors, &after, &before, &limit, query]).await?,
-            None => self.query(SqlAccess::Read, "imp.latest", LATEST, &[&channels, &authors, &after, &before, &limit]).await?,
+            Some(query) => self.query(SqlAccess::Read, "imp.search", MATCHING, &[&channels, &authors, &after, &before, &limit, query, guild]).await?,
+            None => self.query(SqlAccess::Read, "imp.latest", LATEST, &[&channels, &authors, &after, &before, &limit, guild]).await?,
         };
         rows.iter().map(|row| Ok((to_message(row)?, row.get(10).cloned().flatten().unwrap_or_default()))).collect()
     }
 
-    /// When a session last built a prompt (the sessions table is keyed by session ID).
-    pub async fn seen_at(&self, session: &str) -> Result<Option<i64>> {
-        let rows = self.query(SqlAccess::Read, "imp.seen_at", "SELECT seen_at::text FROM sessions WHERE channel_id = $1", &[session]).await?;
+    /// When a session last built a prompt.
+    pub async fn seen_at(&self, guild: &str, session: &str) -> Result<Option<i64>> {
+        let rows =
+            self.query(SqlAccess::Read, "imp.seen_at", "SELECT seen_at::text FROM sessions WHERE guild_id = $1 AND session = $2", &[guild, session]).await?;
         Ok(rows.first().and_then(|row| number(row, 0)))
     }
 
-    pub async fn save_seen_at(&self, session: &str, seen_at: i64) -> Result<()> {
+    /// Keeps which server a session belongs to, for one that hasn't built a prompt of its own.
+    pub async fn save_session(&self, guild: &str, session: &str) -> Result<()> {
+        const SQL: &str = "INSERT INTO sessions (guild_id, session, seen_at) VALUES ($1, $2, 0) ON CONFLICT (session) DO NOTHING";
+        self.query(SqlAccess::Write, "imp.save_session", SQL, &[guild, session]).await.map(drop)
+    }
+
+    pub async fn save_seen_at(&self, guild: &str, session: &str, seen_at: i64) -> Result<()> {
         self.query(
             SqlAccess::Write,
             "imp.save_seen_at",
-            "INSERT INTO sessions (channel_id, seen_at) VALUES ($1, $2::bigint)
-             ON CONFLICT (channel_id) DO UPDATE SET seen_at = excluded.seen_at",
-            &[session, &seen_at.to_string()],
+            "INSERT INTO sessions (guild_id, session, seen_at) VALUES ($1, $2, $3::bigint)
+             ON CONFLICT (session) DO UPDATE SET seen_at = excluded.seen_at",
+            &[guild, session, &seen_at.to_string()],
         )
         .await
         .map(drop)
@@ -664,31 +692,50 @@ impl Db {
         .map(drop)
     }
 
-    /// How often each custom emoji id appears in messages since the given time (ms).
-    pub async fn emoji_counts(&self, since: i64) -> Result<std::collections::HashMap<String, u64>> {
+    /// Each server's saved ambient modes and pauses.
+    pub async fn servers(&self) -> Result<Vec<(String, String, String)>> {
+        let rows = self.query(SqlAccess::Read, "imp.servers", "SELECT guild_id, ambient, ambient_paused FROM servers", &[]).await?;
+        Ok(rows.iter().map(|row| (text(row, 0), text(row, 1), text(row, 2))).collect())
+    }
+
+    pub async fn save_ambient(&self, guild: &str, modes: &str, pauses: &str) -> Result<()> {
+        self.query(
+            SqlAccess::Write,
+            "imp.save_ambient",
+            "INSERT INTO servers (guild_id, ambient, ambient_paused) VALUES ($1, $2, $3)
+             ON CONFLICT (guild_id) DO UPDATE SET ambient = excluded.ambient, ambient_paused = excluded.ambient_paused",
+            &[guild, modes, pauses],
+        )
+        .await
+        .map(drop)
+    }
+
+    /// How often each custom emoji id appears in a server's messages since the given time (ms).
+    pub async fn emoji_counts(&self, guild: &str, since: i64) -> Result<std::collections::HashMap<String, u64>> {
         let rows = self
             .query(
                 SqlAccess::Read,
                 "imp.emoji_counts",
                 r"SELECT found[1], count(*)::text FROM messages, regexp_matches(content, '<a?:\w+:(\d+)>', 'g') AS found
-                 WHERE created_at > $1::bigint AND content LIKE '%<%:%>%' GROUP BY 1",
-                &[&since.to_string()],
+                 WHERE guild_id = $1 AND created_at > $2::bigint AND content LIKE '%<%:%>%' GROUP BY 1",
+                &[guild, &since.to_string()],
             )
             .await?;
         Ok(rows.iter().map(|row| (text(row, 0), text(row, 1).parse().unwrap_or(0))).collect())
     }
 
-    pub async fn emojis_seen(&self, channel_id: &str) -> Result<String> {
-        let rows = self.query(SqlAccess::Read, "imp.emojis_seen", "SELECT emojis FROM sessions WHERE channel_id = $1", &[channel_id]).await?;
+    pub async fn emojis_seen(&self, guild: &str, session: &str) -> Result<String> {
+        let rows =
+            self.query(SqlAccess::Read, "imp.emojis_seen", "SELECT emojis FROM sessions WHERE guild_id = $1 AND session = $2", &[guild, session]).await?;
         Ok(rows.first().map(|row| text(row, 0)).unwrap_or_default())
     }
 
-    pub async fn save_emojis_seen(&self, channel_id: &str, emojis: &str) -> Result<()> {
+    pub async fn save_emojis_seen(&self, guild: &str, session: &str, emojis: &str) -> Result<()> {
         self.query(
             SqlAccess::Write,
             "imp.save_emojis_seen",
-            "INSERT INTO sessions (channel_id, seen_at, emojis) VALUES ($1, 0, $2) ON CONFLICT (channel_id) DO UPDATE SET emojis = excluded.emojis",
-            &[channel_id, emojis],
+            "INSERT INTO sessions (guild_id, session, seen_at, emojis) VALUES ($1, $2, 0, $3) ON CONFLICT (session) DO UPDATE SET emojis = excluded.emojis",
+            &[guild, session, emojis],
         )
         .await
         .map(drop)
@@ -728,8 +775,8 @@ impl Db {
             .query(
                 SqlAccess::Write,
                 "imp.forget",
-                "DELETE FROM memories WHERE id::text = $1 AND channel_id = ANY($2::text[]) RETURNING id::text",
-                &[id, &array(channels.ids())],
+                "DELETE FROM memories WHERE guild_id = $1 AND id::text = $2 AND channel_id = ANY($3::text[]) RETURNING id::text",
+                &[channels.guild(), id, &array(channels.ids())],
             )
             .await?;
         Ok(!rows.is_empty())
@@ -741,8 +788,8 @@ impl Db {
             .query(
                 SqlAccess::Read,
                 "imp.memories",
-                select_memory!("WHERE channel_id = ANY($1::text[]) ORDER BY memories.id LIMIT $2::bigint"),
-                &[&array(channels.ids()), &MEMORIES.to_string()],
+                select_memory!("WHERE guild_id = $1 AND channel_id = ANY($2::text[]) ORDER BY memories.id LIMIT $3::bigint"),
+                &[channels.guild(), &array(channels.ids()), &MEMORIES.to_string()],
             )
             .await?;
         Ok(rows.iter().map(to_memory).collect())
@@ -762,34 +809,34 @@ impl Db {
     }
 
     /// Marks a memory join_only (people tired of imp starting it); false when there is none.
-    pub async fn set_join_only(&self, id: &str) -> Result<bool> {
-        let rows =
-            self.query(SqlAccess::Write, "imp.set_join_only", "UPDATE memories SET join_only = true WHERE id::text = $1 RETURNING id::text", &[id]).await?;
+    pub async fn set_join_only(&self, guild: &str, id: &str) -> Result<bool> {
+        const SQL: &str = "UPDATE memories SET join_only = true WHERE guild_id = $1 AND id::text = $2 RETURNING id::text";
+        let rows = self.query(SqlAccess::Write, "imp.set_join_only", SQL, &[guild, id]).await?;
         Ok(!rows.is_empty())
     }
 
     /// Notes imp using a memory in a message (its own, or one it reacted to); true when it was new.
-    pub async fn save_use(&self, memory: &str, channel: &str, message: &str, how: &str, at: i64) -> Result<bool> {
+    pub async fn save_use(&self, guild: &str, memory: &str, channel: &str, message: &str, how: &str, at: i64) -> Result<bool> {
         let rows = self
             .query(
                 SqlAccess::Write,
                 "imp.save_use",
-                "INSERT INTO memory_uses (memory_id, channel_id, message_id, how, at) VALUES ($1::bigint, $2, $3, $4, $5::bigint)
+                "INSERT INTO memory_uses (guild_id, memory_id, channel_id, message_id, how, at) VALUES ($1, $2::bigint, $3, $4, $5, $6::bigint)
                  ON CONFLICT DO NOTHING RETURNING memory_id::text",
-                &[memory, channel, message, how, &at.to_string()],
+                &[guild, memory, channel, message, how, &at.to_string()],
             )
             .await?;
         Ok(!rows.is_empty())
     }
 
     /// The memories imp used in one of its own messages (not in reactions on others').
-    pub async fn uses_in(&self, message: &str) -> Result<Vec<String>> {
+    pub async fn uses_in(&self, guild: &str, message: &str) -> Result<Vec<String>> {
         let rows = self
             .query(
                 SqlAccess::Read,
                 "imp.uses_in",
-                "SELECT memory_id::text FROM memory_uses WHERE message_id = $1 AND how <> 'reaction' ORDER BY memory_uses.memory_id",
-                &[message],
+                "SELECT memory_id::text FROM memory_uses WHERE guild_id = $1 AND message_id = $2 AND how <> 'reaction' ORDER BY memory_uses.memory_id",
+                &[guild, message],
             )
             .await?;
         Ok(rows.iter().map(|row| text(row, 0)).collect())
@@ -826,7 +873,7 @@ impl Db {
                  SELECT people.user_id, nicknames.nicknames, zones.zone, zones.source FROM people
                  LEFT JOIN active ON active.user_id = people.user_id
                  LEFT JOIN nicknames ON nicknames.guild_id = $1 AND nicknames.user_id = people.user_id
-                 LEFT JOIN zones ON zones.user_id = people.user_id
+                 LEFT JOIN zones ON zones.guild_id = $1 AND zones.user_id = people.user_id
                  ORDER BY (nicknames.user_id IS NULL), active.posts DESC NULLS LAST, people.user_id LIMIT $3::bigint",
                 &[guild, &since.to_string(), &limit.to_string()],
             )
@@ -1005,22 +1052,22 @@ impl Db {
                 SqlAccess::Read,
                 "imp.ambient_spent",
                 "SELECT ((SELECT coalesce(sum(cost_usd), 0) FROM chimes WHERE guild_id = $1 AND at > $2::bigint)
-                       + (SELECT coalesce(sum(coalesce(t.cost_usd, 0) + coalesce(t.tool_cost_usd, 0)), 0) FROM turns t JOIN messages m ON m.id = substr(t.request_id, 2)
-                          WHERE t.request_id LIKE 'a%' AND t.created_at > $2::bigint AND m.guild_id = $1))::text",
+                       + (SELECT coalesce(sum(coalesce(t.cost_usd, 0) + coalesce(t.tool_cost_usd, 0)), 0) FROM turns t
+                          WHERE t.guild_id = $1 AND t.request_id LIKE 'a%' AND t.created_at > $2::bigint))::text",
                 &[guild, &after.to_string()],
             )
             .await?;
         text(rows.first().ok_or("no sum")?, 0).parse().map_err(|_| "the sum is no number".into())
     }
 
-    /// A person's zone and where it came from (set or guess), when known.
-    pub async fn zone(&self, user: &str) -> Result<Option<(String, String)>> {
-        let rows = self.query(SqlAccess::Read, "imp.zone", "SELECT zone, source FROM zones WHERE user_id = $1", &[user]).await?;
+    /// A person's zone in a server and where it came from (set or guess), when known.
+    pub async fn zone(&self, guild: &str, user: &str) -> Result<Option<(String, String)>> {
+        let rows = self.query(SqlAccess::Read, "imp.zone", "SELECT zone, source FROM zones WHERE guild_id = $1 AND user_id = $2", &[guild, user]).await?;
         Ok(rows.first().map(|row| (text(row, 0), text(row, 1))))
     }
 
     /// Keeps a person's zone; an unknown zone name is an error.
-    pub async fn set_zone(&self, user: &str, zone: &str, source: &str, now: i64) -> Result<()> {
+    pub async fn set_zone(&self, guild: &str, user: &str, zone: &str, source: &str, now: i64) -> Result<()> {
         let unknown = || format!("{zone} is not an IANA zone name such as America/Chicago or Europe/London");
         // Postgres reads UTC+5-style names backwards (POSIX), so only area/city names and UTC pass.
         if zone != "UTC" && !zone.contains('/') {
@@ -1030,16 +1077,16 @@ impl Db {
         self.query(
             SqlAccess::Write,
             "imp.set_zone",
-            "INSERT INTO zones (user_id, zone, source, updated_at) VALUES ($1, $2, $3, $4::bigint)
-             ON CONFLICT (user_id) DO UPDATE SET zone = excluded.zone, source = excluded.source, updated_at = excluded.updated_at",
-            &[user, zone, source, &now.to_string()],
+            "INSERT INTO zones (guild_id, user_id, zone, source, updated_at) VALUES ($1, $2, $3, $4, $5::bigint)
+             ON CONFLICT (guild_id, user_id) DO UPDATE SET zone = excluded.zone, source = excluded.source, updated_at = excluded.updated_at",
+            &[guild, user, zone, source, &now.to_string()],
         )
         .await
         .map(drop)
     }
 
-    pub async fn clear_zone(&self, user: &str) -> Result<()> {
-        self.query(SqlAccess::Write, "imp.clear_zone", "DELETE FROM zones WHERE user_id = $1", &[user]).await.map(drop)
+    pub async fn clear_zone(&self, guild: &str, user: &str) -> Result<()> {
+        self.query(SqlAccess::Write, "imp.clear_zone", "DELETE FROM zones WHERE guild_id = $1 AND user_id = $2", &[guild, user]).await.map(drop)
     }
 
     /// 9:00 AM tomorrow in a zone.
@@ -1071,45 +1118,47 @@ impl Db {
         Ok(rows.iter().map(|row| (text(row, 0), text(row, 1).parse().unwrap_or(0))).collect())
     }
 
-    pub async fn save_generation(&self, thread: &str, generation: u32) -> Result<()> {
+    pub async fn save_generation(&self, guild: &str, thread: &str, generation: u32) -> Result<()> {
         self.query(
             SqlAccess::Write,
             "imp.save_generation",
-            "INSERT INTO generations (thread, generation) VALUES ($1, $2::bigint) ON CONFLICT (thread) DO UPDATE SET generation = excluded.generation RETURNING thread",
-            &[thread, &generation.to_string()],
+            "INSERT INTO generations (guild_id, thread, generation) VALUES ($1, $2, $3::bigint) ON CONFLICT (thread) DO UPDATE SET generation = excluded.generation RETURNING thread",
+            &[guild, thread, &generation.to_string()],
         )
         .await
         .map(drop)
     }
 
     /// The roster a session was last shown.
-    pub async fn roster_seen(&self, session: &str) -> Result<String> {
-        let rows = self.query(SqlAccess::Read, "imp.roster_seen", "SELECT roster FROM sessions WHERE channel_id = $1", &[session]).await?;
+    pub async fn roster_seen(&self, guild: &str, session: &str) -> Result<String> {
+        let rows =
+            self.query(SqlAccess::Read, "imp.roster_seen", "SELECT roster FROM sessions WHERE guild_id = $1 AND session = $2", &[guild, session]).await?;
         Ok(rows.first().map(|row| text(row, 0)).unwrap_or_default())
     }
 
-    pub async fn save_roster_seen(&self, session: &str, roster: &str) -> Result<()> {
+    pub async fn save_roster_seen(&self, guild: &str, session: &str, roster: &str) -> Result<()> {
         self.query(
             SqlAccess::Write,
             "imp.save_roster_seen",
-            "INSERT INTO sessions (channel_id, seen_at, roster) VALUES ($1, 0, $2) ON CONFLICT (channel_id) DO UPDATE SET roster = excluded.roster",
-            &[session, roster],
+            "INSERT INTO sessions (guild_id, session, seen_at, roster) VALUES ($1, $2, 0, $3) ON CONFLICT (session) DO UPDATE SET roster = excluded.roster",
+            &[guild, session, roster],
         )
         .await
         .map(drop)
     }
 
-    pub async fn save_mercator_run(&self, job: &str, usd: f64, now: i64) -> Result<()> {
+    pub async fn save_mercator_run(&self, guild: &str, job: &str, usd: f64, now: i64) -> Result<()> {
         self.query(
             SqlAccess::Write,
             "imp.save_mercator_run",
-            "INSERT INTO mercator_runs (job_id, usd, created_at) VALUES ($1, $2::double precision, $3::bigint) ON CONFLICT (job_id) DO NOTHING RETURNING job_id",
-            &[job, &usd.to_string(), &now.to_string()],
+            "INSERT INTO mercator_runs (guild_id, job_id, usd, created_at) VALUES ($1, $2, $3::double precision, $4::bigint) ON CONFLICT (job_id) DO NOTHING RETURNING job_id",
+            &[guild, job, &usd.to_string(), &now.to_string()],
         )
         .await
         .map(drop)
     }
 
+    /// What Mercator runs cost since a time, over every server: the daily cap is the whole bot's.
     pub async fn mercator_spent_since(&self, after: i64) -> Result<f64> {
         let rows = self
             .query(
@@ -1122,14 +1171,14 @@ impl Db {
         Ok(rows.first().map(|row| text(row, 0)).and_then(|total| total.parse().ok()).unwrap_or(0.0))
     }
 
-    pub async fn save_feedback(&self, channel: &str, author: &str, request: &str, report: &str, now: i64) -> Result<String> {
+    pub async fn save_feedback(&self, guild: &str, channel: &str, author: &str, request: &str, report: &str, now: i64) -> Result<String> {
         let report: String = report.chars().take(ROW_CHARS).collect();
         let rows = self
             .query(
                 SqlAccess::Write,
                 "imp.save_feedback",
-                "INSERT INTO feedback (channel_id, author_id, request_id, text, created_at) VALUES ($1, $2, $3, $4, $5::bigint) RETURNING id::text",
-                &[channel, author, request, &report, &now.to_string()],
+                "INSERT INTO feedback (guild_id, channel_id, author_id, request_id, text, created_at) VALUES ($1, $2, $3, $4, $5, $6::bigint) RETURNING id::text",
+                &[guild, channel, author, request, &report, &now.to_string()],
             )
             .await?;
         Ok(rows.first().map(|row| text(row, 0)).unwrap_or_default())
@@ -1137,7 +1186,15 @@ impl Db {
 
     /// Append to an open report; a closed report instead gets a new, related report.
     /// The lock orders this with resolution, and the same request never adds feedback twice.
-    pub async fn follow_up_feedback(&self, id: i64, channel: &str, author: &str, request: &str, report: &str, now: i64) -> Result<Option<(String, bool)>> {
+    pub async fn follow_up_feedback(
+        &self,
+        (guild, channel): (&str, &str),
+        id: i64,
+        author: &str,
+        request: &str,
+        report: &str,
+        now: i64,
+    ) -> Result<Option<(String, bool)>> {
         let id = id.to_string();
         let report: String = report.chars().take(ROW_CHARS).collect();
         let now = now.to_string();
@@ -1145,19 +1202,22 @@ impl Db {
             .transaction(
                 "imp.follow_up_feedback",
                 &[
-                    SqlStatement { sql: "SELECT id::text FROM feedback WHERE id = $1::bigint AND channel_id = $2 FOR UPDATE", params: vec![&id, channel] },
                     SqlStatement {
-                        sql: "WITH target AS (SELECT id, resolved FROM feedback WHERE id = $1::bigint AND channel_id = $2),
+                        sql: "SELECT id::text FROM feedback WHERE id = $1::bigint AND channel_id = $2 AND guild_id = $3 FOR UPDATE",
+                        params: vec![&id, channel, guild],
+                    },
+                    SqlStatement {
+                        sql: "WITH target AS (SELECT id, resolved FROM feedback WHERE id = $1::bigint AND channel_id = $2 AND guild_id = $7),
                               already_noted AS (SELECT 1 FROM feedback_followups n JOIN target t ON n.feedback_id=t.id WHERE n.request_id = $4),
                               added AS (INSERT INTO feedback_followups (feedback_id, author_id, request_id, text, created_at)
                                         SELECT id, $3, $4, $5, $6::bigint FROM target WHERE resolved IS NULL ON CONFLICT DO NOTHING),
-                              related AS (INSERT INTO feedback (channel_id, author_id, request_id, text, created_at, related_to)
-                                          SELECT $2, $3, $4, $5, $6::bigint, id FROM target WHERE resolved IS NOT NULL
+                              related AS (INSERT INTO feedback (guild_id, channel_id, author_id, request_id, text, created_at, related_to)
+                                          SELECT $7, $2, $3, $4, $5, $6::bigint, id FROM target WHERE resolved IS NOT NULL
                                           AND NOT EXISTS (SELECT 1 FROM already_noted) ON CONFLICT DO NOTHING RETURNING id)
                               SELECT id::text, 'true' FROM target WHERE resolved IS NULL OR EXISTS (SELECT 1 FROM already_noted)
                               UNION ALL SELECT id::text, 'false' FROM related
                               UNION ALL SELECT f.id::text, 'false' FROM feedback f JOIN target t ON f.related_to=t.id WHERE f.request_id=$4",
-                        params: vec![&id, channel, author, request, &report, &now],
+                        params: vec![&id, channel, author, request, &report, &now, guild],
                     },
                 ],
             )
@@ -1165,14 +1225,14 @@ impl Db {
         Ok(rows.last().and_then(|rows| rows.first()).map(|row| (text(row, 0), text(row, 1) == "true")))
     }
 
-    pub async fn resolve_feedback(&self, id: i64, channel: &str, reason: &str, now: i64) -> Result<bool> {
+    pub async fn resolve_feedback(&self, guild: &str, id: i64, channel: &str, reason: &str, now: i64) -> Result<bool> {
         let reason: String = reason.chars().take(ROW_CHARS).collect();
         let rows = self
             .query(
                 SqlAccess::Write,
                 "imp.resolve_feedback",
-                "UPDATE feedback SET resolved=$3, resolved_at=$4::bigint WHERE id=$1::bigint AND channel_id=$2 AND resolved IS NULL RETURNING id::text",
-                &[&id.to_string(), channel, &reason, &now.to_string()],
+                "UPDATE feedback SET resolved=$3, resolved_at=$4::bigint WHERE id=$1::bigint AND channel_id=$2 AND guild_id=$5 AND resolved IS NULL RETURNING id::text",
+                &[&id.to_string(), channel, &reason, &now.to_string(), guild],
             )
             .await?;
         Ok(!rows.is_empty())
@@ -1200,8 +1260,8 @@ impl Db {
 
     /// The schedules in these channels, soonest first.
     pub async fn schedules(&self, channels: &Readable) -> Result<Vec<Schedule>> {
-        const SQL: &str = select_schedule!("WHERE channel_id = ANY($1::text[]) ORDER BY schedules.due_at");
-        let rows = self.query(SqlAccess::Read, "imp.schedules", SQL, &[&array(channels.ids())]).await?;
+        const SQL: &str = select_schedule!("WHERE guild_id = $1 AND channel_id = ANY($2::text[]) ORDER BY schedules.due_at");
+        let rows = self.query(SqlAccess::Read, "imp.schedules", SQL, &[channels.guild(), &array(channels.ids())]).await?;
         Ok(rows.iter().map(to_schedule).collect())
     }
 
@@ -1210,16 +1270,17 @@ impl Db {
             .query(
                 SqlAccess::Write,
                 "imp.cancel_schedule",
-                "DELETE FROM schedules WHERE id::text = $1 AND channel_id = ANY($2::text[]) RETURNING id::text",
-                &[id, &array(channels.ids())],
+                "DELETE FROM schedules WHERE guild_id = $1 AND id::text = $2 AND channel_id = ANY($3::text[]) RETURNING id::text",
+                &[channels.guild(), id, &array(channels.ids())],
             )
             .await?;
         Ok(!rows.is_empty())
     }
 
-    pub async fn due_schedules(&self, now: i64) -> Result<Vec<Schedule>> {
-        const SQL: &str = select_schedule!("WHERE due_at <= $1::bigint ORDER BY schedules.due_at LIMIT 20");
-        let rows = self.query(SqlAccess::Read, "imp.due_schedules", SQL, &[&now.to_string()]).await?;
+    /// The schedules due in these servers.
+    pub async fn due_schedules(&self, guilds: &[String], now: i64) -> Result<Vec<Schedule>> {
+        const SQL: &str = select_schedule!("WHERE guild_id = ANY($1::text[]) AND due_at <= $2::bigint ORDER BY schedules.due_at LIMIT 20");
+        let rows = self.query(SqlAccess::Read, "imp.due_schedules", SQL, &[&array(guilds), &now.to_string()]).await?;
         Ok(rows.iter().map(to_schedule).collect())
     }
 
@@ -1232,8 +1293,8 @@ impl Db {
                 self.query(
                     SqlAccess::Write,
                     "imp.advance_schedule",
-                    "UPDATE schedules SET due_at = $3::bigint WHERE id::text = $1 AND due_at = $2::bigint RETURNING id::text",
-                    &[&schedule.id, &due, &next.to_string()],
+                    "UPDATE schedules SET due_at = $4::bigint WHERE guild_id = $1 AND id::text = $2 AND due_at = $3::bigint RETURNING id::text",
+                    &[&schedule.guild_id, &schedule.id, &due, &next.to_string()],
                 )
                 .await?
             }
@@ -1241,8 +1302,8 @@ impl Db {
                 self.query(
                     SqlAccess::Write,
                     "imp.end_schedule",
-                    "DELETE FROM schedules WHERE id::text = $1 AND due_at = $2::bigint RETURNING id::text",
-                    &[&schedule.id, &due],
+                    "DELETE FROM schedules WHERE guild_id = $1 AND id::text = $2 AND due_at = $3::bigint RETURNING id::text",
+                    &[&schedule.guild_id, &schedule.id, &due],
                 )
                 .await?
             }
@@ -1251,53 +1312,53 @@ impl Db {
     }
 
     /// Keeps what a watch saw for its next check.
-    pub async fn watched(&self, id: &str, value: &str) -> Result<()> {
-        self.query(SqlAccess::Write, "imp.watched", "UPDATE schedules SET last_value = $2 WHERE id::text = $1", &[id, value]).await?;
+    pub async fn watched(&self, guild: &str, id: &str, value: &str) -> Result<()> {
+        self.query(SqlAccess::Write, "imp.watched", "UPDATE schedules SET last_value = $3 WHERE guild_id = $1 AND id::text = $2", &[guild, id, value]).await?;
         Ok(())
     }
 
     /// The message triggers waiting on a channel.
-    pub async fn message_triggers(&self, channel_id: &str) -> Result<Vec<Schedule>> {
-        const SQL: &str = select_schedule!("WHERE on_message IS NOT NULL AND (on_message::jsonb)->>'channel_id' = $1");
-        let rows = self.query(SqlAccess::Read, "imp.message_triggers", SQL, &[channel_id]).await?;
+    pub async fn message_triggers(&self, guild: &str, channel_id: &str) -> Result<Vec<Schedule>> {
+        const SQL: &str = select_schedule!("WHERE guild_id = $1 AND on_message IS NOT NULL AND (on_message::jsonb)->>'channel_id' = $2");
+        let rows = self.query(SqlAccess::Read, "imp.message_triggers", SQL, &[guild, channel_id]).await?;
         Ok(rows.iter().map(to_schedule).collect())
     }
 
     /// Claims a message trigger's firing unless it fired within its cooldown; false when it did.
-    pub async fn fire_trigger(&self, id: &str, cooldown_ms: i64, now: i64) -> Result<bool> {
+    pub async fn fire_trigger(&self, guild: &str, id: &str, cooldown_ms: i64, now: i64) -> Result<bool> {
         let rows = self
             .query(
                 SqlAccess::Write,
                 "imp.fire_trigger",
-                "UPDATE schedules SET last_value = $3 WHERE id::text = $1 AND (last_value IS NULL OR last_value::bigint + $2::bigint <= $3::bigint) RETURNING id::text",
-                &[id, &cooldown_ms.to_string(), &now.to_string()],
+                "UPDATE schedules SET last_value = $4 WHERE guild_id = $1 AND id::text = $2 AND (last_value IS NULL OR last_value::bigint + $3::bigint <= $4::bigint) RETURNING id::text",
+                &[guild, id, &cooldown_ms.to_string(), &now.to_string()],
             )
             .await?;
         Ok(!rows.is_empty())
     }
 
     /// Counts a schedule's failure in a row: how many now, who set it and what it does.
-    pub async fn schedule_failed(&self, id: &str) -> Result<Option<(i64, String, String)>> {
+    pub async fn schedule_failed(&self, guild: &str, id: &str) -> Result<Option<(i64, String, String)>> {
         let rows = self
             .query(
                 SqlAccess::Write,
                 "imp.schedule_failed",
-                "UPDATE schedules SET failures = failures + 1 WHERE id::text = $1 RETURNING failures::text, author_id, left(prompt, 120)",
-                &[id],
+                "UPDATE schedules SET failures = failures + 1 WHERE guild_id = $1 AND id::text = $2 RETURNING failures::text, author_id, left(prompt, 120)",
+                &[guild, id],
             )
             .await?;
         Ok(rows.first().map(|row| (number(row, 0).unwrap_or(0), text(row, 1), text(row, 2))))
     }
 
-    pub async fn schedule_ok(&self, id: &str) -> Result<()> {
-        self.query(SqlAccess::Write, "imp.schedule_ok", "UPDATE schedules SET failures = 0 WHERE id::text = $1 AND failures > 0 RETURNING id::text", &[id])
-            .await
-            .map(drop)
+    pub async fn schedule_ok(&self, guild: &str, id: &str) -> Result<()> {
+        const SQL: &str = "UPDATE schedules SET failures = 0 WHERE guild_id = $1 AND id::text = $2 AND failures > 0 RETURNING id::text";
+        self.query(SqlAccess::Write, "imp.schedule_ok", SQL, &[guild, id]).await.map(drop)
     }
 
     /// Drops a schedule that ended (a watch that fired or expired); false when it was already gone.
-    pub async fn end_schedule(&self, id: &str) -> Result<bool> {
-        Ok(!self.query(SqlAccess::Write, "imp.drop_schedule", "DELETE FROM schedules WHERE id::text = $1 RETURNING id::text", &[id]).await?.is_empty())
+    pub async fn end_schedule(&self, guild: &str, id: &str) -> Result<bool> {
+        const SQL: &str = "DELETE FROM schedules WHERE guild_id = $1 AND id::text = $2 RETURNING id::text";
+        Ok(!self.query(SqlAccess::Write, "imp.drop_schedule", SQL, &[guild, id]).await?.is_empty())
     }
 
     /// Keeps a poll or event to come back to; saving one again moves its time.
@@ -1321,9 +1382,10 @@ impl Db {
         .map(drop)
     }
 
-    pub async fn due_awaited(&self, now: i64) -> Result<Vec<Awaited>> {
-        const SQL: &str = "SELECT id, poll::text, guild_id, channel_id, author_id, due_at::text, plan::text FROM awaited WHERE due_at <= $1::bigint ORDER BY awaited.due_at LIMIT 20";
-        let rows = self.query(SqlAccess::Read, "imp.due_awaited", SQL, &[&now.to_string()]).await?;
+    /// The polls and events due in these servers.
+    pub async fn due_awaited(&self, guilds: &[String], now: i64) -> Result<Vec<Awaited>> {
+        const SQL: &str = "SELECT id, poll::text, guild_id, channel_id, author_id, due_at::text, plan::text FROM awaited WHERE guild_id = ANY($1::text[]) AND due_at <= $2::bigint ORDER BY awaited.due_at LIMIT 20";
+        let rows = self.query(SqlAccess::Read, "imp.due_awaited", SQL, &[&array(guilds), &now.to_string()]).await?;
         let awaited = |row: &SqlRow| Awaited {
             id: text(row, 0),
             poll: text(row, 1) == "true",
@@ -1337,8 +1399,9 @@ impl Db {
     }
 
     /// Lets go of a poll or event; true for the one caller that then speaks about it.
-    pub async fn claim_awaited(&self, id: &str) -> Result<bool> {
-        Ok(!self.query(SqlAccess::Write, "imp.claim_awaited", "DELETE FROM awaited WHERE id = $1 RETURNING id", &[id]).await?.is_empty())
+    pub async fn claim_awaited(&self, guild: &str, id: &str) -> Result<bool> {
+        const SQL: &str = "DELETE FROM awaited WHERE guild_id = $1 AND id = $2 RETURNING id";
+        Ok(!self.query(SqlAccess::Write, "imp.claim_awaited", SQL, &[guild, id]).await?.is_empty())
     }
 
     /// Keeps a turn as pending; false when it was already started.
@@ -1347,9 +1410,9 @@ impl Db {
         self.query(
             SqlAccess::Write,
             "imp.start_turn",
-            "INSERT INTO turns (request_id, channel_id, status, prompt, images, created_at, thread_id)
-             VALUES ($1, $2, 'pending', $3, $4::jsonb, $5::bigint, $6) ON CONFLICT (request_id) DO NOTHING RETURNING request_id",
-            &[&turn.request_id, &turn.channel_id, &turn.prompt, &images, &now.to_string(), &turn.thread_id],
+            "INSERT INTO turns (request_id, channel_id, status, prompt, images, created_at, thread_id, guild_id)
+             VALUES ($1, $2, 'pending', $3, $4::jsonb, $5::bigint, $6, $7) ON CONFLICT (request_id) DO NOTHING RETURNING request_id",
+            &[&turn.request_id, &turn.channel_id, &turn.prompt, &images, &now.to_string(), &turn.thread_id, &turn.guild_id],
         )
         .await
         .map(|rows| !rows.is_empty())
@@ -1359,9 +1422,9 @@ impl Db {
         self.query(
             SqlAccess::Write,
             "imp.finish_turn",
-            "INSERT INTO turns (request_id, channel_id, thread_id, status, created_at) VALUES ($1, $2, $3, $4, $5::bigint)
+            "INSERT INTO turns (request_id, channel_id, thread_id, status, created_at, guild_id) VALUES ($1, $2, $3, $4, $5::bigint, $6)
              ON CONFLICT (request_id) DO UPDATE SET status = excluded.status, prompt = NULL, images = NULL",
-            &[&turn.request_id, &turn.channel_id, &turn.thread_id, status.as_str(), &now.to_string()],
+            &[&turn.request_id, &turn.channel_id, &turn.thread_id, status.as_str(), &now.to_string(), &turn.guild_id],
         )
         .await
         .map(drop)
@@ -1373,31 +1436,32 @@ impl Db {
         self.query(
             SqlAccess::Write,
             "imp.undelivered_turn",
-            "INSERT INTO turns (request_id, channel_id, thread_id, status, error, created_at) VALUES ($1, $2, $3, $4, $5, $6::bigint)
+            "INSERT INTO turns (request_id, channel_id, thread_id, status, error, created_at, guild_id) VALUES ($1, $2, $3, $4, $5, $6::bigint, $7)
              ON CONFLICT (request_id) DO UPDATE SET status = excluded.status, error = concat_ws('; then ', turns.error, excluded.error), prompt = NULL, images = NULL",
-            &[&turn.request_id, &turn.channel_id, &turn.thread_id, TurnStatus::Undelivered.as_str(), &error, &now.to_string()],
+            &[&turn.request_id, &turn.channel_id, &turn.thread_id, TurnStatus::Undelivered.as_str(), &error, &now.to_string(), &turn.guild_id],
         )
         .await
         .map(drop)
     }
 
     /// Keeps what a turn cost beside it, so cost outlives the pod's logs (scripts/debug.sh costs).
-    pub async fn cost_turn(&self, request_id: &str, cost: Option<f64>, tool_cost: f64, tools: &str) -> Result<()> {
+    pub async fn cost_turn(&self, guild: &str, request_id: &str, cost: Option<f64>, tool_cost: f64, tools: &str) -> Result<()> {
         let cost = cost.map(|cost| cost.to_string()).unwrap_or_default();
         self.query(
             SqlAccess::Write,
             "imp.cost_turn",
-            "UPDATE turns SET cost_usd = NULLIF($2, '')::double precision, tool_cost_usd = $3::double precision, tools = NULLIF($4, '') WHERE request_id = $1",
-            &[request_id, &cost, &tool_cost.to_string(), tools],
+            "UPDATE turns SET cost_usd = NULLIF($2, '')::double precision, tool_cost_usd = $3::double precision, tools = NULLIF($4, '') WHERE request_id = $1 AND guild_id = $5",
+            &[request_id, &cost, &tool_cost.to_string(), tools, guild],
         )
         .await
         .map(drop)
     }
 
     /// Keeps why a turn failed beside it, so it outlives the pod's logs.
-    pub async fn fail_turn(&self, request_id: &str, error: &str) -> Result<()> {
+    pub async fn fail_turn(&self, guild: &str, request_id: &str, error: &str) -> Result<()> {
         let error: String = error.chars().take(ROW_CHARS).collect();
-        self.query(SqlAccess::Write, "imp.fail_turn", "UPDATE turns SET error = $2 WHERE request_id = $1", &[request_id, &error]).await.map(drop)
+        const SQL: &str = "UPDATE turns SET error = $3 WHERE guild_id = $1 AND request_id = $2";
+        self.query(SqlAccess::Write, "imp.fail_turn", SQL, &[guild, request_id, &error]).await.map(drop)
     }
 
     /// Keeps one log line; a line over ROW_CHARS is kept as its start, in a JSON string.
@@ -1413,28 +1477,30 @@ impl Db {
         .map(drop)
     }
 
-    /// What imp did for one request, for imp_debug: its turn, the replies it posted, the
+    /// What imp did for one request in a server, for imp_debug: its turn, the replies it posted, the
     /// session transcript from that request's prompt on, and the log lines that name it.
-    pub async fn trace(&self, request: &str, session_prefix: &str) -> Result<Value> {
+    pub async fn trace(&self, guild: &str, request: &str, session_prefix: &str) -> Result<Value> {
         let turn = self
             .query(
                 SqlAccess::Read,
                 "imp.trace_turn",
-                "SELECT status, coalesce(error, ''), created_at::text, thread_id FROM turns WHERE request_id IN ($1, 'a' || $1) OR request_id LIKE $1 || '~%' ORDER BY turns.created_at DESC",
-                &[request],
+                "SELECT status, coalesce(error, ''), created_at::text, thread_id FROM turns
+                 WHERE guild_id = $2 AND (request_id IN ($1, 'a' || $1) OR request_id LIKE $1 || '~%') ORDER BY turns.created_at DESC",
+                &[request, guild],
             )
             .await?;
         let replies = self
             .query(
                 SqlAccess::Read,
                 "imp.trace_replies",
-                "SELECT id, created_at::text, left(content, 300), jsonb_array_length(attachments)::text FROM messages WHERE reply_to = $1 AND bot ORDER BY messages.created_at",
-                &[request],
+                "SELECT id, created_at::text, left(content, 300), jsonb_array_length(attachments)::text FROM messages
+                 WHERE guild_id = $2 AND reply_to = $1 AND bot ORDER BY messages.created_at",
+                &[request, guild],
             )
             .await?;
         let mut session = self.query(SqlAccess::Read, "imp.trace_session", TRACE_SESSION, &[session_prefix]).await?;
         if session.is_empty() {
-            session = self.query(SqlAccess::Read, "imp.trace_holder", TRACE_HOLDER, &[request]).await?;
+            session = self.query(SqlAccess::Read, "imp.trace_holder", TRACE_HOLDER, &[request, guild]).await?;
         }
         let session = session.first().map(|row| text(row, 0)).unwrap_or_default();
         let transcript =
@@ -1459,43 +1525,46 @@ impl Db {
         }))
     }
 
-    pub async fn turn_thread(&self, request_id: &str) -> Result<Option<String>> {
-        let rows = self.query(SqlAccess::Read, "imp.turn_thread", "SELECT thread_id FROM turns WHERE request_id = $1", &[request_id]).await?;
+    pub async fn turn_thread(&self, guild: &str, request_id: &str) -> Result<Option<String>> {
+        let rows =
+            self.query(SqlAccess::Read, "imp.turn_thread", "SELECT thread_id FROM turns WHERE guild_id = $1 AND request_id = $2", &[guild, request_id]).await?;
         Ok(rows.first().and_then(|row| row.first().cloned().flatten()))
     }
 
     /// The thread of the latest turn nobody asked for (a<message id>) about any of these messages.
-    pub async fn joined_thread(&self, messages: &[String]) -> Result<Option<String>> {
+    pub async fn joined_thread(&self, guild: &str, messages: &[String]) -> Result<Option<String>> {
         let requests: Vec<String> = messages.iter().map(|id| format!("a{id}")).collect();
         let rows = self
             .query(
                 SqlAccess::Read,
                 "imp.joined_thread",
-                "SELECT thread_id FROM turns WHERE request_id = ANY($1::text[]) ORDER BY turns.created_at DESC LIMIT 1",
-                &[&array(&requests)],
+                "SELECT thread_id FROM turns WHERE guild_id = $1 AND request_id = ANY($2::text[]) ORDER BY turns.created_at DESC LIMIT 1",
+                &[guild, &array(&requests)],
             )
             .await?;
         Ok(rows.first().and_then(|row| row.first().cloned().flatten()))
     }
 
-    pub async fn turn_status(&self, request_id: &str) -> Result<Option<TurnStatus>> {
-        let rows = self.query(SqlAccess::Read, "imp.turn_status", "SELECT status FROM turns WHERE request_id = $1", &[request_id]).await?;
+    pub async fn turn_status(&self, guild: &str, request_id: &str) -> Result<Option<TurnStatus>> {
+        let rows =
+            self.query(SqlAccess::Read, "imp.turn_status", "SELECT status FROM turns WHERE guild_id = $1 AND request_id = $2", &[guild, request_id]).await?;
         Ok(rows.first().and_then(|row| row.first().cloned().flatten()).as_deref().and_then(TurnStatus::parse))
     }
 
-    pub async fn pending_turns(&self) -> Result<Vec<PendingTurn>> {
+    pub async fn pending_turns(&self, guild: &str) -> Result<Vec<PendingTurn>> {
         let rows = self
             .query(
                 SqlAccess::Read,
                 "imp.pending_turns",
-                "SELECT request_id, channel_id, prompt, images::text, thread_id FROM turns WHERE status = 'pending' ORDER BY created_at",
-                &[],
+                "SELECT request_id, channel_id, prompt, images::text, thread_id FROM turns WHERE guild_id = $1 AND status = 'pending' ORDER BY created_at",
+                &[guild],
             )
             .await?;
         Ok(rows
             .iter()
             .map(|row| PendingTurn {
                 channel_id: text(row, 1),
+                guild_id: guild.to_owned(),
                 images: row.get(3).cloned().flatten().and_then(|images| serde_json::from_str(&images).ok()).unwrap_or_default(),
                 prompt: text(row, 2),
                 request_id: text(row, 0),
@@ -1534,11 +1603,11 @@ fn is_word(c: char) -> bool {
     c.is_alphanumeric() || c == '_'
 }
 
-/// The newest Claude session of a reply chain (its id is the chain plus an instructions fingerprint).
+/// The newest Claude session of a reply chain found in the server (its id is the chain plus an instructions fingerprint).
 const TRACE_SESSION: &str = "SELECT id FROM nanocode.states WHERE id LIKE $1 AND strpos(id, ':') = 0 ORDER BY ord DESC LIMIT 1";
 /// Otherwise (an OpenRouter session's hashed id): the first session whose prompt held the message.
 const TRACE_HOLDER: &str = r#"SELECT holder FROM nanocode.records
- WHERE holder IS NOT NULL AND strpos(value, 'message_id=\"' || $1 || '\"') > 0 ORDER BY id LIMIT 1"#;
+ WHERE holder IN (SELECT session FROM sessions WHERE guild_id = $2) AND strpos(value, 'message_id=\"' || $1 || '\"') > 0 ORDER BY id LIMIT 1"#;
 /// A session's transcript from the prompt that carried the message on: what imp thought,
 /// the tools it called and what they returned (both backends' record shapes).
 const TRACE_TRANSCRIPT: &str = r#"WITH entries AS (
@@ -1611,6 +1680,7 @@ fn to_stored(row: &SqlRow) -> Stored {
 fn to_schedule(row: &SqlRow) -> Schedule {
     Schedule {
         id: text(row, 0),
+        guild_id: text(row, 14),
         channel_id: text(row, 1),
         author_id: text(row, 2),
         author_name: text(row, 3),
@@ -1640,7 +1710,7 @@ fn to_message(row: &SqlRow) -> Result<Message> {
         channel_id: text(row, 2),
         content: text(row, 6),
         created_at: number(row, 9).ok_or("a message row has no created_at")?,
-        guild_id: row.get(1).cloned().flatten(),
+        guild_id: text(row, 1),
         id: text(row, 0),
         reply_to: row.get(8).cloned().flatten(),
     })
@@ -1660,7 +1730,7 @@ mod trigger_tests {
             channel_id: "1".into(),
             content: "Who's up for Game Night?".into(),
             created_at: 0,
-            guild_id: None,
+            guild_id: "g1".into(),
             id: "9".into(),
             reply_to: None,
         };
@@ -1711,7 +1781,7 @@ mod tests {
             channel_id: channel.into(),
             content: content.into(),
             created_at: at,
-            guild_id: Some("g1".into()),
+            guild_id: "g1".into(),
             id: id.into(),
             reply_to: None,
         }
@@ -1752,14 +1822,20 @@ mod tests {
 
             let latest = SearchFilter { limit: 10, ..Default::default() };
             assert_eq!(ids(db.search(&general, &latest).await.unwrap()), ["2", "1"]);
-            let recent: Vec<_> = db.recent("general", Some(0), Some(5), 1).await.unwrap().into_iter().map(|m| m.id).collect();
+            let recent: Vec<_> = db.recent("g1", "general", Some(0), Some(5), 1).await.unwrap().into_iter().map(|m| m.id).collect();
             assert_eq!(recent, ["2"]);
 
-            db.delete_message("1").await.unwrap();
+            db.delete_message("g1", "1").await.unwrap();
             assert!(db.search(&general, &filter("friday")).await.unwrap().is_empty());
 
-            let turn =
-                PendingTurn { channel_id: "c".into(), images: vec!["data:x".into()], prompt: "hi".into(), request_id: "r".into(), thread_id: "t".into() };
+            let turn = PendingTurn {
+                channel_id: "c".into(),
+                guild_id: "g1".into(),
+                images: vec!["data:x".into()],
+                prompt: "hi".into(),
+                request_id: "r".into(),
+                thread_id: "t".into(),
+            };
             assert!(db.start_turn(&turn, 1).await.unwrap());
             assert!(!db.start_turn(&turn, 1).await.unwrap(), "a turn starts once");
             let started = turn.clone();
@@ -1770,30 +1846,30 @@ mod tests {
             assert_eq!(db.tomorrow_at_nine(winter, "America/New_York").await.unwrap(), 1_765_288_800_000); // 14:00Z
             // The clocks go forward overnight, so 9:00 AM comes an hour sooner.
             assert_eq!(db.tomorrow_at_nine(1_772_902_800_000, "America/New_York").await.unwrap(), 1_772_974_800_000);
-            assert!(db.set_zone("u1", "Mars/Olympus", "set", 1).await.is_err());
-            assert!(db.set_zone("u1", "EST", "set", 1).await.is_err());
-            db.set_zone("u1", "Europe/London", "guess", 1).await.unwrap();
-            db.set_zone("u1", "America/Chicago", "set", 2).await.unwrap();
-            assert_eq!(db.zone("u1").await.unwrap(), Some(("America/Chicago".into(), "set".into())));
-            db.clear_zone("u1").await.unwrap();
-            assert_eq!(db.zone("u1").await.unwrap(), None);
-            assert_eq!(db.pending_turns().await.unwrap(), [turn]);
+            assert!(db.set_zone("g1", "u1", "Mars/Olympus", "set", 1).await.is_err());
+            assert!(db.set_zone("g1", "u1", "EST", "set", 1).await.is_err());
+            db.set_zone("g1", "u1", "Europe/London", "guess", 1).await.unwrap();
+            db.set_zone("g1", "u1", "America/Chicago", "set", 2).await.unwrap();
+            assert_eq!(db.zone("g1", "u1").await.unwrap(), Some(("America/Chicago".into(), "set".into())));
+            db.clear_zone("g1", "u1").await.unwrap();
+            assert_eq!(db.zone("g1", "u1").await.unwrap(), None);
+            assert_eq!(db.pending_turns("g1").await.unwrap(), [turn]);
             db.finish_turn(&started, TurnStatus::Delivered, 2).await.unwrap();
-            assert!(db.pending_turns().await.unwrap().is_empty());
-            assert_eq!(db.turn_status("r").await.unwrap(), Some(TurnStatus::Delivered));
+            assert!(db.pending_turns("g1").await.unwrap().is_empty());
+            assert_eq!(db.turn_status("g1", "r").await.unwrap(), Some(TurnStatus::Delivered));
             let refused = PendingTurn { request_id: "refused".into(), ..started.clone() };
             db.start_turn(&refused, 1).await.unwrap();
-            db.fail_turn("refused", "HTTP 500").await.unwrap();
+            db.fail_turn("g1", "refused", "HTTP 500").await.unwrap();
             db.undelivered_turn(&refused, "403 Missing Permissions", 2).await.unwrap();
             let unstarted = PendingTurn { request_id: "unstarted".into(), ..started };
             db.undelivered_turn(&unstarted, "403", 2).await.unwrap();
-            assert_eq!(db.turn_thread("unstarted").await.unwrap().as_deref(), Some("t"));
-            assert!(db.pending_turns().await.unwrap().is_empty());
-            assert_eq!(db.turn_status("refused").await.unwrap(), Some(TurnStatus::Undelivered));
+            assert_eq!(db.turn_thread("g1", "unstarted").await.unwrap().as_deref(), Some("t"));
+            assert!(db.pending_turns("g1").await.unwrap().is_empty());
+            assert_eq!(db.turn_status("g1", "refused").await.unwrap(), Some(TurnStatus::Undelivered));
             let errors =
                 db.query(SqlAccess::Read, "imp.test_refused", "SELECT error FROM turns WHERE status = 'undelivered' ORDER BY request_id", &[]).await.unwrap();
             assert_eq!((errors[0][0].as_deref(), errors[1][0].as_deref()), (Some("HTTP 500; then 403 Missing Permissions"), Some("403")));
-            db.cost_turn("r", Some(0.25), 0.03, "exec,discord_ask").await.unwrap();
+            db.cost_turn("g1", "r", Some(0.25), 0.03, "exec,discord_ask").await.unwrap();
             let cost = db
                 .query(SqlAccess::Read, "imp.test_cost", "SELECT cost_usd::text, tool_cost_usd::text, tools FROM turns WHERE request_id = 'r'", &[])
                 .await
@@ -1806,11 +1882,11 @@ mod tests {
             top.reply_to = Some("missing".into());
             db.save_message(&top).await.unwrap();
             db.save_message(&reply).await.unwrap();
-            let chain: Vec<_> = db.ancestors("21").await.unwrap().into_iter().map(|m| m.id).collect();
+            let chain: Vec<_> = db.ancestors("g1", "21").await.unwrap().into_iter().map(|m| m.id).collect();
             assert_eq!(chain, ["21", "20"]);
 
-            db.save_seen_at("c", 7).await.unwrap();
-            assert_eq!(db.seen_at("c").await.unwrap(), Some(7));
+            db.save_seen_at("g1", "c", 7).await.unwrap();
+            assert_eq!(db.seen_at("g1", "c").await.unwrap(), Some(7));
 
             db.save_message(&message("10", "1001", "visible", 10)).await.unwrap();
             db.save_message(&message("11", "1002", "hidden", 11)).await.unwrap();
@@ -1867,7 +1943,7 @@ mod tests {
 
             // Nicknames and zones make the roster: whoever named themselves first, then the most active.
             db.set_nicknames("g1", "u9", &["niner".to_owned()], 1).await.unwrap();
-            db.set_zone("u1", "Europe/London", "set", 1).await.unwrap();
+            db.set_zone("g1", "u1", "Europe/London", "set", 1).await.unwrap();
             let roster = db.roster("g1", 0, 10).await.unwrap();
             assert_eq!(roster[0], Member { user_id: "u9".into(), name: String::new(), nicknames: vec!["niner".into()], zone: None });
             assert_eq!(roster[1].zone, Some(("Europe/London".into(), "set".into())));
@@ -1927,19 +2003,26 @@ mod tests {
             db.save_message(&robot).await.unwrap();
             // The day's ambient cost is the noticer's calls and imp's unprompted turns, not the ones people asked for.
             for (request, cost) in [("a13", 0.5), ("13", 8.0)] {
-                let turn =
-                    PendingTurn { channel_id: "1001".into(), images: Vec::new(), prompt: "p".into(), request_id: request.into(), thread_id: "13".into() };
+                let turn = PendingTurn {
+                    channel_id: "1001".into(),
+                    guild_id: "g1".into(),
+                    images: Vec::new(),
+                    prompt: "p".into(),
+                    request_id: request.into(),
+                    thread_id: "13".into(),
+                };
                 assert!(db.start_turn(&turn, 70).await.unwrap());
-                db.cost_turn(request, Some(cost), 1.0, "").await.unwrap();
+                db.cost_turn("g1", request, Some(cost), 1.0, "").await.unwrap();
             }
             assert_eq!(db.ambient_spent("g1", 0).await.unwrap(), 1.75);
             assert_eq!((db.ambient_spent("g1", 60).await.unwrap(), db.ambient_spent("g1", 70).await.unwrap()), (1.5, 0.0));
             assert_eq!(db.ambient_spent("g2", 0).await.unwrap(), 4.0);
-            assert_eq!(db.joined_thread(&["12".into(), "13".into()]).await.unwrap().as_deref(), Some("13"));
-            assert_eq!(db.joined_thread(&["12".into()]).await.unwrap(), None);
-            db.save_roster_seen("s", "a").await.unwrap();
-            assert_eq!(db.roster_seen("s").await.unwrap(), "a");
+            assert_eq!(db.joined_thread("g1", &["12".into(), "13".into()]).await.unwrap().as_deref(), Some("13"));
+            assert_eq!(db.joined_thread("g1", &["12".into()]).await.unwrap(), None);
+            db.save_roster_seen("g1", "s", "a").await.unwrap();
+            assert_eq!(db.roster_seen("g1", "s").await.unwrap(), "a");
 
+            let servers = ["g1".to_owned()];
             let new = NewSchedule {
                 guild: "g1",
                 channel: "1001",
@@ -1958,18 +2041,18 @@ mod tests {
             let id = db.add_schedule(&new, 1).await.unwrap().unwrap();
             db.add_schedule(&NewSchedule { channel: "1002", due_at: 300, every_ms: None, ..new }, 1).await.unwrap().unwrap();
             assert_eq!(db.schedules(&allowed).await.unwrap().len(), 1);
-            let due = db.due_schedules(150).await.unwrap();
+            let due = db.due_schedules(&servers, 150).await.unwrap();
             assert_eq!((due.len(), due[0].every_ms, due[0].prompt.as_str()), (1, Some(50), "standup"));
             assert_eq!(due[0].pings, ["7", "8"]);
             assert!(db.claim_schedule(&due[0], Some(200)).await.unwrap());
             assert!(!db.claim_schedule(&due[0], Some(200)).await.unwrap());
-            assert!(db.due_schedules(150).await.unwrap().is_empty());
-            let later = db.due_schedules(400).await.unwrap();
+            assert!(db.due_schedules(&servers, 150).await.unwrap().is_empty());
+            let later = db.due_schedules(&servers, 400).await.unwrap();
             assert_eq!(later.len(), 2);
             assert!(db.claim_schedule(&later[1], None).await.unwrap());
             assert!(!db.cancel_schedule(&id, &Readable::of(&["1002"])).await.unwrap());
             assert!(db.cancel_schedule(&id, &allowed).await.unwrap());
-            assert!(db.due_schedules(i64::MAX).await.unwrap().is_empty());
+            assert!(db.due_schedules(&servers, i64::MAX).await.unwrap().is_empty());
             let watch = crate::watch::Watch {
                 url: "https://example.com/p".into(),
                 path: Some("a.b".into()),
@@ -1978,18 +2061,18 @@ mod tests {
                 template: None,
             };
             let id = db.add_schedule(&NewSchedule { watch: Some(&watch), expires_at: Some(900), ..new }, 1).await.unwrap().unwrap();
-            db.watched(&id, "4").await.unwrap();
-            let saved = db.due_schedules(150).await.unwrap().remove(0);
+            db.watched("g1", &id, "4").await.unwrap();
+            let saved = db.due_schedules(&servers, 150).await.unwrap().remove(0);
             assert_eq!((saved.watch.as_ref(), saved.last_value.as_deref(), saved.expires_at), (Some(&watch), Some("4"), Some(900)));
-            assert!(db.end_schedule(&id).await.unwrap());
-            assert!(!db.end_schedule(&id).await.unwrap());
+            assert!(db.end_schedule("g1", &id).await.unwrap());
+            assert!(!db.end_schedule("g1", &id).await.unwrap());
 
-            let report = db.save_feedback("1001", "u1", "r", "search misses threads", 1).await.unwrap();
-            let newer = db.save_feedback("1001", "u1", "s", "second issue", 2).await.unwrap();
+            let report = db.save_feedback("g1", "1001", "u1", "r", "search misses threads", 1).await.unwrap();
+            let newer = db.save_feedback("g1", "1001", "u1", "s", "second issue", 2).await.unwrap();
             let id = report.parse().unwrap();
-            assert_eq!(db.follow_up_feedback(id, "1002", "u2", "t", "outside channel", 3).await.unwrap(), None);
-            assert_eq!(db.follow_up_feedback(id, "1001", "u1", "t", "also on mobile", 3).await.unwrap(), Some((report.clone(), true)));
-            db.follow_up_feedback(id, "1001", "u1", "t", "duplicate request", 4).await.unwrap();
+            assert_eq!(db.follow_up_feedback(("g1", "1002"), id, "u2", "t", "outside channel", 3).await.unwrap(), None);
+            assert_eq!(db.follow_up_feedback(("g1", "1001"), id, "u1", "t", "also on mobile", 3).await.unwrap(), Some((report.clone(), true)));
+            db.follow_up_feedback(("g1", "1001"), id, "u1", "t", "duplicate request", 4).await.unwrap();
             let ranked = db
                 .query(
                     SqlAccess::Read,
@@ -2001,15 +2084,15 @@ mod tests {
                 .unwrap();
             assert_eq!(ranked, vec![vec![Some(report.clone()), Some("3".into())], vec![Some(newer), Some("2".into())]]);
 
-            assert!(!db.resolve_feedback(id, "1002", "wrong channel", 5).await.unwrap());
-            assert!(db.resolve_feedback(id, "1001", "fixed", 5).await.unwrap());
-            assert!(!db.resolve_feedback(id, "1001", "don't change the resolution", 6).await.unwrap());
-            assert_eq!(db.follow_up_feedback(id, "1001", "u1", "t", "retry from before resolution", 6).await.unwrap(), Some((report.clone(), true)));
-            assert_eq!(db.follow_up_feedback(id, "1002", "u2", "u", "outside channel", 6).await.unwrap(), None);
-            let (related, appended) = db.follow_up_feedback(id, "1001", "u1", "u", "new problem after the fix", 6).await.unwrap().unwrap();
+            assert!(!db.resolve_feedback("g1", id, "1002", "wrong channel", 5).await.unwrap());
+            assert!(db.resolve_feedback("g1", id, "1001", "fixed", 5).await.unwrap());
+            assert!(!db.resolve_feedback("g1", id, "1001", "don't change the resolution", 6).await.unwrap());
+            assert_eq!(db.follow_up_feedback(("g1", "1001"), id, "u1", "t", "retry from before resolution", 6).await.unwrap(), Some((report.clone(), true)));
+            assert_eq!(db.follow_up_feedback(("g1", "1002"), id, "u2", "u", "outside channel", 6).await.unwrap(), None);
+            let (related, appended) = db.follow_up_feedback(("g1", "1001"), id, "u1", "u", "new problem after the fix", 6).await.unwrap().unwrap();
             assert!(!appended);
             assert_ne!(related, report);
-            assert_eq!(db.follow_up_feedback(id, "1001", "u1", "u", "duplicate new report", 7).await.unwrap(), Some((related.clone(), false)));
+            assert_eq!(db.follow_up_feedback(("g1", "1001"), id, "u1", "u", "duplicate new report", 7).await.unwrap(), Some((related.clone(), false)));
 
             let notes =
                 db.query(SqlAccess::Read, "test.notes", "SELECT text FROM feedback_followups WHERE feedback_id = $1::bigint", &[&report]).await.unwrap();
@@ -2038,15 +2121,58 @@ mod tests {
             let aliases = ["the couch".to_owned()];
             let bit = NewMemory { text: "the couch saga", aliases: &aliases, about: &[], join_only: false, sensitive: false, created_by: "u1" };
             let bit = db.remember("g1", "1001", &bit, 30).await.unwrap().unwrap();
-            assert!(db.save_use(&bit, "1001", "44", "message", 10).await.unwrap());
-            assert!(!db.save_use(&bit, "1001", "44", "reaction", 11).await.unwrap());
-            db.save_use(&bit, "1001", "45", "reaction", 12).await.unwrap();
+            assert!(db.save_use("g1", &bit, "1001", "44", "message", 10).await.unwrap());
+            assert!(!db.save_use("g1", &bit, "1001", "44", "reaction", 11).await.unwrap());
+            db.save_use("g1", &bit, "1001", "45", "reaction", 12).await.unwrap();
             // A reaction imp put on someone else's message is no callback of its own.
-            assert_eq!(db.uses_in("44").await.unwrap(), std::slice::from_ref(&bit));
-            assert!(db.uses_in("45").await.unwrap().is_empty());
-            assert!(db.set_join_only(&bit).await.unwrap());
+            assert_eq!(db.uses_in("g1", "44").await.unwrap(), std::slice::from_ref(&bit));
+            assert!(db.uses_in("g1", "45").await.unwrap().is_empty());
+            assert!(db.set_join_only("g1", &bit).await.unwrap());
             assert!(db.guild_memories("g1").await.unwrap().iter().any(|memory| memory.id == bit && memory.join_only));
             assert!(db.guild_memories("g2").await.unwrap().is_empty());
+
+            // Every id above belongs to g1, so from g2 none of them finds anything, whatever channels g2 claims to read.
+            let elsewhere = Readable::of(&["general", "1001", "1002"]).within("g2");
+            assert_eq!(db.message("g2", "10").await.unwrap(), None);
+            assert_eq!(db.message_in(&elsewhere, "10").await.unwrap(), None);
+            assert_eq!(db.author("g2", "10").await.unwrap(), None);
+            assert!(db.ancestors("g2", "21").await.unwrap().is_empty());
+            assert!(db.recent("g2", "1001", None, None, 5).await.unwrap().is_empty());
+            assert!(db.search(&elsewhere, &latest).await.unwrap().is_empty());
+            assert!(db.search(&elsewhere, &filter("visible")).await.unwrap().is_empty());
+            for query in ["SELECT * FROM messages", "SELECT * FROM channels", "SELECT * FROM matching('visib')"] {
+                assert!(db.read_only(&elsewhere, query).await.unwrap().rows.is_empty(), "{query}");
+            }
+            db.delete_message("g2", "10").await.unwrap();
+            assert!(db.message("g1", "10").await.unwrap().is_some());
+            assert_eq!(db.turn_status("g2", "r").await.unwrap(), None);
+            assert_eq!(db.turn_thread("g2", "r").await.unwrap(), None);
+            assert_eq!(db.joined_thread("g2", &["13".into()]).await.unwrap(), None);
+            assert_eq!((db.seen_at("g2", "c").await.unwrap(), db.roster_seen("g2", "s").await.unwrap()), (None, String::new()));
+            assert_eq!(db.zone("g2", "u1").await.unwrap(), None);
+            db.clear_zone("g2", "u1").await.unwrap();
+            assert!(db.zone("g1", "u1").await.unwrap().is_some());
+            assert!(db.memories(&elsewhere).await.unwrap().is_empty());
+            assert!(!db.forget(&bit, &elsewhere).await.unwrap());
+            assert!(!db.set_join_only("g2", &bit).await.unwrap());
+            assert!(db.uses_in("g2", "44").await.unwrap().is_empty());
+            assert_eq!(db.store_get("g2", "bets/game", &here.clone().within("g2")).await.unwrap(), None);
+            assert_eq!(db.follow_up_feedback(("g2", "1001"), id, "u1", "v", "from elsewhere", 8).await.unwrap(), None);
+            let id = db.add_schedule(&new, 1).await.unwrap().unwrap();
+            assert!(db.schedules(&elsewhere).await.unwrap().is_empty());
+            assert!(!db.cancel_schedule(&id, &elsewhere).await.unwrap());
+            assert!(!db.end_schedule("g2", &id).await.unwrap());
+            assert!(db.due_schedules(&["g2".to_owned()], i64::MAX).await.unwrap().is_empty());
+            assert_eq!(db.due_schedules(&servers, i64::MAX).await.unwrap().len(), 1);
+
+            // Each server's settings are its own.
+            let (one, two) = (("*:on", ""), ("5:react", "5:99"));
+            db.save_ambient("g1", one.0, one.1).await.unwrap();
+            db.save_ambient("g2", two.0, two.1).await.unwrap();
+            db.save_ambient("g1", "*:off", "").await.unwrap();
+            let mut kept = db.servers().await.unwrap();
+            kept.sort();
+            assert_eq!(kept, [("g1".into(), "*:off".into(), String::new()), ("g2".into(), "5:react".into(), "5:99".into())]);
         });
     }
 }
