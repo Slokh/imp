@@ -44,7 +44,6 @@ pub const SCHEMA: &[&str] = &[
 ];
 
 #[derive(Clone)]
-
 pub struct Site {
     pub id: String,
     pub subdomain: String,
@@ -79,6 +78,13 @@ pub struct Draft<'a> {
     pub bytes: usize,
     pub activity: Option<bool>,
     pub metadata: &'a str,
+}
+
+/// The columns site() reads, first in the row, from sites s and site_guilds g.
+macro_rules! select_site {
+    ($rest:literal) => {
+        concat!("SELECT s.id, g.subdomain, s.slug, s.activity::text, s.hub_redirect::text", $rest)
+    };
 }
 
 fn entry(row: &SqlRow, column: usize) -> &str {
@@ -156,9 +162,9 @@ impl Db {
                         params: vec![d.guild, d.channel, d.chain, d.slug, id, d.request, d.files, &bytes, activity, d.metadata],
                     },
                     SqlStatement {
-                        sql: "SELECT s.id, g.subdomain, s.slug, s.activity::text, s.hub_redirect::text, v.version::text FROM site_versions v
+                        sql: select_site!(", v.version::text FROM site_versions v
                               JOIN sites s ON s.id=v.site JOIN site_guilds g ON g.guild=s.guild
-                              WHERE v.request=$1 AND s.guild=$2 AND s.slug=$3",
+                              WHERE v.request=$1 AND s.guild=$2 AND s.slug=$3"),
                         params: vec![d.request, d.guild, d.slug],
                     },
                 ],
@@ -171,7 +177,7 @@ impl Db {
         self.query(
             SqlAccess::Read,
             "sites.open",
-            "SELECT s.id, g.subdomain, s.slug, s.activity::text, s.hub_redirect::text FROM sites s JOIN site_guilds g ON g.guild=s.guild WHERE s.id=$1 AND s.guild=$2",
+            select_site!(" FROM sites s JOIN site_guilds g ON g.guild=s.guild WHERE s.id=$1 AND s.guild=$2"),
             &[id, guild],
         )
         .await
@@ -179,19 +185,14 @@ impl Db {
     }
 
     pub async fn site_hub_redirect(&self, guild: &str, slug: &str, redirect: bool) -> Result<bool, String> {
-        let rows = self
-            .transaction(
-                "sites.hub_redirect",
-                &[
-                    SqlStatement { sql: "SELECT pg_advisory_xact_lock(hashtextextended($1, 1753))", params: vec![guild] },
-                    SqlStatement {
-                        sql: "UPDATE sites SET hub_redirect=$3::boolean WHERE guild=$1 AND slug=$2 RETURNING id",
-                        params: vec![guild, slug, if redirect { "true" } else { "false" }],
-                    },
-                ],
-            )
-            .await?;
-        Ok(rows.last().is_some_and(|rows| !rows.is_empty()))
+        self.query(
+            SqlAccess::Write,
+            "sites.hub_redirect",
+            "UPDATE sites SET hub_redirect=$3::boolean WHERE guild=$1 AND slug=$2 RETURNING id",
+            &[guild, slug, if redirect { "true" } else { "false" }],
+        )
+        .await
+        .map(|rows| !rows.is_empty())
     }
 
     pub async fn site_is_hub_redirect(&self, guild: &str, slug: &str) -> Result<bool, String> {
@@ -271,8 +272,10 @@ impl Db {
         self.query(
             SqlAccess::Read,
             "sites.resolve",
-            "SELECT s.id, g.subdomain, s.slug, s.activity::text, s.hub_redirect::text FROM sites s JOIN site_guilds g ON g.guild=s.guild
-             WHERE s.slug=$2 AND (g.subdomain=$1 OR g.guild=(SELECT guild FROM site_aliases WHERE subdomain=$1))",
+            select_site!(
+                " FROM sites s JOIN site_guilds g ON g.guild=s.guild
+                 WHERE s.slug=$2 AND (g.subdomain=$1 OR g.guild=(SELECT guild FROM site_aliases WHERE subdomain=$1))"
+            ),
             &[subdomain, slug],
         )
         .await
@@ -303,13 +306,13 @@ impl Db {
         self.query(
             SqlAccess::Read,
             "sites.catalog",
-            "SELECT s.id,g.subdomain,s.slug,s.activity::text,s.hub_redirect::text,s.channel,m.channel_id,v.version::text,CAST(GREATEST(m.created_at, (s.tile->>'at')::bigint) AS TEXT) AS updated_ms,v.metadata::text,s.tile->>'text',
+            select_site!(", s.channel, m.channel_id, v.version::text, CAST(GREATEST(m.created_at, (s.tile->>'at')::bigint) AS TEXT) AS updated_ms, v.metadata::text, s.tile->>'text',
                     (SELECT a.player FROM site_avatars a WHERE a.site=s.id AND a.player=s.tile->>'player')
              FROM sites s JOIN site_guilds g ON g.guild=s.guild
              JOIN LATERAL (SELECT version,metadata FROM site_versions WHERE site=s.id ORDER BY version DESC LIMIT 1) v ON TRUE
              JOIN LATERAL (SELECT request FROM site_versions WHERE site=s.id AND request NOT LIKE 'revision:%' ORDER BY version DESC LIMIT 1) asked ON TRUE
              JOIN messages m ON m.id=asked.request AND m.guild_id=s.guild
-             WHERE s.guild=$1 AND NOT s.hub_redirect ORDER BY GREATEST(m.created_at, (s.tile->>'at')::bigint) DESC, s.slug",
+             WHERE s.guild=$1 AND NOT s.hub_redirect ORDER BY GREATEST(m.created_at, (s.tile->>'at')::bigint) DESC, s.slug"),
             &[guild],
         )
         .await
@@ -334,8 +337,10 @@ impl Db {
         self.query(
             SqlAccess::Read,
             "sites.published_in",
-            "SELECT s.id, g.subdomain, s.slug, s.activity::text, s.hub_redirect::text FROM sites s
-             JOIN site_versions v ON v.site=s.id JOIN site_guilds g ON g.guild=s.guild WHERE v.request=$1 AND s.guild=$2",
+            select_site!(
+                " FROM sites s
+                 JOIN site_versions v ON v.site=s.id JOIN site_guilds g ON g.guild=s.guild WHERE v.request=$1 AND s.guild=$2"
+            ),
             &[request, guild],
         )
         .await
@@ -395,23 +400,24 @@ impl Db {
         })
     }
 
-    pub async fn set_site_state(&self, id: &str, key: &str, value: &str) -> Result<bool, String> {
-        let rows = self
-            .transaction(
-                "sites.set_state",
-                &[
-                    SqlStatement { sql: "SELECT pg_advisory_xact_lock(hashtextextended($1, 1754))", params: vec![id] },
-                    SqlStatement {
-                        sql: "INSERT INTO site_state (site, key, value)
-                              SELECT id, $2, $3::jsonb FROM sites WHERE id=$1
-                              AND ((SELECT count(*) FROM site_state WHERE site=$1) < 64 OR EXISTS (SELECT FROM site_state WHERE site=$1 AND key=$2))
-                              ON CONFLICT (site, key) DO UPDATE SET value=EXCLUDED.value RETURNING key",
-                        params: vec![id, key, value],
-                    },
-                ],
-            )
-            .await?;
+    /// Saves one of a site's capped rows, whose site is the first parameter; false when the site is gone or full.
+    /// The site's lock keeps writes at the same time from passing the cap together.
+    async fn set_within_cap(&self, operation: &'static str, sql: &'static str, params: &[&str]) -> Result<bool, String> {
+        let lock = SqlStatement { sql: "SELECT pg_advisory_xact_lock(hashtextextended($1, 1754))", params: vec![params[0]] };
+        let rows = self.transaction(operation, &[lock, SqlStatement { sql, params: params.to_vec() }]).await?;
         Ok(rows.last().is_some_and(|rows| !rows.is_empty()))
+    }
+
+    pub async fn set_site_state(&self, id: &str, key: &str, value: &str) -> Result<bool, String> {
+        self.set_within_cap(
+            "sites.set_state",
+            "INSERT INTO site_state (site, key, value)
+             SELECT id, $2, $3::jsonb FROM sites WHERE id=$1
+             AND ((SELECT count(*) FROM site_state WHERE site=$1) < 64 OR EXISTS (SELECT FROM site_state WHERE site=$1 AND key=$2))
+             ON CONFLICT (site, key) DO UPDATE SET value=EXCLUDED.value RETURNING key",
+            &[id, key, value],
+        )
+        .await
     }
 
     pub async fn site_avatar(&self, site: &str, player: &str) -> Result<Option<(String, String)>, String> {
@@ -421,23 +427,16 @@ impl Db {
     }
 
     pub async fn set_site_avatar(&self, site: &str, player: &str, hash: &str, image: &str) -> Result<bool, String> {
-        let rows = self
-            .transaction(
-                "sites.set_avatar",
-                &[
-                    SqlStatement { sql: "SELECT pg_advisory_xact_lock(hashtextextended($1, 1754))", params: vec![site] },
-                    SqlStatement {
-                        sql: "INSERT INTO site_avatars (site, player, avatar_hash, image)
-                              SELECT id, $2, $3, $4 FROM sites WHERE id=$1
-                              AND ((SELECT count(*) FROM site_avatars WHERE site=$1) < 64
-                                   OR EXISTS (SELECT FROM site_avatars WHERE site=$1 AND player=$2))
-                              ON CONFLICT (site, player) DO UPDATE SET avatar_hash=EXCLUDED.avatar_hash, image=EXCLUDED.image RETURNING player",
-                        params: vec![site, player, hash, image],
-                    },
-                ],
-            )
-            .await?;
-        Ok(rows.last().is_some_and(|rows| !rows.is_empty()))
+        self.set_within_cap(
+            "sites.set_avatar",
+            "INSERT INTO site_avatars (site, player, avatar_hash, image)
+             SELECT id, $2, $3, $4 FROM sites WHERE id=$1
+             AND ((SELECT count(*) FROM site_avatars WHERE site=$1) < 64
+                  OR EXISTS (SELECT FROM site_avatars WHERE site=$1 AND player=$2))
+             ON CONFLICT (site, player) DO UPDATE SET avatar_hash=EXCLUDED.avatar_hash, image=EXCLUDED.image RETURNING player",
+            &[site, player, hash, image],
+        )
+        .await
     }
 
     pub async fn site_progress(&self, id: &str, player: &str) -> Result<Value, String> {
@@ -451,23 +450,16 @@ impl Db {
             return Ok(true);
         }
         let serialized = value.to_string();
-        let rows = self
-            .transaction(
-                "sites.set_progress",
-                &[
-                    SqlStatement { sql: "SELECT pg_advisory_xact_lock(hashtextextended($1, 1754))", params: vec![id] },
-                    SqlStatement {
-                        sql: "INSERT INTO site_progress (site, player, value)
-                              SELECT id, $2, $3::jsonb FROM sites WHERE id=$1
-                              AND ((SELECT count(*) FROM site_progress WHERE site=$1) < 64
-                                   OR EXISTS (SELECT FROM site_progress WHERE site=$1 AND player=$2))
-                              ON CONFLICT (site, player) DO UPDATE SET value=EXCLUDED.value RETURNING player",
-                        params: vec![id, player, &serialized],
-                    },
-                ],
-            )
-            .await?;
-        Ok(rows.last().is_some_and(|rows| !rows.is_empty()))
+        self.set_within_cap(
+            "sites.set_progress",
+            "INSERT INTO site_progress (site, player, value)
+             SELECT id, $2, $3::jsonb FROM sites WHERE id=$1
+             AND ((SELECT count(*) FROM site_progress WHERE site=$1) < 64
+                  OR EXISTS (SELECT FROM site_progress WHERE site=$1 AND player=$2))
+             ON CONFLICT (site, player) DO UPDATE SET value=EXCLUDED.value RETURNING player",
+            &[id, player, &serialized],
+        )
+        .await
     }
 
     pub async fn report_site_error(&self, site: &str, version: i32, error: &str) -> Result<(), String> {

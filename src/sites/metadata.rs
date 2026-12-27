@@ -76,7 +76,19 @@ pub(super) struct Card {
     pub look: Option<Look>,
 }
 
-const COVER_BYTES: usize = 512 * 1024;
+const ARTWORK_BYTES: usize = 512 * 1024;
+
+/// Whether a published file is a PNG, JPEG or WebP, as its name says, small enough for a cover or a card.
+pub(super) fn artwork(path: &str, encoded: &str) -> bool {
+    let kind = match path.rsplit_once('.').map(|(_, extension)| extension) {
+        Some("png") => "image/png",
+        Some("jpg" | "jpeg") => "image/jpeg",
+        Some("webp") => "image/webp",
+        _ => return false,
+    };
+    encoded.len() <= ARTWORK_BYTES * 4 / 3 + 2
+        && BASE64.decode(encoded).is_ok_and(|bytes| bytes.len() <= ARTWORK_BYTES && crate::image::image_type(&bytes) == Some(kind))
+}
 
 pub(super) fn read(files: &BTreeMap<String, String>) -> Result<String, String> {
     let Some(encoded) = files.get("imprint.json") else { return Ok(String::new()) };
@@ -99,21 +111,8 @@ pub(super) fn read(files: &BTreeMap<String, String>) -> Result<String, String> {
         return Err("Write look colors as #rrggbb, with enough contrast to read ink on paper (4.5:1).".into());
     }
     if let Some(path) = &card.cover {
-        let ext = path.rsplit_once('.').map(|(_, ext)| ext).unwrap_or_default();
-        let image = if path.len() <= 160 && path.split('/').all(path_part) && matches!(ext, "png" | "jpg" | "jpeg" | "webp") {
-            files.get(path).filter(|encoded| encoded.len() <= COVER_BYTES * 4 / 3 + 2).and_then(|encoded| BASE64.decode(encoded).ok())
-        } else {
-            None
-        };
-        let valid = image.as_deref().is_some_and(|image| {
-            image.len() <= COVER_BYTES
-                && match ext {
-                    "png" => image.starts_with(b"\x89PNG\r\n\x1a\n"),
-                    "jpg" | "jpeg" => image.starts_with(b"\xff\xd8\xff"),
-                    _ => image.starts_with(b"RIFF") && image.get(8..12) == Some(b"WEBP"),
-                }
-        });
-        if !valid {
+        let published = path.len() <= 160 && path.split('/').all(path_part) && files.get(path).is_some_and(|encoded| artwork(path, encoded));
+        if !published {
             return Err("Use a published PNG, JPEG or WebP under 512 KiB for the cover.".into());
         }
     }

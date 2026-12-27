@@ -1,6 +1,5 @@
 //! One Discord card for Imprints: lead with an optional result, not a game-specific template.
 
-use base64::Engine as _;
 use nanocode_http::StatusCode as Status;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -8,7 +7,7 @@ use serde_json::{Value, json};
 use crate::{
     db::Db,
     discord::Id,
-    sites::{BASE64, db::Site, path_part},
+    sites::{db::Site, metadata, path_part},
 };
 
 #[derive(Deserialize)]
@@ -68,10 +67,6 @@ fn line(value: Option<String>, max: usize, multiline: bool) -> Result<Option<Str
     Ok((!trimmed.is_empty()).then(|| trimmed.to_owned()))
 }
 
-fn title(slug: &str) -> String {
-    slug.split('-').filter(|part| !part.is_empty()).map(|part| format!("{}{}", part[..1].to_ascii_uppercase(), &part[1..])).collect::<Vec<_>>().join(" ")
-}
-
 impl Card {
     pub(super) async fn read(db: &Db, site: &Site, input: Option<Input>) -> Result<Self, Status> {
         let fields = match input {
@@ -79,7 +74,7 @@ impl Card {
             Some(Input::Text(text)) => Fields { detail: Some(text), ..Fields::default() },
             Some(Input::Card(fields)) => fields,
         };
-        let title = line(fields.title, 100, false)?.unwrap_or_else(|| title(&site.slug));
+        let title = line(fields.title, 100, false)?.unwrap_or_else(|| metadata::title(&site.slug));
         let headline = line(fields.headline, 100, false)?.filter(|h| !h.eq_ignore_ascii_case(&title));
         let detail =
             line(fields.detail, 400, true)?.filter(|d| !d.eq_ignore_ascii_case(&title) && !headline.as_ref().is_some_and(|h| h.eq_ignore_ascii_case(d)));
@@ -90,23 +85,10 @@ impl Card {
             if path.len() > 256 || !path.split('/').all(path_part) {
                 return Err(Status::BAD_REQUEST);
             }
-            let ext = path.rsplit_once('.').map(|(_, ext)| ext).ok_or(Status::BAD_REQUEST)?;
-            if !matches!(ext, "png" | "jpg" | "jpeg" | "webp") {
-                return Err(Status::BAD_REQUEST);
-            }
             let Some((_, data)) = db.site_file(&site.id, Some(version), path).await.map_err(|_| Status::SERVICE_UNAVAILABLE)? else {
                 return Err(Status::BAD_REQUEST);
             };
-            if data.len() > 512 * 1024 * 4 / 3 + 2 {
-                return Err(Status::PAYLOAD_TOO_LARGE);
-            }
-            let image = BASE64.decode(data).map_err(|_| Status::BAD_REQUEST)?;
-            let good = match ext {
-                "png" => image.starts_with(b"\x89PNG\r\n\x1a\n"),
-                "jpg" | "jpeg" => image.starts_with(b"\xff\xd8\xff"),
-                _ => image.starts_with(b"RIFF") && image.get(8..12) == Some(b"WEBP"),
-            };
-            if !good || image.len() > 512 * 1024 {
+            if !metadata::artwork(path, &data) {
                 return Err(Status::BAD_REQUEST);
             }
             Some(Artwork { path: format!("/_game/{}/v/{version}/{path}", site.id), alt })

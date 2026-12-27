@@ -91,7 +91,7 @@ pub struct Turn {
     pub asker: Option<Id>,
     /// The events and schedules made this turn.
     pub made: Mutex<Vec<Offer>>,
-    pub game_hub: Mutex<bool>,
+    pub library: Mutex<bool>,
     /// Nobody asked for it, so it only looks things up and talks (tools::call).
     pub unprompted: bool,
     pub channel: Id,
@@ -348,7 +348,7 @@ impl App {
         let turn = Arc::new(Turn {
             asker,
             made: Mutex::default(),
-            game_hub: Mutex::default(),
+            library: Mutex::default(),
             unprompted,
             channel,
             files: Mutex::new(Vec::new()),
@@ -358,7 +358,7 @@ impl App {
             session: session.to_owned(),
             workspace,
             searchable: OnceLock::new(),
-            as_of: self.replay_times.lock().expect("replay times lock").get(session).copied(),
+            as_of: self.replay_time(session),
             failures: Mutex::new(HashMap::new()),
             mercator_spent: Mutex::new(0.0),
             web_budget,

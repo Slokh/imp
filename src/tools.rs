@@ -11,6 +11,7 @@ use crate::{
     app::{App, Turn},
     db::{Author, Message, SearchFilter},
     discord::{Id, cache::Readable, rest::File},
+    image::{decode, fit_jpeg, image_type, shrink},
     text,
 };
 
@@ -211,7 +212,7 @@ fn definitions() -> Vec<(&'static str, &'static str, Value)> {
     vec![
         (
             "publish",
-            "When directly asked to make a public game, toy or microsite, build it with Bash in a new workspace folder with index.html and call publish once after finishing it.              For the server library or hub, use site_list with hub:true instead of publishing a new hub. Never include private conversation, files, identities or credentials. This adds an Open or Play button. The URL name identifies the Imprint within this server; publishing that name from any thread makes a new version at the same URL. When asked to change an Imprint, use its existing name and use site_checkout to start from its latest published files.              Include an imprint.json next to index.html with title (60 chars), summary (140 chars), kind (game, tool, guide or site), look and optional cover path (a local PNG, JPEG or WebP, up to 512 KiB). look is {paper, ink, pop, voice}: three #rrggbb colors (ink at least 4.5:1 on paper) and block, round, book or pixel. Choose one that suits this Imprint and use the same colors in the page; with /imp.css the faces are 'Imp Block', 'Imp Round' (800), 'Imp Book' and 'Imp Pixel' (600). imp draws a cover when you omit artwork. Keep the manifest current when editing. HTML automatically gets window.imp. imp.me is a site-specific string or null (not an object). imp.profile starts null, then gives a signed-in Activity player's name, username and avatar after launch. Listen for the imp:profile window event. Store the short avatarUrl as-is in leaderboard records, not image bytes. For a Share button, check imp.canShare and call await imp.share({headline, detail}) directly from the click or tap to preview an Imprint card. Keep the HTML title accurate; add image: {path, alt} for optional published artwork, or action: open for non-games. All card fields are optional; passing a string still works as detail. If the player confirms, imp posts it in this Activity’s channel with a native launch button. The helper already asks for confirmation. Shared state: await imp.get(key) returns the JSON value or null, imp.set(key,value) returns true, imp.list() returns a plain object. Keys are 1–64 ASCII letters/digits/._- and cannot start with a dot; 64 keys per site, 4096 JSON bytes per value. Failures reject with Error. Download the exact types from https://imp.house/imp.d.ts. Call await imp.tile(text) when something happens friends would want to know (a new best, whose turn it is): one line, 48 chars, shown on the library tile; null clears it. Include a viewport meta tag. Layouts must adapt to the frame: 320px phones, landscape phones, Discord panels and wide desktop windows, resized live. Rearrange to use the space rather than centering a phone column, and keep the main thing in view without scrolling where possible. For an Activity with two or more sections, use imp.navigation({tabs: [{id, label}], active, onSelect}) when imp.canNavigate is true; onSelect shows the section and updates active through navigation. Keep two to four short tabs and don't build a separate header or nav bar. Single-screen apps need no tabs. For Activities the launcher already shows an opening screen and tabs and reserves space for Discord’s mobile controls; fit the available frame without adding another top inset. For activities with meaningful progress, load it with await imp.loadProgress() and checkpoint with await imp.saveProgress(value) (4096 JSON bytes, null clears). Save at meaningful changes, not per frame or only at close. Keep shared best scores separate and do not reset them on resume or republish.              Use the built-in /imp.css and an imp-ui wrapper for imp-styled UI; https://imp.house/hex/ shows examples. Use relative paths for game assets, and modules for external JS so errors reach site_errors. No accounts, cookies or browser storage on published pages.",
+            "When directly asked to make a public game, toy or microsite, build it with Bash in a new workspace folder with index.html and call publish once after finishing it. For the server library or hub, use site_list with hub:true instead of publishing a new hub. Never include private conversation, files, identities or credentials. This adds an Open or Play button. The URL name identifies the Imprint within this server; publishing that name from any thread makes a new version at the same URL. When asked to change an Imprint, use its existing name and use site_checkout to start from its latest published files. Include an imprint.json next to index.html with title (60 chars), summary (140 chars), kind (game, tool, guide or site), look and optional cover path (a local PNG, JPEG or WebP, up to 512 KiB). look is {paper, ink, pop, voice}: three #rrggbb colors (ink at least 4.5:1 on paper) and block, round, book or pixel. Choose one that suits this Imprint and use the same colors in the page; with /imp.css the faces are 'Imp Block', 'Imp Round' (800), 'Imp Book' and 'Imp Pixel' (600). imp draws a cover when you omit artwork. Keep the manifest current when editing. HTML automatically gets window.imp. imp.me is a site-specific string or null (not an object). imp.profile starts null, then gives a signed-in Activity player's name, username and avatar after launch. Listen for the imp:profile window event. Store the short avatarUrl as-is in leaderboard records, not image bytes. For a Share button, check imp.canShare and call await imp.share({headline, detail}) directly from the click or tap to preview an Imprint card. Keep the HTML title accurate; add image: {path, alt} for optional published artwork, or action: open for non-games. All card fields are optional; passing a string still works as detail. If the player confirms, imp posts it in this Activity’s channel with a native launch button. The helper already asks for confirmation. Shared state: await imp.get(key) returns the JSON value or null, imp.set(key,value) returns true, imp.list() returns a plain object. Keys are 1–64 ASCII letters/digits/._- and cannot start with a dot; 64 keys per site, 4096 JSON bytes per value. Failures reject with Error. Download the exact types from https://imp.house/imp.d.ts. Call await imp.tile(text) when something happens friends would want to know (a new best, whose turn it is): one line, 48 chars, shown on the library tile; null clears it. Include a viewport meta tag. Layouts must adapt to the frame: 320px phones, landscape phones, Discord panels and wide desktop windows, resized live. Rearrange to use the space rather than centering a phone column, and keep the main thing in view without scrolling where possible. For an Activity with two or more sections, use imp.navigation({tabs: [{id, label}], active, onSelect}) when imp.canNavigate is true; onSelect shows the section and updates active through navigation. Keep two to four short tabs and don't build a separate header or nav bar. Single-screen apps need no tabs. For Activities the launcher already shows an opening screen and tabs and reserves space for Discord’s mobile controls; fit the available frame without adding another top inset. For activities with meaningful progress, load it with await imp.loadProgress() and checkpoint with await imp.saveProgress(value) (4096 JSON bytes, null clears). Save at meaningful changes, not per frame or only at close. Keep shared best scores separate and do not reset them on resume or republish. Use the built-in /imp.css and an imp-ui wrapper for imp-styled UI; https://imp.house/hex/ shows examples. Use relative paths for game assets, and modules for external JS so errors reach site_errors. No accounts, cookies or browser storage on published pages.",
             json!({ "type": "object", "required": ["folder", "name"], "properties": {
                 "folder": { "type": "string", "description": "Named folder relative to the workspace, containing index.html and only public site files." },
                 "name": { "type": "string", "description": "Lowercase URL name; letters, digits and hyphens, up to 40 characters. Use the existing name to update an Imprint." },
@@ -377,7 +378,7 @@ fn definitions() -> Vec<(&'static str, &'static str, Value)> {
         ),
         (
             "discord_event",
-            "Discord server events: create one (a watch party, game night or meetup) that shows in the server's Events with a time and place,              where people RSVP by marking Interested; list upcoming events; read who is interested; or edit or cancel an event you made. When one starts, you ping whoever marked Interested in the channel it was made from, so don't schedule that.              A place is a voice channel (voice_channel) or any text such as a channel name or an address (location).",
+            "Discord server events: create one (a watch party, game night or meetup) that shows in the server's Events with a time and place, where people RSVP by marking Interested; list upcoming events; read who is interested; or edit or cancel an event you made. When one starts, you ping whoever marked Interested in the channel it was made from, so don't schedule that. A place is a voice channel (voice_channel) or any text such as a channel name or an address (location).",
             json!({
                 "type": "object",
                 "properties": {
@@ -537,7 +538,7 @@ fn definitions() -> Vec<(&'static str, &'static str, Value)> {
         ),
         (
             "time_zone",
-            "Get, set or clear a person's time zone. Your <now> line and the tz on the message you answer use the asker's zone.              Set it when someone says where they are or which zone they're in (\"I'm in London\", \"I'm on Central\"), for them or for someone they name.              Get it to say a time in someone else's zone. Clear it when they ask you to forget it.",
+            "Get, set or clear a person's time zone. Your <now> line and the tz on the message you answer use the asker's zone. Set it when someone says where they are or which zone they're in (\"I'm in London\", \"I'm on Central\"), for them or for someone they name. Get it to say a time in someone else's zone. Clear it when they ask you to forget it.",
             json!({
                 "type": "object",
                 "properties": {
@@ -1327,9 +1328,12 @@ const PINGS: usize = 25;
 
 const IMAGE_BYTES: usize = 8 << 20;
 
+fn full_path(turn: &Turn, path: &str) -> String {
+    if path.starts_with('/') { path.to_owned() } else { format!("{}/{path}", turn.root.display()) }
+}
+
 async fn workspace_file(turn: &Turn, path: &str) -> Result<Vec<u8>, String> {
-    let full = if path.starts_with('/') { path.to_owned() } else { format!("{}/{path}", turn.root.display()) };
-    turn.workspace.read(full.as_bytes()).await?.ok_or(format!("No file at {path}"))
+    turn.workspace.read(full_path(turn, path).as_bytes()).await?.ok_or(format!("No file at {path}"))
 }
 
 /// A workspace image as a data: URI, shrunk to fit within side x side pixels as a PNG.
@@ -1351,23 +1355,6 @@ async fn image_uri(app: &App, turn: &Turn, path: &str, side: u32) -> Result<Stri
 /// The largest upload Discord takes from a bot in a server without boosts, less some room.
 const UPLOAD_BYTES: usize = 19 << 20;
 
-/// An image re-encoded as JPEG, shrinking its longer side until it fits in limit bytes.
-fn fit_jpeg(bytes: &[u8], limit: usize) -> Result<Vec<u8>, String> {
-    let decoded = image::load_from_memory(bytes).map_err(|error| format!("The image could not be read: {error}"))?;
-    let mut side = decoded.width().max(decoded.height());
-    loop {
-        let sized =
-            if side < decoded.width().max(decoded.height()) { decoded.resize(side, side, image::imageops::FilterType::Lanczos3) } else { decoded.clone() };
-        let mut out = std::io::Cursor::new(Vec::new());
-        image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, 85).encode_image(&sized.to_rgb8()).map_err(|error| error.to_string())?;
-        let out = out.into_inner();
-        if out.len() <= limit || side <= 256 {
-            return Ok(out);
-        }
-        side = side * 3 / 4;
-    }
-}
-
 /// Crops part of a workspace image (as fractions of its width and height) and enlarges it,
 /// so a small detail can be looked at with Read.
 async fn crop_image(app: &App, turn: &Turn, input: &Value) -> Result<Value, String> {
@@ -1378,7 +1365,7 @@ async fn crop_image(app: &App, turn: &Turn, input: &Value) -> Result<Value, Stri
     let part = |key: &str, default: f64| input[key].as_f64().unwrap_or(default).clamp(0.0, 1.0);
     let (left, top, width, height) = (part("left", 0.0), part("top", 0.0), part("width", 0.5), part("height", 0.5));
     let cropped = nanocode_executor::spawn_blocking(move || -> Result<Vec<u8>, String> {
-        let decoded = image::load_from_memory(&bytes).map_err(|error| format!("The image could not be read: {error}"))?;
+        let decoded = decode(&bytes)?;
         let (full_width, full_height) = (f64::from(decoded.width()), f64::from(decoded.height()));
         let x = ((left * full_width) as u32).min(decoded.width().saturating_sub(1));
         let y = ((top * full_height) as u32).min(decoded.height().saturating_sub(1));
@@ -1413,16 +1400,6 @@ async fn crop_image(app: &App, turn: &Turn, input: &Value) -> Result<Value, Stri
 
 /// How large a crop is drawn, so a small detail becomes readable.
 const CROP_SIDE: u32 = 1024;
-
-fn shrink(bytes: &[u8], side: u32) -> Result<Vec<u8>, String> {
-    let mut decoded = image::load_from_memory(bytes).map_err(|error| format!("The image could not be read: {error}"))?;
-    if decoded.width() > side || decoded.height() > side {
-        decoded = decoded.resize(side, side, image::imageops::FilterType::Lanczos3);
-    }
-    let mut out = std::io::Cursor::new(Vec::new());
-    decoded.write_to(&mut out, image::ImageFormat::Png).map_err(|error| error.to_string())?;
-    Ok(out.into_inner())
-}
 
 async fn profile(app: &App, turn: &Turn, input: &Value) -> Result<Value, String> {
     let mut changed = Vec::new();
@@ -2278,28 +2255,13 @@ async fn schedule(app: &App, turn: &Turn, input: &Value) -> Result<Value, String
     }
 }
 
-/// The image type from the file's first bytes, so a mislabeled file still uploads correctly.
-pub fn image_type(bytes: &[u8]) -> Option<&'static str> {
-    match bytes {
-        [0x89, b'P', b'N', b'G', ..] => Some("image/png"),
-        [0xFF, 0xD8, 0xFF, ..] => Some("image/jpeg"),
-        [b'G', b'I', b'F', b'8', ..] => Some("image/gif"),
-        [b'R', b'I', b'F', b'F', _, _, _, _, b'W', b'E', b'B', b'P', ..] => Some("image/webp"),
-        _ => None,
-    }
-}
-
 async fn attach(turn: &Turn, input: &Value) -> Result<Value, String> {
     let path = string(input, "path").ok_or("path is required")?;
-    let full = match path.starts_with('/') {
-        true => path.to_owned(),
-        false => format!("{}/{path}", turn.root.display()),
-    };
-    let mut bytes = turn.workspace.read(full.as_bytes()).await?.ok_or(format!("No file at {path}"))?;
+    let mut bytes = workspace_file(turn, path).await?;
     let mut name = string(input, "name").map(str::to_owned).unwrap_or_else(|| path.rsplit('/').next().unwrap_or("file").to_owned());
     // Discord shows an SVG as a download, so it goes out as the PNG it draws.
     if path.to_ascii_lowercase().ends_with(".svg") {
-        bytes = svg_png(turn, &full, bytes).await?;
+        bytes = svg_png(turn, &full_path(turn, path), bytes).await?;
         name = format!("{}.png", name.strip_suffix(".svg").or_else(|| name.strip_suffix(".SVG")).unwrap_or(&name));
     }
     // Discord refuses bot uploads over 20 MiB: an image that big goes out as a smaller JPEG.
@@ -2397,22 +2359,6 @@ fn limit(input: &Value, default: usize) -> usize {
 }
 
 #[cfg(test)]
-mod image_tests {
-    #[test]
-    fn big_images_fit_discords_limit() {
-        let mut pixels = image::RgbImage::new(1200, 900);
-        for (x, y, pixel) in pixels.enumerate_pixels_mut() {
-            *pixel = image::Rgb([(x * 7 % 256) as u8, (y * 13 % 256) as u8, ((x ^ y) % 256) as u8]);
-        }
-        let mut png = std::io::Cursor::new(Vec::new());
-        image::DynamicImage::ImageRgb8(pixels).write_to(&mut png, image::ImageFormat::Png).unwrap();
-        let fitted = super::fit_jpeg(&png.into_inner(), 200_000).unwrap();
-        assert!(fitted.len() <= 200_000);
-        assert_eq!(super::image_type(&fitted), Some("image/jpeg"));
-    }
-}
-
-#[cfg(test)]
 mod tests {
     /// The words in backticks.
     fn quoted(text: &str) -> Vec<&str> {
@@ -2462,21 +2408,5 @@ mod tests {
         let cleared = super::presence(Some(idle), &serde_json::json!({ "activity": { "type": "none" } })).unwrap();
         assert_eq!(cleared["activities"], serde_json::json!([]));
         assert!(super::presence(None, &serde_json::json!({ "activity": { "type": "playing" } })).is_err());
-    }
-
-    #[test]
-    fn small_images_stay_small() {
-        let mut out = std::io::Cursor::new(Vec::new());
-        image::DynamicImage::new_rgba8(512, 256).write_to(&mut out, image::ImageFormat::Png).unwrap();
-        let shrunk = image::load_from_memory(&super::shrink(out.get_ref(), 128).unwrap()).unwrap();
-        assert_eq!((shrunk.width(), shrunk.height()), (128, 64));
-    }
-
-    #[test]
-    fn avatar_type_comes_from_the_bytes() {
-        assert_eq!(super::image_type(b"\x89PNG\r\n"), Some("image/png"));
-        assert_eq!(super::image_type(b"\xFF\xD8\xFF\xE0"), Some("image/jpeg"));
-        assert_eq!(super::image_type(b"RIFF\0\0\0\0WEBPVP8 "), Some("image/webp"));
-        assert_eq!(super::image_type(b"hello"), None);
     }
 }

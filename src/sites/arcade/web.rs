@@ -1,13 +1,12 @@
 //! Browser sessions live on the trusted launcher origin, never on an Imprint's origin.
 
-use base64::Engine as _;
 use nanocode_http::{StatusCode as Status, server::Reply, types::HeaderValue};
 use serde::Deserialize;
 
 use super::{WEB, failure, typed};
 use crate::{
     discord::Id,
-    sites::{BASE64, Sites, db::Site},
+    sites::{Sites, db::Site},
 };
 
 const COOKIE: &str = "__Host-imp_browser";
@@ -21,9 +20,8 @@ pub(super) struct Resume {
 }
 
 pub(super) fn remember(reply: &mut Reply, sites: &Sites, user: Id, now: i64) {
-    let claims = format!("{user}.{}", now + SESSION_SECONDS);
-    let tag = BASE64.encode(sites.mac(CONTEXT, &claims).finish().as_ref());
-    let cookie = format!("{COOKIE}={claims}.{tag}; Path=/; Max-Age={SESSION_SECONDS}; Secure; HttpOnly; SameSite=Lax");
+    let token = sites.sign(CONTEXT, &user.to_string(), now + SESSION_SECONDS);
+    let cookie = format!("{COOKIE}={token}; Path=/; Max-Age={SESSION_SECONDS}; Secure; HttpOnly; SameSite=Lax");
     reply.headers.insert("set-cookie", HeaderValue::from_str(&cookie).expect("valid browser cookie"));
 }
 
@@ -32,15 +30,7 @@ pub(super) fn player(cookie: Option<&str>, sites: &Sites, now: i64) -> Option<Id
         let (name, value) = pair.trim().split_once('=')?;
         (name == COOKIE).then_some(value)
     })?;
-    if token.len() > 100 {
-        return None;
-    }
-    let (claims, signature) = token.rsplit_once('.')?;
-    let (user, until) = claims.split_once('.')?;
-    if until.parse::<i64>().ok()? <= now || sites.mac(CONTEXT, claims).verify(&BASE64.decode(signature).ok()?).is_err() {
-        return None;
-    }
-    user.parse().ok().filter(|id| *id > 0)
+    sites.verify(CONTEXT, token, now)?.parse().ok().filter(|id| *id > 0)
 }
 
 pub(super) fn query<'a>(target: &'a str, key: &str) -> Option<&'a str> {

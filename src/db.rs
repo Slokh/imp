@@ -443,6 +443,20 @@ macro_rules! select {
     };
 }
 
+/// The columns to_schedule reads.
+macro_rules! select_schedule {
+    ($rest:literal) => {
+        concat!("SELECT id::text, channel_id, author_id, author_name, due_at::text, every_ms::text, prompt, watch, last_value, expires_at::text, pings, follow_up::text, post::text, on_message FROM schedules ", $rest)
+    };
+}
+
+/// The columns to_memory reads.
+macro_rules! select_memory {
+    ($rest:literal) => {
+        concat!("SELECT id::text, text, aliases, about, join_only::text, sensitive::text, channel_id, created_by, created_at::text FROM memories ", $rest)
+    };
+}
+
 const MESSAGE: &str = select!("FROM messages WHERE id = $1");
 const ANCESTORS: &str = select!(
     "FROM (WITH RECURSIVE chain AS (
@@ -747,8 +761,7 @@ impl Db {
             .query(
                 SqlAccess::Read,
                 "imp.memories",
-                "SELECT id::text, text, aliases, about, join_only::text, sensitive::text, channel_id, created_by, created_at::text FROM memories
-                 WHERE channel_id = ANY($1::text[]) AND created_at < $3::bigint ORDER BY memories.id LIMIT $2::bigint",
+                select_memory!("WHERE channel_id = ANY($1::text[]) AND created_at < $3::bigint ORDER BY memories.id LIMIT $2::bigint"),
                 &[&array(channels.ids()), &MEMORIES.to_string(), &before.to_string()],
             )
             .await?;
@@ -761,8 +774,7 @@ impl Db {
             .query(
                 SqlAccess::Read,
                 "imp.guild_memories",
-                "SELECT id::text, text, aliases, about, join_only::text, sensitive::text, channel_id, created_by, created_at::text FROM memories
-                 WHERE guild_id = $1 ORDER BY memories.id LIMIT $2::bigint",
+                select_memory!("WHERE guild_id = $1 ORDER BY memories.id LIMIT $2::bigint"),
                 &[guild, &MEMORIES.to_string()],
             )
             .await?;
@@ -1263,8 +1275,7 @@ impl Db {
 
     /// The schedules in these channels, soonest first.
     pub async fn schedules(&self, channels: &Readable) -> Result<Vec<Schedule>> {
-        const SQL: &str = "SELECT id::text, channel_id, author_id, author_name, due_at::text, every_ms::text, prompt, watch, last_value, expires_at::text, pings, follow_up::text, post::text, on_message FROM schedules
-                           WHERE channel_id = ANY($1::text[]) ORDER BY schedules.due_at";
+        const SQL: &str = select_schedule!("WHERE channel_id = ANY($1::text[]) ORDER BY schedules.due_at");
         let rows = self.query(SqlAccess::Read, "imp.schedules", SQL, &[&array(channels.ids())]).await?;
         Ok(rows.iter().map(to_schedule).collect())
     }
@@ -1282,8 +1293,7 @@ impl Db {
     }
 
     pub async fn due_schedules(&self, now: i64) -> Result<Vec<Schedule>> {
-        const SQL: &str = "SELECT id::text, channel_id, author_id, author_name, due_at::text, every_ms::text, prompt, watch, last_value, expires_at::text, pings, follow_up::text, post::text, on_message FROM schedules
-                           WHERE due_at <= $1::bigint ORDER BY schedules.due_at LIMIT 20";
+        const SQL: &str = select_schedule!("WHERE due_at <= $1::bigint ORDER BY schedules.due_at LIMIT 20");
         let rows = self.query(SqlAccess::Read, "imp.due_schedules", SQL, &[&now.to_string()]).await?;
         Ok(rows.iter().map(to_schedule).collect())
     }
@@ -1323,8 +1333,7 @@ impl Db {
 
     /// The message triggers waiting on a channel.
     pub async fn message_triggers(&self, channel_id: &str) -> Result<Vec<Schedule>> {
-        const SQL: &str = "SELECT id::text, channel_id, author_id, author_name, due_at::text, every_ms::text, prompt, watch, last_value, expires_at::text, pings, follow_up::text, post::text, on_message FROM schedules
-                           WHERE on_message IS NOT NULL AND (on_message::jsonb)->>'channel_id' = $1";
+        const SQL: &str = select_schedule!("WHERE on_message IS NOT NULL AND (on_message::jsonb)->>'channel_id' = $1");
         let rows = self.query(SqlAccess::Read, "imp.message_triggers", SQL, &[channel_id]).await?;
         Ok(rows.iter().map(to_schedule).collect())
     }

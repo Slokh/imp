@@ -205,7 +205,7 @@ struct Done {
     text: String,
     files: Vec<File>,
     offer: Option<actions::Offer>,
-    game_hub: bool,
+    library: bool,
 }
 
 /// How a form that asked something is answered: as Discord's reply to it, for the 15 minutes its token lasts.
@@ -291,8 +291,6 @@ pub async fn runtime(app: &Arc<App>, schema_suffix: &str) -> Result<(Nanocode, S
     Ok((runtime, store))
 }
 
-/// The runtime a turn moves to when the main model refuses it: another model family, so the
-/// same request isn't refused again for the same reason. None when IMP_FALLBACK_MODEL is unset.
 /// The main model through OpenRouter, for a turn whose own provider stays overloaded after a
 /// retry (Google's 503 "high demand"): OpenRouter reaches the model on other capacity. None when
 /// the main model already runs there, there's no OpenRouter key, or OpenRouter doesn't list it.
@@ -315,6 +313,8 @@ pub async fn backup(app: &Arc<App>, store: &SessionStore) -> Result<Option<(Nano
     Ok(Some((runtime, id)))
 }
 
+/// The runtime a turn moves to when the main model refuses it: another model family, so the
+/// same request isn't refused again for the same reason. None when IMP_FALLBACK_MODEL is unset.
 pub async fn fallback(app: &Arc<App>, store: &SessionStore) -> Result<Option<(Nanocode, String)>, String> {
     let Some(model) = app.config.fallback_model.clone() else { return Ok(None) };
     let runtime = build(app, store, &model).await?;
@@ -799,7 +799,7 @@ impl Agents {
                 let _ = self.app.rest.unreact(channel, request, "👀").await;
             }
             let failed = outcome.as_ref().err().cloned();
-            let Done { text, files, offer, game_hub } = match outcome {
+            let Done { text, files, offer, library } = match outcome {
                 Ok(done) => done,
                 Err(error) => {
                     crate::log(json!({ "event": "turn.failed", "session": session, "channel": channel, "request": turn.request_id, "error": error }));
@@ -824,7 +824,7 @@ impl Agents {
                 (_, _, Some(site)) => Buttons::Row(actions::open_site_row(&site, guild.is_some_and(|guild| crate::sites::arcade::available(&self.app, guild)))),
                 (Some(_), _, None) => Buttons::Failed,
                 (None, Some(offer), None) => Buttons::Row(actions::offer_row(offer)),
-                (None, None, None) if game_hub => Buttons::Hub,
+                (None, None, None) if library => Buttons::Library,
                 (None, None, None) => Buttons::None,
             };
             let text = if matches!(&buttons, Buttons::Row(_)) && text.trim().is_empty() && files.is_empty() { "Done.".to_owned() } else { text };
@@ -1042,8 +1042,8 @@ impl Agents {
         // Nobody else could see what a private answer's buttons did, and a schedule's own turn has nobody asking.
         let offered = request != 0 && !matches!(form, Some((menu::Form::AskPrivately, _)));
         let offer = if offered { actions::offer(&state.made.lock().expect("made lock")) } else { None };
-        let game_hub = offered && *state.game_hub.lock().expect("game hub lock");
-        Ok(Done { text: outcome?, files: state.take_files(), offer, game_hub })
+        let library = offered && *state.library.lock().expect("library lock");
+        Ok(Done { text: outcome?, files: state.take_files(), offer, library })
     }
 
     async fn open(&self, runtime: &Nanocode, session: &str) -> Result<Live, String> {
@@ -1103,7 +1103,7 @@ impl Agents {
 
     /// Posts a turn's reply and keeps whether all of it reached Discord; the error is Discord's refusal.
     async fn deliver(&self, channel: Id, request: &str, text: &str, mut files: Vec<File>, buttons: Buttons) -> Result<Vec<Id>, String> {
-        let mut text = if matches!(buttons, Buttons::Hub) {
+        let mut text = if matches!(buttons, Buttons::Library) {
             files.clear();
             String::new()
         } else {
@@ -1115,7 +1115,7 @@ impl Agents {
             text = format!("{}\n{said}", answer.lead);
         }
         components::name_images(&mut files);
-        let parts = if matches!(buttons, Buttons::Hub) { vec![String::new()] } else { components::parts(&text) };
+        let parts = if matches!(buttons, Buttons::Library) { vec![String::new()] } else { components::parts(&text) };
         let posted = post_parts(&parts, &files, &nonce(request), &Reply { agents: self, channel, request, buttons }).await;
         self.answers.lock().expect("answers lock").remove(request);
         let db = self.app.db();
@@ -1565,7 +1565,7 @@ impl Agents {
             if workspace.write(path.as_bytes(), &bytes).await.is_ok() {
                 saved.push(path);
             }
-            if let Some(kind) = crate::tools::image_type(&bytes)
+            if let Some(kind) = crate::image::image_type(&bytes)
                 && bytes.len() as u64 <= IMAGE_BYTES
             {
                 images.push(format!("data:{kind};base64,{}", text::base64(&bytes)));
@@ -1674,15 +1674,15 @@ enum Buttons {
     /// The reply only says the turn failed: Try again and Delete, which name its messages.
     Failed,
     Row(Value),
-    Hub,
+    Library,
 }
 
 impl Poster for Reply<'_> {
     async fn send(&self, post: Post<'_>) -> Result<Vec<Id>, String> {
-        if matches!(self.buttons, Buttons::Hub) {
+        if matches!(self.buttons, Buttons::Library) {
             return self
                 .agents
-                .post(self.channel, self.request, json!({"components":[actions::game_hub_row()]}), &post, &[], &post.nonce)
+                .post(self.channel, self.request, json!({"components":[actions::library_row()]}), &post, &[], &post.nonce)
                 .await
                 .map(|sent| sent.into_iter().collect());
         }

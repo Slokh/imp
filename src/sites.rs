@@ -7,7 +7,7 @@ mod metadata;
 mod thumbnail;
 pub use http::listen;
 
-use std::{collections::BTreeMap, time::Duration};
+use std::collections::BTreeMap;
 
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD as BASE64};
 use graviola::hashing::{Sha256, hmac::Hmac};
@@ -23,7 +23,10 @@ use crate::{
 const DOMAIN: &str = "imp.house";
 const MAX_BYTES: usize = 20 * 1024 * 1024;
 const MAX_ENTRIES: usize = 128;
-const GRANT_LIFETIME: Duration = Duration::from_secs(60 * 60 * 12);
+const GRANT: &str = "imp grant v1";
+const GRANT_SECONDS: i64 = 60 * 60 * 12;
+/// Longer than any token imp signs.
+const TOKEN_BYTES: usize = 270;
 
 pub struct Sites {
     key: Vec<u8>,
@@ -44,25 +47,32 @@ impl Sites {
         mac
     }
 
+    /// A token holding claims until a time (in seconds), good only where the same context is checked.
+    fn sign(&self, context: &str, claims: &str, until: i64) -> String {
+        let claims = format!("{claims}.{until}");
+        format!("{claims}.{}", BASE64.encode(self.mac(context, &claims).finish().as_ref()))
+    }
+
+    /// The claims of a token signed for this context that hasn't expired.
+    fn verify<'a>(&self, context: &str, token: &'a str, now: i64) -> Option<&'a str> {
+        if token.len() > TOKEN_BYTES {
+            return None;
+        }
+        let (signed, signature) = token.rsplit_once('.')?;
+        let (claims, until) = signed.rsplit_once('.')?;
+        (until.parse::<i64>().is_ok_and(|until| until > now) && BASE64.decode(signature).is_ok_and(|tag| self.mac(context, signed).verify(&tag).is_ok()))
+            .then_some(claims)
+    }
+
     fn grant(&self, site: &str, user: Id, now: i64) -> (String, String) {
         let player = BASE64.encode(self.mac("imp player v1", &format!("{site}:{user}")).finish().as_ref());
-        let until = now + GRANT_LIFETIME.as_secs() as i64;
-        let claims = format!("{site}.{player}.{until}");
-        let mac = self.mac("imp grant v1", &claims).finish();
-        (player, format!("{claims}.{}", BASE64.encode(mac.as_ref())))
+        let token = self.sign(GRANT, &format!("{site}.{player}"), now + GRANT_SECONDS);
+        (player, token)
     }
 
     fn authorized_player<'a>(&self, token: &'a str, site: &str, now: i64) -> Option<&'a str> {
-        if token.len() > 160 {
-            return None;
-        }
-        let (claims, signature) = token.rsplit_once('.')?;
-        let (got, rest) = claims.split_once('.')?;
-        let (player, until) = rest.split_once('.')?;
-        (got == site
-            && until.parse::<i64>().is_ok_and(|until| until > now)
-            && BASE64.decode(signature).is_ok_and(|tag| self.mac("imp grant v1", claims).verify(&tag).is_ok()))
-        .then_some(player)
+        let (granted, player) = self.verify(GRANT, token, now)?.split_once('.')?;
+        (granted == site).then_some(player)
     }
 
     pub fn player_url(&self, site: &db::Site, user: Id) -> String {
@@ -113,7 +123,7 @@ pub async fn list(app: &App, turn: &Turn, input: &Value) -> Result<Value, String
         && guild.parse().is_ok_and(|id| arcade::available(app, id))
         && catalog.is_some()
     {
-        *turn.game_hub.lock().expect("game hub lock") = true;
+        *turn.library.lock().expect("library lock") = true;
         return Ok(json!({ "hub_button": true }));
     }
     let entries = visible(app, turn, &guild).await?;
@@ -351,7 +361,7 @@ mod tests {
         let (one, token) = sites.grant("site1", 1, 5);
         assert_eq!(sites.authorized_player(&token, "site1", 8), Some(one.as_str()));
         assert_eq!(sites.authorized_player(&token, "site2", 8), None);
-        assert_eq!(sites.authorized_player(&token, "site1", 5 + GRANT_LIFETIME.as_secs() as i64), None);
+        assert_eq!(sites.authorized_player(&token, "site1", 5 + GRANT_SECONDS), None);
         assert_eq!(sites.authorized_player(&token.replace("site1", "site2"), "site2", 8), None);
         assert_eq!(sites.grant("site1", 1, 7).0, one);
         assert_ne!(sites.grant("site2", 1, 5).0, one);

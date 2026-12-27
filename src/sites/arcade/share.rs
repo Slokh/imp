@@ -1,6 +1,5 @@
 //! Only the trusted launcher gets a chat share token. The game itself can only ask to show a preview.
 
-use base64::Engine as _;
 use nanocode_executor::timeout;
 use nanocode_http::{
     StatusCode as Status,
@@ -18,7 +17,7 @@ use crate::{
     agent::now,
     app::App,
     discord::Id,
-    sites::{BASE64, GRANT_LIFETIME, Sites},
+    sites::{GRANT_SECONDS, Sites},
 };
 
 const CONTEXT: &str = "imp activity share v1";
@@ -28,24 +27,14 @@ pub(super) fn valid_instance(id: &str) -> bool {
 }
 
 pub(super) fn token(sites: &Sites, site: &str, user: Id, instance: &str, now: i64) -> String {
-    let claims = format!("{site}.{user}.{instance}.{}", now + GRANT_LIFETIME.as_secs() as i64);
-    format!("{claims}.{}", BASE64.encode(sites.mac(CONTEXT, &claims).finish().as_ref()))
+    sites.sign(CONTEXT, &format!("{site}.{user}.{instance}"), now + GRANT_SECONDS)
 }
 
 fn verify<'a>(sites: &Sites, value: &'a str, now: i64) -> Option<(&'a str, Id, &'a str)> {
-    if value.len() > 270 {
-        return None;
-    }
-    let (claims, signature) = value.rsplit_once('.')?;
-    let (site, rest) = claims.split_once('.')?;
-    let (user, rest) = rest.split_once('.')?;
-    let (instance, until) = rest.split_once('.')?;
+    let (site, rest) = sites.verify(CONTEXT, value, now)?.split_once('.')?;
+    let (user, instance) = rest.split_once('.')?;
     let user = user.parse().ok()?;
-    (site_id(site)
-        && valid_instance(instance)
-        && until.parse::<i64>().is_ok_and(|until| until > now)
-        && BASE64.decode(signature).is_ok_and(|tag| sites.mac(CONTEXT, claims).verify(&tag).is_ok()))
-    .then_some((site, user, instance))
+    (site_id(site) && valid_instance(instance)).then_some((site, user, instance))
 }
 
 #[derive(Deserialize)]

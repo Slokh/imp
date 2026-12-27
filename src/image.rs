@@ -134,6 +134,49 @@ fn first_image(reply: &Value) -> Result<Image, String> {
     Err(format!("the model returned no image ({reason}){}", if said.is_empty() { String::new() } else { format!(": {said}") }))
 }
 
+/// The image type from the file's first bytes, so a mislabeled file still uploads correctly.
+pub fn image_type(bytes: &[u8]) -> Option<&'static str> {
+    match bytes {
+        [0x89, b'P', b'N', b'G', ..] => Some("image/png"),
+        [0xFF, 0xD8, 0xFF, ..] => Some("image/jpeg"),
+        [b'G', b'I', b'F', b'8', ..] => Some("image/gif"),
+        [b'R', b'I', b'F', b'F', _, _, _, _, b'W', b'E', b'B', b'P', ..] => Some("image/webp"),
+        _ => None,
+    }
+}
+
+pub fn decode(bytes: &[u8]) -> Result<image::DynamicImage, String> {
+    image::load_from_memory(bytes).map_err(|error| format!("The image could not be read: {error}"))
+}
+
+/// An image re-encoded as JPEG, shrinking its longer side until it fits in limit bytes.
+pub fn fit_jpeg(bytes: &[u8], limit: usize) -> Result<Vec<u8>, String> {
+    let decoded = decode(bytes)?;
+    let mut side = decoded.width().max(decoded.height());
+    loop {
+        let sized =
+            if side < decoded.width().max(decoded.height()) { decoded.resize(side, side, image::imageops::FilterType::Lanczos3) } else { decoded.clone() };
+        let mut out = std::io::Cursor::new(Vec::new());
+        image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, 85).encode_image(&sized.to_rgb8()).map_err(|error| error.to_string())?;
+        let out = out.into_inner();
+        if out.len() <= limit || side <= 256 {
+            return Ok(out);
+        }
+        side = side * 3 / 4;
+    }
+}
+
+/// An image re-encoded as PNG, no more than side pixels on its longer side.
+pub fn shrink(bytes: &[u8], side: u32) -> Result<Vec<u8>, String> {
+    let mut decoded = decode(bytes)?;
+    if decoded.width() > side || decoded.height() > side {
+        decoded = decoded.resize(side, side, image::imageops::FilterType::Lanczos3);
+    }
+    let mut out = std::io::Cursor::new(Vec::new());
+    decoded.write_to(&mut out, image::ImageFormat::Png).map_err(|error| error.to_string())?;
+    Ok(out.into_inner())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -154,5 +197,34 @@ mod tests {
         assert_eq!((image.bytes.as_slice(), image.extension), (b"foo".as_slice(), "webp"));
         let refused = json!({ "choices": [{ "finish_reason": "stop", "native_finish_reason": "IMAGE_SAFETY", "message": { "content": "no" } }] });
         assert!(first_routed_image(&refused).unwrap_err().contains("IMAGE_SAFETY): no"));
+    }
+
+    #[test]
+    fn big_images_fit_discords_limit() {
+        let mut pixels = image::RgbImage::new(1200, 900);
+        for (x, y, pixel) in pixels.enumerate_pixels_mut() {
+            *pixel = image::Rgb([(x * 7 % 256) as u8, (y * 13 % 256) as u8, ((x ^ y) % 256) as u8]);
+        }
+        let mut png = std::io::Cursor::new(Vec::new());
+        image::DynamicImage::ImageRgb8(pixels).write_to(&mut png, image::ImageFormat::Png).unwrap();
+        let fitted = fit_jpeg(&png.into_inner(), 200_000).unwrap();
+        assert!(fitted.len() <= 200_000);
+        assert_eq!(image_type(&fitted), Some("image/jpeg"));
+    }
+
+    #[test]
+    fn small_images_stay_small() {
+        let mut out = std::io::Cursor::new(Vec::new());
+        image::DynamicImage::new_rgba8(512, 256).write_to(&mut out, image::ImageFormat::Png).unwrap();
+        let shrunk = image::load_from_memory(&shrink(out.get_ref(), 128).unwrap()).unwrap();
+        assert_eq!((shrunk.width(), shrunk.height()), (128, 64));
+    }
+
+    #[test]
+    fn avatar_type_comes_from_the_bytes() {
+        assert_eq!(image_type(b"\x89PNG\r\n"), Some("image/png"));
+        assert_eq!(image_type(b"\xFF\xD8\xFF\xE0"), Some("image/jpeg"));
+        assert_eq!(image_type(b"RIFF\0\0\0\0WEBPVP8 "), Some("image/webp"));
+        assert_eq!(image_type(b"hello"), None);
     }
 }

@@ -89,7 +89,7 @@ pub fn open_site_row(site: &crate::sites::db::Site, activity_available: bool) ->
     if activity { row(&[button(1, "Play", format!("arcade:{}", site.id)), link]) } else { row(&[link]) }
 }
 
-pub fn game_hub_row() -> Value {
+pub fn library_row() -> Value {
     row(&[button(1, "Games", "arcade:hub".into())])
 }
 

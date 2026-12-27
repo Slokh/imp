@@ -51,7 +51,7 @@ pub fn png(svg: &[u8], linked: HashMap<String, Vec<u8>>) -> Result<Vec<u8>, Stri
         resolve_data: ImageHrefResolver::default_data_resolver(),
         resolve_string: Box::new(move |href, _| {
             let data = Arc::new(linked.get(href.trim())?.clone());
-            match crate::tools::image_type(&data)? {
+            match crate::image::image_type(&data)? {
                 "image/png" => Some(ImageKind::PNG(data)),
                 "image/jpeg" => Some(ImageKind::JPEG(data)),
                 "image/gif" => Some(ImageKind::GIF(data)),

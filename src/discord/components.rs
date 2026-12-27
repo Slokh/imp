@@ -137,7 +137,7 @@ fn count(components: &[Value]) -> usize {
 /// A message's components when it has sections, with its buttons. None when plain text says it all, or it
 /// carries a file that isn't an image: Discord previews audio, video and text only in a plain message.
 pub fn rich(text: &str, files: &[File], buttons: Option<&Value>) -> Option<Vec<Value>> {
-    if blocks(text).is_none() || text.chars().count() > TEXT_LIMIT || files.iter().any(|file| crate::tools::image_type(&file.bytes).is_none()) {
+    if blocks(text).is_none() || text.chars().count() > TEXT_LIMIT || files.iter().any(|file| crate::image::image_type(&file.bytes).is_none()) {
         return None;
     }
     let mut out = written(text);
@@ -184,7 +184,7 @@ fn file_name(media: &Value) -> String {
 pub fn name_images(files: &mut [File]) {
     let mut used: Vec<String> = Vec::new();
     for (index, file) in files.iter_mut().enumerate() {
-        if crate::tools::image_type(&file.bytes).is_some() {
+        if crate::image::image_type(&file.bytes).is_some() {
             file.name =
                 file.name.chars().map(|letter| if letter.is_ascii_alphanumeric() || matches!(letter, '.' | '-' | '_') { letter } else { '_' }).collect();
             if used.contains(&file.name) {

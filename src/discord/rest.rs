@@ -6,6 +6,7 @@ use serde_json::{Value, json};
 use twilight_model::channel::{Channel, Message};
 
 use super::{Id, components};
+use crate::text;
 
 const SUPPRESS_EMBEDS: u64 = 1 << 2;
 
@@ -141,12 +142,12 @@ impl Rest {
     }
 
     pub async fn react(&self, channel: Id, message: Id, emoji: &str) -> Result<()> {
-        let path = format!("/channels/{channel}/messages/{message}/reactions/{}/@me", encode(&reaction(emoji)));
+        let path = format!("/channels/{channel}/messages/{message}/reactions/{}/@me", text::encode(&reaction(emoji)));
         self.call(Method::PUT, &path, Body::Empty).await.map(drop)
     }
 
     pub async fn unreact(&self, channel: Id, message: Id, emoji: &str) -> Result<()> {
-        let path = format!("/channels/{channel}/messages/{message}/reactions/{}/@me", encode(&reaction(emoji)));
+        let path = format!("/channels/{channel}/messages/{message}/reactions/{}/@me", text::encode(&reaction(emoji)));
         self.call(Method::DELETE, &path, Body::Empty).await.map(drop)
     }
 
@@ -309,7 +310,7 @@ impl Rest {
             let more = value["has_more"].as_bool().unwrap_or(false);
             found.extend(threads);
             match last {
-                Some(last) if more && all => before = format!("&before={}", encode(&last)),
+                Some(last) if more && all => before = format!("&before={}", text::encode(&last)),
                 _ => return Ok(found),
             }
         }
@@ -388,15 +389,6 @@ fn emoji_mention(emoji: &Value) -> Option<String> {
     Some(format!("<{animated}:{name}:{id}>"))
 }
 
-fn encode(text: &str) -> String {
-    text.bytes()
-        .map(|byte| match byte {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' | b':' => (byte as char).to_string(),
-            _ => format!("%{byte:02X}"),
-        })
-        .collect()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -417,12 +409,6 @@ mod tests {
         assert_eq!(reaction(":party:123:"), "party:123");
         assert_eq!(reaction("party:123"), "party:123");
         assert_eq!(reaction("👍"), "👍");
-    }
-
-    #[test]
-    fn emoji_paths_are_percent_encoded() {
-        assert_eq!(encode("👍"), "%F0%9F%91%8D");
-        assert_eq!(encode("party:123"), "party:123");
     }
 
     #[test]

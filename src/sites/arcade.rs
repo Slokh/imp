@@ -1,4 +1,4 @@
-//! A first-party Activity pilot. Published pages still run under their separate sandbox policy.
+//! The trusted launcher for Discord Activities and the web. Published pages still run under their separate sandbox policy.
 
 mod card;
 mod catalog;
@@ -20,7 +20,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::http::{failure, json_reply, missing, read_json, typed};
-use crate::{agent::now, app::App, db::Db, discord::Id};
+use crate::{agent::now, app::App, db::Db, discord::Id, text};
 
 pub const WEB: &str = "https://open.imp.house";
 const LEGACY_WEB: &str = "https://arcade.imp.house";
@@ -269,9 +269,9 @@ struct User {
 
 async fn exchange(app: &App, application: Id, secret: &str, code: &str, verifier: Option<&str>, web_origin: &str) -> Result<Identity, ()> {
     let api = &app.config.discord_api;
-    let mut form = format!("grant_type=authorization_code&client_id={application}&client_secret={}&code={}", encode(secret), encode(code));
+    let mut form = format!("grant_type=authorization_code&client_id={application}&client_secret={}&code={}", text::encode(secret), text::encode(code));
     if let Some(verifier) = verifier {
-        form.push_str(&format!("&redirect_uri={}&code_verifier={verifier}", encode(&format!("{web_origin}/oauth/callback"))));
+        form.push_str(&format!("&redirect_uri={}&code_verifier={verifier}", text::encode(&format!("{web_origin}/oauth/callback"))));
     }
     let client = Client::builder().build().map_err(|_| ())?;
     let token = timeout(TIMEOUT, async {
@@ -376,11 +376,4 @@ fn valid_web_code(code: &str, verifier: &str) -> bool {
 
 fn opaque(value: &str) -> bool {
     value.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
-}
-
-fn encode(value: &str) -> String {
-    value
-        .bytes()
-        .map(|b| if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') { char::from(b).to_string() } else { format!("%{b:02X}") })
-        .collect()
 }

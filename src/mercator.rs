@@ -8,7 +8,7 @@ use std::{sync::Mutex, time::Duration};
 use nanocode_http::Client;
 use serde_json::{Value, json};
 
-use crate::app::App;
+use crate::{app::App, text};
 
 const BASE: &str = "https://mercator.sh";
 const TIMEOUT: Duration = Duration::from_secs(60);
@@ -109,9 +109,9 @@ impl Mercator {
         if token.refresh.is_empty() {
             return Ok(token.access);
         }
-        let mut form = format!("grant_type=refresh_token&refresh_token={}", encode(&token.refresh));
+        let mut form = format!("grant_type=refresh_token&refresh_token={}", text::encode(&token.refresh));
         if !token.client_id.is_empty() {
-            form.push_str(&format!("&client_id={}", encode(&token.client_id)));
+            form.push_str(&format!("&client_id={}", text::encode(&token.client_id)));
         }
         let request = self.client.post(format!("{BASE}/oauth/token")).header("content-type", "application/x-www-form-urlencoded").body(form).send();
         let response = nanocode_executor::timeout(TIMEOUT, request).await.map_err(|_| "Mercator's sign-in timed out")?.map_err(|error| error.to_string())?;
@@ -185,7 +185,7 @@ impl Mercator {
             Some("search") => {
                 let query = input["query"].as_str().ok_or("query is required")?;
                 let limit = input["limit"].as_u64().unwrap_or(5).clamp(1, 10);
-                let url = format!("{BASE}/v1/services/search?query={}&limit={limit}", encode(query));
+                let url = format!("{BASE}/v1/services/search?query={}&limit={limit}", text::encode(query));
                 let (status, found) = self.send(self.client.get(url)).await?;
                 if status >= 400 {
                     return Err(format!("Mercator search failed (HTTP {status}): {found}"));
@@ -206,7 +206,7 @@ impl Mercator {
             }
             Some("describe") => {
                 let service = input["service_id"].as_str().ok_or("service_id is required")?;
-                let (status, found) = self.send(self.client.get(format!("{BASE}/v1/services/{}", encode(service)))).await?;
+                let (status, found) = self.send(self.client.get(format!("{BASE}/v1/services/{}", text::encode(service)))).await?;
                 if status >= 400 {
                     return Err(format!("No Mercator service {service} (HTTP {status})"));
                 }
@@ -309,15 +309,6 @@ fn cut(value: Value) -> Value {
     if text.len() <= SHOWN { value } else { Value::String(text.chars().take(SHOWN).collect()) }
 }
 
-fn encode(text: &str) -> String {
-    text.bytes()
-        .map(|byte| match byte {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => (byte as char).to_string(),
-            _ => format!("%{byte:02X}"),
-        })
-        .collect()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -354,6 +345,6 @@ mod tests {
         let cli = Token::parse(r#"{"clientId":"c","authorization":"Bearer t","refreshToken":"r","expiresAt":1800051495427}"#).unwrap();
         assert_eq!((cli.access.as_str(), cli.expires_at), ("t", 1_800_051_495));
         assert!(Token::parse("{}").is_none());
-        assert_eq!(encode("a b/c"), "a%20b%2Fc");
+        assert_eq!(text::encode("a b/c"), "a%20b%2Fc");
     }
 }
