@@ -457,12 +457,12 @@ async function buttons(dispatch) {
   process.exit(0)
 }
 
-const sitesSlash = async (dispatch, user, action, ...options) => {
+const impSlash = async (dispatch, user, action, ...options) => {
   const before = answers.length
   dispatch('INTERACTION_CREATE', {
     id: nextId(), application_id: '900', type: 2, token: 'token', version: 1, guild_id: '1', channel_id: '10',
     channel: { id: '10', type: 0 }, member: { ...member(user), permissions: user.id === sam.id ? '8' : '0' },
-    data: { id: '1', name: 'sites', type: 1, options: [{ name: action, type: 1, options: options.map(([name, value]) => ({ name, type: 3, value })) }] },
+    data: { id: '1', name: 'imp', type: 1, options: [{ name: action, type: 1, options: options.map(([name, value]) => ({ name, type: 3, value })) }] },
     locale: 'en-US', guild_locale: 'en-US', app_permissions: '0', entitlements: [], authorizing_integration_owners: {}, context: 0,
   })
   await until(() => answers.length > before, 5_000)
@@ -844,9 +844,9 @@ async function arcade(dispatch) {
   check('the native library also shows browser sites, but cannot start them as Activities',
     browserItem?.activity === false && (await activityHub({ site: browserItem.id })).status === 404)
   check('only an administrator can point a published site at the library',
-    (await sitesSlash(dispatch, alex, 'hub-alias', ['site', 'public'])).includes('Only') &&
-    (await sitesSlash(dispatch, sam, 'hub-alias', ['site', 'toy'])).includes('original versions') &&
-    (await sitesSlash(dispatch, sam, 'hub-alias', ['site', 'public'])).includes('original versions'))
+    (await impSlash(dispatch, alex, 'redirect', ['imprint', 'public'])).includes('Only') &&
+    (await impSlash(dispatch, sam, 'redirect', ['imprint', 'toy'])).includes('opens the server library') &&
+    (await impSlash(dispatch, sam, 'redirect', ['imprint', 'public'])).includes('opens the server library'))
   const browserAlias = await request(url.pathname + 'v/1/', { host: url.hostname })
   const legacyAlias = await request('/toy/', { host: url.hostname })
   const launcherAlias = await request('/?site=' + site)
@@ -859,7 +859,7 @@ async function arcade(dispatch) {
     JSON.parse((await catalog(modCookie)).data).imprints.every(entry => !['toy','public'].includes(entry.name)) &&
     JSON.parse((await activityHub()).data).imprints.length === 0)
   check('restoring an alias brings back its published versions and shared state',
-    (await sitesSlash(dispatch, sam, 'hub-restore', ['site', 'toy'])).includes('Restored') &&
+    (await impSlash(dispatch, sam, 'undo-redirect', ['imprint', 'toy'])).includes('opens normally') &&
     (await request('/i/toy/v/1/_imp/cover.svg', { host: url.hostname })).status === 200 &&
     JSON.parse((await request(state, { grant: JSON.parse(picked.data).grant, value: { op: 'get', key: 'score' } })).data) === 4)
   out({ done: true })
@@ -975,9 +975,9 @@ async function sites(dispatch) {
   const other = new URL((await say('publish-other', first)).components[0].components[0].url)
   check('a grant cannot reach a different site on the same subdomain', (await req(other.hostname, '/i/other/_imp/state', { op: 'list' }, grant)).status === 401)
 
-  check('non-admin cannot delete or set a subdomain', (await sitesSlash(dispatch, alex, 'delete', ['site', 'toy'])).includes('Only') &&
-    (await sitesSlash(dispatch, alex, 'subdomain', ['name', 'test-arcade'])).includes('Only'))
-  check('administrator can set a subdomain', (await sitesSlash(dispatch, sam, 'subdomain', ['name', 'test-arcade'])).includes('test-arcade.imp.house') &&
+  check('non-admin cannot delete or set the address', (await impSlash(dispatch, alex, 'delete', ['imprint', 'toy'])).includes('Only') &&
+    (await impSlash(dispatch, alex, 'address', ['name', 'test-arcade'])).includes('Only'))
+  check('administrator can set the address', (await impSlash(dispatch, sam, 'address', ['name', 'test-arcade'])).includes('test-arcade.imp.house') &&
     (await req('test-arcade.imp.house', '/i/toy/')).status === 200)
   const oldSubdomain = await req(a.hostname, '/toy/v/1/')
   const oldCanonical = await req(a.hostname, '/i/toy/')
@@ -985,8 +985,10 @@ async function sites(dispatch) {
     oldSubdomain.status === 308 && oldSubdomain.headers.location === 'https://test-arcade.imp.house/i/toy/v/1/' &&
     oldCanonical.status === 308 && oldCanonical.headers.location === 'https://test-arcade.imp.house/i/toy/' &&
     (await req(a.hostname, '/i/toy/_imp/state', { op: 'list' }, otherGrant)).body === '{"n":17}')
-  check('administrator cannot act across servers', (await sitesSlash(dispatch, sam, 'delete-global', ['server', 'test-arcade'], ['site', 'toy'])).includes('maintainer'))
-  check('administrator can delete all versions of their site', (await sitesSlash(dispatch, sam, 'delete', ['site', 'toy'])).includes('Deleted') &&
+  check('administrator cannot act across servers', (await impSlash(dispatch, sam, 'delete', ['server', 'test-arcade'], ['imprint', 'toy'])).includes('maintainer'))
+  check('a bad server name never falls back to this server', (await impSlash(dispatch, sam, 'delete', ['imprint', 'toy'], ['server', '!'])).includes('maintainer') &&
+    (await req('test-arcade.imp.house', '/i/toy/')).status === 200)
+  check('administrator can delete all versions of their site by its title', (await impSlash(dispatch, sam, 'delete', ['imprint', 'Toy'])).includes('Deleted') &&
     (await req('test-arcade.imp.house', '/i/toy/v/1/')).status === 404 && (await req('test-arcade.imp.house', '/i/other/')).status === 200)
   out({ done: true })
   process.exit(0)
