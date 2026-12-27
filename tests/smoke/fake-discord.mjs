@@ -56,7 +56,8 @@ const deleted = []
 const answers = []
 const edits = []
 const deferred = []
-const commands = []
+// Discord makes the Activity's launch command itself, and refuses an update without it.
+const commands = [{ id: '901', name: 'launch', type: 4, handler: 2 }]
 const events = new Map()
 let fixtureAvatar = null
 let fixtureBlockedMember = false
@@ -138,8 +139,11 @@ const server = http.createServer((request, response) => {
       if (answer.type === 5) message(response_message_id, '10', bot, '')
       return json(response, { interaction: { id: '1', type: 2, response_message_id } })
     }
+    if (request.method === 'GET' && url === '/applications/900/commands') return json(response, commands)
     if (request.method === 'PUT' && url === '/applications/900/commands') {
-      commands.push(...JSON.parse(body))
+      const sent = JSON.parse(body)
+      if (!sent.some((command) => command.type === 4)) return json(response, { code: 50240 }, 400)
+      commands.splice(0, commands.length, ...sent)
       return json(response, commands)
     }
     if (url.startsWith('/webhooks/900/token')) {
@@ -188,8 +192,8 @@ const server = http.createServer((request, response) => {
     response.end('{}')
   })
 })
-const json = (response, value) => {
-  response.writeHead(200, { 'content-type': 'application/json' })
+const json = (response, value, status = 200) => {
+  response.writeHead(status, { 'content-type': 'application/json' })
   response.end(JSON.stringify(value))
 }
 const empty = (response) => {
@@ -381,8 +385,8 @@ async function buttons(dispatch) {
   }
   const made = (test, ms = 20_000) => until(() => sent.some(test), ms).then(() => sent.find(test))
 
-  await until(() => commands.length > 0, 5_000)
-  check('adds two commands to messages', commands.map((command) => command.name + command.type).join() === 'Ask imp3,Remind me3')
+  await until(() => commands.length > 1, 5_000)
+  check('adds two commands to messages and keeps the launch command', commands.map((command) => command.name + command.type).join() === 'Ask imp3,Remind me3,launch4')
 
   const plain = await say(alex, '<@900> hello')
   check('an ordinary reply has no buttons', plain.content === 'Hi.' && !plain.components)
