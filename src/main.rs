@@ -75,6 +75,23 @@ async fn keep_events(app: Arc<App>, mut kept: mpsc::Receiver<(i64, String, Strin
 
 fn main() -> std::process::ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.first().is_some_and(|arg| arg == "revise") {
+        let outcome = nanocode_executor::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .map_err(|error| error.to_string())
+            .and_then(|runtime| runtime.block_on(revise(&args[1..])));
+        return match outcome {
+            Ok(published) => {
+                println!("{published}");
+                std::process::ExitCode::SUCCESS
+            }
+            Err(error) => {
+                eprintln!("{error}");
+                std::process::ExitCode::FAILURE
+            }
+        };
+    }
     let backfill = args.iter().any(|arg| arg == "--backfill");
     let replay = match args.first().map(String::as_str) {
         Some("replay") => match replay::Options::parse(&args[1..]) {
@@ -95,6 +112,18 @@ fn main() -> std::process::ExitCode {
             std::process::ExitCode::FAILURE
         }
     }
+}
+
+async fn revise(args: &[String]) -> Result<Value, String> {
+    let (server, slug, activity) = match args {
+        [server, slug] => (server, slug, false),
+        [server, slug, flag] if flag == "--activity" => (server, slug, true),
+        _ => return Err("usage: imp revise <server> <imprint> [--activity] < files.json".into()),
+    };
+    let changes = std::io::read_to_string(std::io::stdin()).map_err(|error| error.to_string())?;
+    let (sql, options) = postgres::app(&std::env::var("DATABASE_URL").map_err(|_| "Set DATABASE_URL")?).await?;
+    let db = Db::open(sql, options).await?;
+    sites::revise(&db, server, slug, activity, &changes).await
 }
 
 async fn save_channels(app: &App, event: &DispatchEvent, created: Option<discord::Id>) {

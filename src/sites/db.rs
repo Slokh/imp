@@ -298,6 +298,7 @@ impl Db {
             .map(|rows| rows.first().map(|row| entry(row, 0).to_owned()))
     }
 
+    /// A revision wasn't asked for in a message, so the last version that was decides who sees the Imprint and when it last changed.
     pub async fn site_catalog(&self, guild: &str) -> Result<Vec<CatalogEntry>, String> {
         self.query(
             SqlAccess::Read,
@@ -305,8 +306,9 @@ impl Db {
             "SELECT s.id,g.subdomain,s.slug,s.activity::text,s.hub_redirect::text,s.channel,m.channel_id,v.version::text,CAST(GREATEST(m.created_at, (s.tile->>'at')::bigint) AS TEXT) AS updated_ms,v.metadata::text,s.tile->>'text',
                     (SELECT a.player FROM site_avatars a WHERE a.site=s.id AND a.player=s.tile->>'player')
              FROM sites s JOIN site_guilds g ON g.guild=s.guild
-             JOIN LATERAL (SELECT request,version,metadata FROM site_versions WHERE site=s.id ORDER BY version DESC LIMIT 1) v ON TRUE
-             JOIN messages m ON m.id=v.request AND m.guild_id=s.guild
+             JOIN LATERAL (SELECT version,metadata FROM site_versions WHERE site=s.id ORDER BY version DESC LIMIT 1) v ON TRUE
+             JOIN LATERAL (SELECT request FROM site_versions WHERE site=s.id AND request NOT LIKE 'revision:%' ORDER BY version DESC LIMIT 1) asked ON TRUE
+             JOIN messages m ON m.id=asked.request AND m.guild_id=s.guild
              WHERE s.guild=$1 AND NOT s.hub_redirect ORDER BY GREATEST(m.created_at, (s.tile->>'at')::bigint) DESC, s.slug",
             &[guild],
         )
@@ -574,4 +576,32 @@ pub async fn verify_quota(db: &Db) {
     }
     let version_over = format!("{version_guild}.over");
     assert!(db.publish_site(draft(&version_guild, &version_over, 1), &version_guild, &version_host).await.unwrap().is_none());
+}
+
+/// Needs message 1 of server g1, saved by the caller, as the one that asked for the Imprint.
+#[cfg(test)]
+pub async fn verify_revisions(db: &Db) {
+    let guild = "g1";
+    let host = format!("revised-{}", super::random::<9>().unwrap().replace(['_', '-'], "0").to_ascii_lowercase());
+    let files = r#"{"index.html":"b25l","art/a.txt":"b25l"}"#;
+    let draft = Draft { guild, channel: "general", chain: "chain", slug: "toy", request: "1", files, bytes: 6, activity: None, metadata: "" };
+    let (first, _) = db.publish_site(draft, "revised", &host).await.unwrap().unwrap();
+    db.set_site_state(&first.id, "best", "7").await.unwrap();
+    let before = db.site_catalog(guild).await.unwrap().remove(0);
+
+    let revised = super::revise(db, &host, "toy", true, r#"{"index.html":"dHdv"}"#).await.unwrap();
+    assert_eq!((&revised["version"], &revised["activity"]), (&2.into(), &true.into()));
+    let after = db.site_catalog(guild).await.unwrap().remove(0);
+    assert_eq!((after.site.id.as_str(), after.version, after.site.activity), (first.id.as_str(), 2, true));
+    assert_eq!((after.origin, after.latest, after.updated), (before.origin, before.latest, before.updated));
+    assert_eq!(db.site_file(&first.id, None, "index.html").await.unwrap().unwrap(), (2, "dHdv".into()));
+    assert_eq!(db.site_file(&first.id, None, "art/a.txt").await.unwrap().unwrap(), (2, "b25l".into()));
+    assert_eq!(db.site_file(&first.id, Some(1), "index.html").await.unwrap().unwrap(), (1, "b25l".into()));
+    assert_eq!(db.site_state(&first.id, Some("best")).await.unwrap(), Value::from(7));
+
+    assert!(super::revise(db, &host, "missing", false, r#"{"index.html":"dHdv"}"#).await.is_err());
+    for changes in [r#"{"../x":"dHdv"}"#, r#"{"v/1.txt":"dHdv"}"#, r#"{"index.html":"!"}"#, r#"{"imprint.json":"e30"}"#] {
+        assert!(super::revise(db, &host, "toy", false, changes).await.is_err(), "{changes}");
+    }
+    assert!(db.site_delete(None, guild, "toy").await.unwrap());
 }

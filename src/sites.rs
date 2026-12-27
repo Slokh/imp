@@ -204,6 +204,46 @@ pub async fn publish(app: &App, turn: &Turn, input: &Value) -> Result<Value, Str
     Ok(json!({ "url": url(&site), "version": version, "activity": site.activity }))
 }
 
+/// Publishes changed files over an existing Imprint's latest version, for the operator and without a Discord message:
+/// `imp revise <server> <imprint> [--activity]` with a JSON object of paths to URL-safe base64 on stdin.
+pub async fn revise(db: &Db, server: &str, slug: &str, activity: bool, changes: &str) -> Result<Value, String> {
+    let changes: BTreeMap<String, String> = serde_json::from_str(changes).map_err(|e| e.to_string())?;
+    let (guild, _) = db.site_host(server).await?.ok_or("No server has that subdomain")?;
+    let (_, files) = db.site_snapshot(&guild, slug).await?.ok_or("No Imprint with that name in this server")?;
+    let mut files: BTreeMap<String, String> = serde_json::from_str(&files).map_err(|e| e.to_string())?;
+    for (path, data) in changes {
+        let parts: Vec<_> = path.split('/').collect();
+        if parts.len() > 8 || !parts.iter().all(|part| path_part(part)) || matches!(parts[0], "v" | "_imp") {
+            return Err(format!("Unsupported site path: {path}"));
+        }
+        files.insert(path, data);
+    }
+    let mut bytes = 0;
+    for (path, data) in &files {
+        bytes += BASE64.decode(data).map_err(|_| format!("Invalid file: {path}"))?.len();
+    }
+    if bytes > MAX_BYTES || files.len() > MAX_ENTRIES {
+        return Err("A published version can be at most 20 MiB and 128 files".into());
+    }
+    let metadata = metadata::read(&files)?;
+    let files = serde_json::to_string(&files).map_err(|e| e.to_string())?;
+    let request = format!("revision:{}", random::<16>()?);
+    // The Imprint already exists, so its channel, conversation and ID stay as they were.
+    let draft = db::Draft {
+        guild: &guild,
+        channel: "",
+        chain: "",
+        slug,
+        request: &request,
+        files: &files,
+        bytes,
+        activity: activity.then_some(true),
+        metadata: &metadata,
+    };
+    let (site, version) = db.publish_site(draft, "", server).await?.ok_or("The server hit a version, storage or daily publish limit")?;
+    Ok(json!({ "url": url(&site), "version": version, "activity": site.activity }))
+}
+
 pub async fn checkout(app: &App, turn: &Turn, input: &Value) -> Result<Value, String> {
     let guild = site_guild(app, turn)?;
     let slug = site_slug(input)?;

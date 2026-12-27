@@ -1803,6 +1803,7 @@ mod tests {
             };
             crate::sites::db::verify_quota(&db).await;
             assert!(db.save_message(&message("1", "general", "board game night is on thursday", 1)).await.unwrap());
+            crate::sites::db::verify_revisions(&db).await;
             db.save_message(&message("2", "general", "lunch is at noon", 2)).await.unwrap();
             db.save_message(&message("3", "mods", "game night ban list", 3)).await.unwrap();
             let general = Readable::of(&["general"]);
