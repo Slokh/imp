@@ -10,7 +10,7 @@ const css = [
   '/* Generated from tokens.json and components.css. Run npm run build -w @imp/ui. */',
   `.imp-ui {\n${shared}\n}\n`,
   theme('.imp-ui, .imp-ui [data-imp-theme="dark"], .imp-ui[data-imp-theme="dark"]', 'dark'),
-  theme('.imp-ui [data-imp-theme="light"], .imp-ui[data-imp-theme="light"]', 'light'),
+  theme(':where([data-imp-theme="light"]) .imp-ui, .imp-ui [data-imp-theme="light"], .imp-ui[data-imp-theme="light"]', 'light'),
   components.trimEnd(),
   '',
 ].join('\n');

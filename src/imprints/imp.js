@@ -53,7 +53,7 @@
     const card = {
       title: document.title.trim().replace(/\s+/g, ' ').slice(0, 100),
       ...fields,
-      ...(fields.image ? { version: Number(version) } : {}),
+      version: Number(version),
     };
     return new Promise((resolve, reject) => {
       const channel = new MessageChannel();

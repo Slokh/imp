@@ -15,7 +15,7 @@ pub(super) enum Voice {
     Pixel,
 }
 
-/// Three colors and a typeface, shared by an Imprint's tile, its cover and the frame around it.
+/// Three colors and a typeface, shared by an Imprint's tile, its cover, its share card and the frame around it.
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Look {
@@ -29,6 +29,16 @@ impl Look {
     fn readable(&self) -> bool {
         let (Some(paper), Some(ink), Some(_)) = (luminance(&self.paper), luminance(&self.ink), luminance(&self.pop)) else { return false };
         (paper.max(ink) + 0.05) / (paper.min(ink) + 0.05) >= 4.5
+    }
+
+    /// Whether the page is dark text on light paper, so /imp.css should be too.
+    pub fn light(&self) -> bool {
+        luminance(&self.paper) > luminance(&self.ink)
+    }
+
+    /// The color down the side of its Discord card.
+    pub fn accent(&self) -> Option<u32> {
+        rgb(&self.pop)
     }
 
     /// An Imprint without a look keeps the same one, picked from its name.
@@ -46,10 +56,15 @@ impl Look {
     }
 }
 
+/// The value of a #rrggbb color.
+fn rgb(color: &str) -> Option<u32> {
+    let digits = color.strip_prefix('#').filter(|digits| digits.len() == 6 && digits.bytes().all(|b| b.is_ascii_hexdigit()))?;
+    u32::from_str_radix(digits, 16).ok()
+}
+
 /// WCAG relative luminance of a #rrggbb color.
 fn luminance(color: &str) -> Option<f64> {
-    let digits = color.strip_prefix('#').filter(|digits| digits.len() == 6 && digits.bytes().all(|b| b.is_ascii_hexdigit()))?;
-    let rgb = u32::from_str_radix(digits, 16).ok()?;
+    let rgb = rgb(color)?;
     let channel = |shift: u32| {
         let value = f64::from((rgb >> shift) & 0xff) / 255.0;
         if value <= 0.04045 { value / 12.92 } else { ((value + 0.055) / 1.055).powf(2.4) }
@@ -62,7 +77,7 @@ fn luminance(color: &str) -> Option<f64> {
 pub(super) struct Card {
     pub title: String,
     summary: String,
-    cover: Option<String>,
+    pub cover: Option<String>,
     pub look: Option<Look>,
 }
 
@@ -176,5 +191,8 @@ mod tests {
             assert!(with(look).is_err(), "{look}");
         }
         assert!((0..7).all(|seed| Look::from_seed(seed).readable()));
+        let look = |paper: &str, ink: &str| Look { paper: paper.into(), ink: ink.into(), pop: "#c8452f".into(), voice: Voice::Book };
+        assert!(look("#f4e9cf", "#33241a").light() && !look("#1d1b4b", "#ffe9a8").light());
+        assert_eq!(look("#f4e9cf", "#33241a").accent(), Some(0xC8452F));
     }
 }

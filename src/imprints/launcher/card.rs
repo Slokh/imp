@@ -7,17 +7,21 @@ use serde_json::{Value, json};
 use crate::{
     db::Db,
     discord::Id,
-    imprints::{db::Imprint, metadata, path_part},
+    imprints::{
+        db::Imprint,
+        metadata::{self, Look},
+        path_part, thumbnail,
+    },
 };
 
-#[derive(Default, Deserialize)]
+#[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Fields {
     title: Option<String>,
     headline: Option<String>,
     detail: Option<String>,
     image: Option<Art>,
-    version: Option<i32>,
+    version: i32,
     action: Option<Action>,
 }
 
@@ -46,7 +50,8 @@ pub(super) struct Card {
     title: String,
     headline: Option<String>,
     detail: Option<String>,
-    image: Option<Artwork>,
+    image: Artwork,
+    look: Look,
     #[serde(skip)]
     open: bool,
 }
@@ -61,16 +66,19 @@ fn line(value: Option<String>, max: usize, multiline: bool) -> Result<Option<Str
 }
 
 impl Card {
-    pub(super) async fn read(db: &Db, imprint: &Imprint, fields: Option<Fields>) -> Result<Self, Status> {
-        let fields = fields.unwrap_or_default();
-        let title = line(fields.title, 100, false)?.unwrap_or_else(|| metadata::title(&imprint.slug));
+    pub(super) async fn read(db: &Db, imprint: &Imprint, fields: Fields) -> Result<Self, Status> {
+        let version = fields.version;
+        let Some(published) = db.imprint_card(&imprint.id, Some(version)).await.map_err(|_| Status::SERVICE_UNAVAILABLE)? else {
+            return Err(Status::BAD_REQUEST);
+        };
+        let published = published.as_ref();
+        let title = line(fields.title, 100, false)?.unwrap_or_else(|| published.map_or_else(|| metadata::title(&imprint.slug), |card| card.title.clone()));
         let headline = line(fields.headline, 100, false)?.filter(|h| !h.eq_ignore_ascii_case(&title));
         let detail =
             line(fields.detail, 400, true)?.filter(|d| !d.eq_ignore_ascii_case(&title) && !headline.as_ref().is_some_and(|h| h.eq_ignore_ascii_case(d)));
-        let image = if let Some(image) = fields.image {
+        let (path, alt) = if let Some(image) = fields.image {
             let alt = line(Some(image.alt), 160, false)?.ok_or(Status::BAD_REQUEST)?;
             let path = image.path.strip_prefix("./").unwrap_or(&image.path);
-            let version = fields.version.filter(|n| *n > 0).ok_or(Status::BAD_REQUEST)?;
             if path.len() > 256 || !path.split('/').all(path_part) {
                 return Err(Status::BAD_REQUEST);
             }
@@ -80,11 +88,13 @@ impl Card {
             if !metadata::artwork(path, &data) {
                 return Err(Status::BAD_REQUEST);
             }
-            Some(Artwork { path: format!("/_imprint/{}/v/{version}/{path}", imprint.id), alt })
+            (path.to_owned(), alt)
         } else {
-            None
+            (published.and_then(|card| card.cover.clone()).unwrap_or_else(|| thumbnail::PNG.to_owned()), title.clone())
         };
-        Ok(Self { title, headline, detail, image, open: matches!(fields.action, Some(Action::Open)) })
+        let image = Artwork { path: format!("/_imprint/{}/v/{version}/{path}", imprint.id), alt };
+        let look = thumbnail::look(&imprint.slug, published);
+        Ok(Self { title, headline, detail, image, look, open: matches!(fields.action, Some(Action::Open)) })
     }
 
     pub(super) fn discord(&self, imprint: &Imprint, user: Option<Id>, nonce: &str) -> Value {
@@ -106,9 +116,7 @@ impl Card {
         if let Some(detail) = &self.detail {
             blocks.push(json!({"type":10,"content":literal(detail)}));
         }
-        if let Some(image) = &self.image {
-            blocks.push(json!({"type":12,"items":[{"media":{"url":format!("{}{}", super::WEB, image.path)},"description":image.alt}]}));
-        }
+        blocks.push(json!({"type":12,"items":[{"media":{"url":format!("{}{}", super::WEB, self.image.path)},"description":self.image.alt}]}));
         if let Some(user) = user {
             blocks.push(json!({"type":10,"content":format!("-# Shared by <@{user}>")}));
         }
@@ -119,7 +127,7 @@ impl Card {
         blocks.push(actions);
         json!({
             "flags": crate::discord::components::FLAG,
-            "components": [{"type":17, "accent_color": 0xC4A9F2, "components":blocks}],
+            "components": [{"type":17, "accent_color": self.look.accent(), "components":blocks}],
             "allowed_mentions": { "parse": [] },
             "nonce": format!("is{nonce}"),
             "enforce_nonce": true,

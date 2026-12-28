@@ -48,7 +48,7 @@
   --imp-color-viz-5: #91c6ea;
 }
 
-.imp-ui [data-imp-theme="light"], .imp-ui[data-imp-theme="light"] {
+:where([data-imp-theme="light"]) .imp-ui, .imp-ui [data-imp-theme="light"], .imp-ui[data-imp-theme="light"] {
   color-scheme: light;
   --imp-color-canvas: #f7f4f8;
   --imp-color-surface: #ffffff;
@@ -88,8 +88,8 @@
 @font-face { font-family: 'Imp Book'; src: url('./imp-book-latin.woff2') format('woff2'); font-weight: 400; font-display: swap; }
 @font-face { font-family: 'Imp Pixel'; src: url('./imp-pixel-latin.woff2') format('woff2'); font-weight: 400 700; font-display: swap; }
 
-/* The scope is deliberate: importing the file alone never restyles a published page. */
-.imp-ui {
+/* The scope is deliberate: importing the file alone never restyles a published page, and a page's own colors win. */
+:where(.imp-ui) {
   background: var(--imp-color-canvas);
   color: var(--imp-color-ink);
   font: 400 1rem/1.55 var(--imp-font-body);

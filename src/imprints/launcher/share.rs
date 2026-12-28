@@ -40,7 +40,7 @@ fn verify<'a>(imprints: &Imprints, value: &'a str, now: i64) -> Option<(&'a str,
 #[derive(Deserialize)]
 #[serde(tag = "action", rename_all = "lowercase", deny_unknown_fields)]
 enum Share {
-    Preview { token: String, message: Option<Fields> },
+    Preview { token: String, message: Fields },
     Post { token: String, channel: String, message: Fields, nonce: String },
 }
 
@@ -108,7 +108,7 @@ pub(super) async fn request(app: &App, imprints: &Imprints, application: Id, gui
     if nonce.len() != 22 || !opaque(&nonce) {
         return Ok(failure(Status::BAD_REQUEST, "Preview the share again."));
     }
-    let card = match Card::read(app.db(), &imprint, Some(message)).await {
+    let card = match Card::read(app.db(), &imprint, message).await {
         Ok(card) => card,
         Err(status) => return Ok(failure(status, "Use a short headline, detail, and an optional published image.")),
     };
