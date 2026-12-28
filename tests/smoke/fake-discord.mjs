@@ -152,6 +152,7 @@ const server = http.createServer((request, response) => {
       return json(response, { id: '70', type: 1 })
     }
     if (request.method === 'POST' && url.endsWith('/typing')) return empty(response)
+    if (url === '/openrouter/models') return listing ? json(response, { data: listing }) : json(response, { error: 'down' }, 503)
     if (request.method === 'POST' && url === '/v1/messages') return claude(response, JSON.parse(body))
     if (request.method === 'DELETE' && single) {
       deleted.push(single[1])
@@ -272,6 +273,7 @@ async function script(dispatch) {
   if (mode === 'activity') return activity(dispatch)
   if (mode === 'isolation') return isolation(dispatch)
   if (mode === 'gate') return gate()
+  if (mode === 'turns') return turns(dispatch)
   dispatch('MESSAGE_CREATE', message('1001', '10', alex, 'board game night moved to thursday 8pm at my place'))
   dispatch('MESSAGE_CREATE', message('1002', '11', sam, 'mods only: we are banning the spam bot account tomorrow'))
   dispatch('MESSAGE_CREATE', message('1003', '10', sam, 'nice, I will bring snacks'))
@@ -338,6 +340,7 @@ function acts(asked) {
 }
 function claude(response, request) {
   if (mode !== 'all') asks.push(request)
+  if (!request.stream && request.tools) return json(response, { content: blanks-- > 0 ? [] : [{ type: 'text', text: 'Found the heron.' }], usage: { input_tokens: 10, output_tokens: 5 } })
   if (!request.stream) return json(response, { content: [{ type: 'text', text: '[]' }], usage: { input_tokens: 10, output_tokens: 5 } })
   const asked = JSON.stringify(request.messages.filter((entry) => entry.role === 'user').at(-1))
   const publishJob = (mode === 'imprints' || mode === 'activity') && !asked.includes('tool_result') && /publish-(first|revision|other|public)/.exec(asked.slice(asked.lastIndexOf('<message ')))
@@ -1196,6 +1199,52 @@ async function gate() {
   dispatch('GUILD_CREATE', added)
   await until(() => direct().length === 4, 5_000)
   check('a new invite asks again', button(direct()[3]) === 'approve:2')
+  out({ done: true })
+  process.exit(0)
+}
+
+// MODE=turns: who a running turn listens to, blank web searches, and models that can't use tools.
+let blanks = 0
+let listing = [{ id: 'vendor/tools', supported_parameters: ['tools'] }, { id: 'vendor/plain', supported_parameters: ['stop'] }]
+async function turns(dispatch) {
+  const sql = (query) => execFileSync('psql', [process.env.DATABASE_URL, '-v', 'ON_ERROR_STOP=1', '-Atqc', query]).toString().trim()
+  const replies = (id) => sent.filter((payload) => payload.message_reference?.message_id === id).length
+  const status = (id) => sql("SELECT status FROM imp.turns WHERE request_id = '" + id + "'")
+  const under = (id) => ({ type: 19, message_reference: { message_id: id, channel_id: '10', guild_id: '1' }, referenced_message: byId.get(id) })
+
+  dispatch('MESSAGE_CREATE', message('3001', '10', alex, '<@900> a long question'))
+  await wait(500)
+  dispatch('MESSAGE_CREATE', message('3002', '10', sam, '<@900> a different question', under('3001')))
+  dispatch('MESSAGE_CREATE', message('3003', '10', alex, '<@900> one more thing', under('3001')))
+  await until(() => replies('3001') && replies('3002'), 20_000)
+  await wait(500)
+  check('two people in one chain each get one reply under their own message', replies('3001') === 1 && replies('3002') === 1 && status('3002') === 'delivered')
+  check('and the first one\'s follow-up joins their turn', replies('3003') === 0 && status('3003') === 'steered')
+
+  const searches = () => asks.filter((ask) => !ask.stream).length
+  blanks = 1
+  let before = searches()
+  check('a blank search is asked again', (await use('10', 'web_search', { query: 'birds' })).result.includes('heron') && searches() === before + 2)
+  blanks = 2
+  before = searches()
+  check('twice blank, it says so', (await use('10', 'web_search', { query: 'birds' })).result.includes('returned no text') && searches() === before + 2)
+
+  const saved = () => sql("SELECT value FROM imp.settings WHERE key = 'model'")
+  const choose = async (model) => (await use('10', 'switch_model', { action: 'switch', model }, owner)).result
+  check('a model without tools is refused', (await choose('vendor/plain')).includes('support tools') && !saved())
+  const known = listing
+  listing = null
+  check('and so is one that can\'t be looked up', (await choose('vendor/tools')).includes('without models') && !saved())
+  listing = known
+
+  const main = asks.at(-1).model
+  sql("INSERT INTO imp.settings (key, value) VALUES ('model', 'vendor/plain')")
+  const [socket] = sockets
+  process.kill(Number(readFileSync(process.env.IMP_PID)))
+  await until(() => sockets.size && !sockets.has(socket), 30_000)
+  await wait(1000)
+  await use('10', 'web_search', { query: 'birds' })
+  check('saved anyway, it gives way to the default at startup', asks.at(-1).model === main)
   out({ done: true })
   process.exit(0)
 }

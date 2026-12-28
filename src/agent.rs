@@ -254,6 +254,8 @@ struct Handle {
 #[derive(Default)]
 struct Running {
     control: Option<TurnControl>,
+    /// Who the turn answers: only their messages steer it, and anyone else's gets a reply of its own.
+    author: Option<String>,
     steers: Vec<PendingTurn>,
     /// A fresh-session retry still owes the same Discord reply.
     web_budget: Arc<web::Budget>,
@@ -289,11 +291,12 @@ pub async fn backup(app: &Arc<App>, store: &SessionStore) -> Result<Option<(Nano
         Model::OpenAi(model) => format!("openai/{model}"),
         Model::OpenRouter(_) => return Ok(None),
     };
-    if !crate::tools::openrouter_has(&id).await.unwrap_or(false) {
+    let model = Model::OpenRouter(id.clone());
+    if !crate::llm::openrouter_models().await.is_ok_and(|listed| crate::llm::unusable(&model, &listed).is_none()) {
         crate::log(json!({ "event": "backup.unlisted", "model": id }));
         return Ok(None);
     }
-    let runtime = build(app, store, &Model::OpenRouter(id.clone())).await?;
+    let runtime = build(app, store, &model).await?;
     Ok(Some((runtime, id)))
 }
 
@@ -515,7 +518,7 @@ impl Agents {
         let handle = self.session(&session, channel);
         let control = {
             let mut running = handle.running.lock().expect("running lock");
-            let control = running.control.clone();
+            let control = running.control.clone().filter(|_| running.author.as_ref() == Some(&stored.author_id));
             if control.is_some() {
                 running.steers.push(turn.clone());
             }
@@ -850,10 +853,18 @@ impl Agents {
         let web_budget = Arc::clone(&running.lock().expect("running lock").web_budget);
         let state = self.app.begin(session, (guild, channel), request, form.map(|(_, asker)| asker), web_budget).map_err(|error| error.to_string())?;
         let mut seen = Seen::default();
+        let author = match form {
+            Some((_, asker)) => Some(asker.to_string()),
+            None => self.app.db().author(&turn.guild_id, &request.to_string()).await.ok().flatten().map(|author| author.author_id),
+        };
         let outcome = async {
             let prompt = input(&turn.prompt, &turn.images);
             let started = agent.prompt(PromptRequest::new(prompt).request_id(key)).await.map_err(|error| error.to_string())?;
-            running.lock().expect("running lock").control = Some(started.control());
+            {
+                let mut running = running.lock().expect("running lock");
+                running.author = author;
+                running.control = Some(started.control());
+            }
 
             let mut result = std::pin::pin!(started.result());
             let result = loop {

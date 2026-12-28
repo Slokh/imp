@@ -9,7 +9,7 @@ It's for people who run a server and want an assistant that belongs to the group
 A member of a group chat has to do a few things a general chatbot doesn't:
 
 - **Know the room.** imp archives every message it can see in Postgres with full-text search, back to the start of each channel, and catches up on what it missed each time it starts. The model reads that archive through tools instead of only seeing what was said to it.
-- **Hold a conversation.** Each reply chain is one durable session. A top-level message starts it, with the channel's recent messages as context, and every reply under it, from anyone, continues it. A follow-up sent while imp is still working steers the running turn instead of starting a second answer.
+- **Hold a conversation.** Each reply chain is one durable session. A top-level message starts it, with the channel's recent messages as context, and every reply under it, from anyone, continues it. A follow-up from the same person while imp is still working steers the running turn instead of starting a second answer; anyone else's message waits for its own reply.
 - **Keep private things private.** Every tool that returns server content returns only channels that everyone who can read the current channel can also read, so a reply never carries a private channel's content to a wider audience. Archive SQL enforces the same rule in Postgres.
 - **Survive restarts.** Turns are journaled in Postgres. After a crash or deploy, an unfinished turn resumes and its reply is posted exactly once.
 - **Stay contained.** The model's workspace is virtual: a file system per session, stored in Postgres, with an in-process shell. It runs no programs, has no network and can't see the host's files or environment. Links it downloads must resolve only to public addresses.
@@ -23,13 +23,13 @@ Discord gateway event
   -> saved to Postgres (full-text indexed)
   -> mentions or replies to imp: a turn in that reply chain's session
        - messages sent since the session's last turn come along as context
-       - a reply in the same chain sent while a turn runs steers it
+       - a reply in the same chain sent while a turn runs steers it if the same person wrote it, and otherwise waits its turn
   -> nanocode runs the turn: Code Mode, the session's workspace, imp's tools
   -> the reply, with any files, is posted as a reply to the message
 ```
 
 - **Discord.** imp talks to the gateway and REST API with nanocode's own HTTP and WebSocket clients on nanocode's executor. [twilight-model](https://crates.io/crates/twilight-model) supplies the Discord types and permission math.
-- **Models.** `IMP_MODEL` picks the main model, and each family runs on its own provider: Claude on the Anthropic Messages API, Gemini on Google's API, GPT on OpenAI's API, and any other `vendor/name` id through OpenRouter. A Gemini or GPT model without its own key also goes through OpenRouter. If the provider refuses a turn, it reruns on `IMP_FALLBACK_MODEL`, a model from another family. The maintainer can switch the main model from Discord with `switch_model`; the choice is saved and imp restarts to load it.
+- **Models.** `IMP_MODEL` picks the main model, and each family runs on its own provider: Claude on the Anthropic Messages API, Gemini on Google's API, GPT on OpenAI's API, and any other `vendor/name` id through OpenRouter. A Gemini or GPT model without its own key also goes through OpenRouter. If the provider refuses a turn, it reruns on `IMP_FALLBACK_MODEL`, a model from another family. The maintainer can switch the main model from Discord with `switch_model`; the choice is saved and imp restarts to load it. A model that doesn't support tools is refused, and a saved one that no longer works gives way to `IMP_MODEL` at startup.
 - **Web.** `web_search` and `read_page` ask the main model once, with its provider's own web tools, and return a short answer with sources, so whole pages never enter the conversation. Claude uses Anthropic's web search and web fetch, and Gemini uses Google Search grounding and URL context. OpenAI and OpenRouter have no separate fetch tool, so both calls use their web search.
 - **Long questions over history.** `discord_ask` splits a long stretch of the archive into chunks that readers on the main model go through in parallel, and returns findings with the message IDs they rest on.
 - **Paid APIs.** With Mercator connected, the `mercator` tool reaches paid outside APIs (scrapers, transcription, data). Searching and describing are free. A run quotes its price first and pays only within the per-run, per-reply and per-day caps.
@@ -180,6 +180,7 @@ MODE=imprints tests/smoke/run.sh  # publish, open, serve, update and moderate
 MODE=activity tests/smoke/run.sh  # publishing, launching and shared Activity state
 MODE=isolation tests/smoke/run.sh # two servers side by side, each keeping to its own
 MODE=gate tests/smoke/run.sh      # a new server waiting for approval, and one imp is removed from
+MODE=turns tests/smoke/run.sh     # two people in one reply chain, blank web searches, and models without tools
 ```
 
 ## License

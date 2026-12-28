@@ -126,6 +126,15 @@ async fn save_channels(app: &App, event: &DispatchEvent, created: Option<discord
     }
 }
 
+/// The saved model, unless imp can't run on it. When OpenRouter's list can't be read the choice stands.
+fn saved_model(config: &Config, saved: &str, listed: Result<Value, String>) -> Result<config::Model, String> {
+    let model = config.resolve(saved)?;
+    match listed.ok().and_then(|listed| llm::unusable(&model, &listed)) {
+        Some(why) => Err(why),
+        None => Ok(model),
+    }
+}
+
 async fn run() -> Result<(), String> {
     let mut config = Config::load(|name| std::env::var(name).ok())?;
     let (sql, options) = postgres::app(&config.database_url).await?;
@@ -137,7 +146,7 @@ async fn run() -> Result<(), String> {
     }
     // The maintainer can switch the model from Discord (`switch_model`); it holds across restarts.
     if let Some(saved) = db.setting("model").await?.filter(|saved| !saved.trim().is_empty()) {
-        match config.resolve(&saved) {
+        match saved_model(&config, &saved, llm::openrouter_models().await) {
             Ok(model) => config.model = model,
             Err(error) => log(json!({ "event": "model.unusable", "model": saved, "error": error })),
         }
@@ -268,4 +277,23 @@ async fn run() -> Result<(), String> {
     }
 
     gateway.await.map_err(|error| error.to_string())?
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_saved_model_holds_unless_it_is_known_not_to_work() {
+        let config = Config::load(|name| {
+            matches!(name, "ANTHROPIC_API_KEY" | "DATABASE_URL" | "DISCORD_TOKEN" | "IMP_MAINTAINER" | "OPENROUTER_API_KEY").then(|| "1".to_owned())
+        })
+        .unwrap();
+        let listed =
+            || Ok(json!({ "data": [{ "id": "vendor/tools", "supported_parameters": ["tools"] }, { "id": "vendor/plain", "supported_parameters": ["stop"] }] }));
+        assert_eq!(saved_model(&config, "vendor/tools", listed()).unwrap().id(), "vendor/tools");
+        assert!(saved_model(&config, "vendor/plain", listed()).is_err());
+        assert!(saved_model(&config, "vendor/gone", listed()).is_err());
+        assert_eq!(saved_model(&config, "vendor/tools", Err("timed out".into())).unwrap().id(), "vendor/tools");
+    }
 }

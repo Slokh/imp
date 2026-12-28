@@ -82,6 +82,14 @@ jobs:
         run: |
           createdb -h localhost -U postgres -O imp imp_gate
           tests/smoke/run.sh
+      - name: Answer two people at once, and refuse a model without tools
+        env:
+          MODE: turns
+          DATABASE_URL: postgres://imp:imp@localhost:5432/imp_turns
+          PGPASSWORD: imp
+        run: |
+          createdb -h localhost -U postgres -O imp imp_turns
+          tests/smoke/run.sh
 
   image:
     runs-on: ubuntu-latest

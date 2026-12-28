@@ -1814,15 +1814,17 @@ async fn switch_model(app: &App, turn: &Turn, input: &Value) -> Result<Value, St
     let saved = if wanted == "default" {
         String::new()
     } else {
-        match app.config.resolve(wanted)? {
-            crate::config::Model::OpenRouter(id) => {
-                if !openrouter_has(&id).await? {
-                    return Err(format!("OpenRouter has no model {id}; look up its exact id"));
+        let model = app.config.resolve(wanted)?;
+        match crate::llm::openrouter_models().await {
+            Ok(listed) => {
+                if let Some(why) = crate::llm::unusable(&model, &listed) {
+                    return Err(why);
                 }
-                id
             }
-            model => model.id().to_owned(),
+            Err(error) if matches!(model, crate::config::Model::OpenRouter(_)) => return Err(error),
+            Err(_) => {}
         }
+        model.id().to_owned()
     };
     app.db().save_setting("model", &saved).await?;
     app.restart.store(true, std::sync::atomic::Ordering::SeqCst);
@@ -1842,12 +1844,6 @@ async fn by_admin(app: &App, turn: &Turn) -> bool {
         Some(user) => app.admin(turn.guild, user).await,
         None => false,
     }
-}
-
-/// Whether OpenRouter lists a model id, so a typo can't leave imp on a model that fails every turn.
-pub(crate) async fn openrouter_has(id: &str) -> Result<bool, String> {
-    let listed = crate::llm::openrouter_models().await?;
-    Ok(listed["data"].as_array().is_some_and(|models| models.iter().any(|model| model["id"].as_str() == Some(id))))
 }
 
 async fn debug(app: &App, turn: &Turn, input: &Value) -> Result<Value, String> {

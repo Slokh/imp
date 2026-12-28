@@ -50,20 +50,32 @@ impl Reply {
     }
 }
 
-/// Asks the main model once and returns its text, the pages it rests on and what it cost.
+/// Asks the main model and returns its text, the pages it rests on and what it cost. A web search
+/// that comes back blank is asked once more.
 pub async fn ask(config: &Config, ask: Ask<'_>) -> Result<Reply, String> {
-    let client = Client::builder().build().map_err(|error| error.to_string())?;
-    let (model, reply) = match &config.model {
-        Model::Claude(model) => (model.as_str().to_owned(), claude(config, &client, model.as_str(), &ask).await?),
-        Model::ClaudeId(model) => (model.clone(), claude(config, &client, model, &ask).await?),
-        Model::Gemini(model) => (model.clone(), gemini(config, &client, model, &ask).await?),
-        Model::OpenAi(model) => (model.clone(), openai(config, &client, model, &ask).await?),
-        Model::OpenRouter(model) => (model.clone(), openrouter(config, &client, model, &ask).await?),
-    };
-    crate::log(json!({ "event": "llm.call", "model": model, "search": ask.web.as_ref().map(|web| matches!(web, Web::Search { .. })), "cost": reply.cost }));
+    let mut reply = ask_once(config, &ask).await?;
+    if reply.text.trim().is_empty() && matches!(ask.web, Some(Web::Search { .. })) {
+        crate::log(json!({ "event": "web_search.blank" }));
+        let spent = reply.cost;
+        reply = ask_once(config, &ask).await?;
+        reply.cost += spent;
+    }
     if reply.text.trim().is_empty() {
         return Err("the model returned no text".into());
     }
+    Ok(reply)
+}
+
+async fn ask_once(config: &Config, ask: &Ask<'_>) -> Result<Reply, String> {
+    let client = Client::builder().build().map_err(|error| error.to_string())?;
+    let (model, reply) = match &config.model {
+        Model::Claude(model) => (model.as_str().to_owned(), claude(config, &client, model.as_str(), ask).await?),
+        Model::ClaudeId(model) => (model.clone(), claude(config, &client, model, ask).await?),
+        Model::Gemini(model) => (model.clone(), gemini(config, &client, model, ask).await?),
+        Model::OpenAi(model) => (model.clone(), openai(config, &client, model, ask).await?),
+        Model::OpenRouter(model) => (model.clone(), openrouter(config, &client, model, ask).await?),
+    };
+    crate::log(json!({ "event": "llm.call", "model": model, "search": ask.web.as_ref().map(|web| matches!(web, Web::Search { .. })), "cost": reply.cost }));
     Ok(reply)
 }
 
@@ -342,14 +354,35 @@ impl Usage {
     }
 }
 
-/// OpenRouter's public model list.
+/// OpenRouter's public model list, never an empty one.
 pub async fn openrouter_models() -> Result<Value, String> {
+    let url = std::env::var("IMP_OPENROUTER_MODELS_URL").unwrap_or_else(|_| OPENROUTER_MODELS.to_owned());
     let client = Client::builder().build().map_err(|error| error.to_string())?;
-    let response = nanocode_executor::timeout(Duration::from_secs(20), client.get(OPENROUTER_MODELS).send())
-        .await
-        .map_err(|_| "OpenRouter's model list timed out")?
-        .map_err(|error| error.to_string())?;
-    serde_json::from_str(&response.text().await.map_err(|error| error.to_string())?).map_err(|error| error.to_string())
+    let (status, body) = nanocode_executor::timeout(Duration::from_secs(20), async {
+        let response = client.get(&url).send().await.map_err(|error| error.to_string())?;
+        let status = response.status();
+        Ok::<_, String>((status, response.text().await.map_err(|error| error.to_string())?))
+    })
+    .await
+    .map_err(|_| "OpenRouter's model list timed out")??;
+    let listed: Value = serde_json::from_str(&body).map_err(|error| error.to_string())?;
+    match listed["data"].as_array() {
+        Some(models) if status.is_success() && !models.is_empty() => Ok(listed),
+        _ => Err(format!("OpenRouter's model list came back without models (HTTP {status})")),
+    }
+}
+
+/// Why imp can't run on a model, going by OpenRouter's list: every turn needs tools, and switching
+/// back is one. A model on its own provider's API may be missing from the list.
+pub fn unusable(model: &Model, listed: &Value) -> Option<String> {
+    let id = openrouter_id(model.id());
+    match listed["data"].as_array().into_iter().flatten().find(|known| known["id"] == id.as_str()) {
+        Some(known) => {
+            let no_tools = known["supported_parameters"].as_array().is_some_and(|supported| !supported.iter().any(|name| name == "tools"));
+            no_tools.then(|| format!("{id} doesn't support tools, which imp needs for every reply; pick a model that does"))
+        }
+        None => matches!(model, Model::OpenRouter(_)).then(|| format!("OpenRouter has no model {id}; look up its exact id")),
+    }
 }
 
 /// Loads every model's list price from OpenRouter, once; false when it couldn't.
@@ -480,6 +513,23 @@ pub fn route(model: Model, gemini_key: bool, openai_key: bool) -> Model {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_model_needs_tools_and_a_place_on_openrouters_list() {
+        let listed = json!({ "data": [
+            { "id": "vendor/tools", "supported_parameters": ["max_tokens", "tools"] },
+            { "id": "vendor/plain", "supported_parameters": ["max_tokens"] },
+            { "id": "vendor/unsaid" },
+            { "id": "google/gemini-plain", "supported_parameters": [] },
+        ] });
+        let why = |model: Model| unusable(&model, &listed);
+        assert_eq!(why(Model::OpenRouter("vendor/tools".into())), None);
+        assert_eq!(why(Model::OpenRouter("vendor/unsaid".into())), None);
+        assert!(why(Model::OpenRouter("vendor/plain".into())).unwrap().contains("doesn't support tools"));
+        assert!(why(Model::OpenRouter("vendor/typo".into())).unwrap().contains("no model vendor/typo"));
+        assert!(why(Model::Gemini("gemini-plain".into())).unwrap().contains("doesn't support tools"));
+        assert_eq!(why(Model::Gemini("gemini-new".into())), None);
+    }
 
     #[test]
     fn routes_each_model_to_its_own_provider() {
