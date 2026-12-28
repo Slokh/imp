@@ -388,9 +388,15 @@ impl Cache {
         let roles: Vec<(TwilightId<RoleMarker>, Permissions)> =
             user_roles.iter().filter_map(|role| guild.roles.get(role)).map(|role| (role.id, role.permissions)).collect();
         let overwrites: &[PermissionOverwrite] = base.permission_overwrites.as_deref().unwrap_or(&[]);
+        // The calculator drops every text permission from a voice channel, so its chat is worked out as
+        // a kind that keeps them all. Discord shows that chat only to people who can connect.
+        let (kind, wanted) = match base.kind {
+            ChannelType::GuildVoice | ChannelType::GuildStageVoice => (ChannelType::GuildCategory, wanted | Permissions::CONNECT),
+            kind => (kind, wanted),
+        };
         PermissionCalculator::new(TwilightId::<GuildMarker>::new(guild.id), TwilightId::<UserMarker>::new(user_id), everyone, &roles)
             .owner_id(TwilightId::new(guild.owner))
-            .in_channel(base.kind, overwrites)
+            .in_channel(kind, overwrites)
             .contains(wanted)
     }
 
@@ -748,6 +754,25 @@ mod tests {
             my_name: "imp".into(),
             guilds: HashMap::from([(GUILD, guild)]),
             channel_guild: HashMap::from([(GENERAL, GUILD), (MODS, GUILD)]),
+        }
+    }
+
+    #[test]
+    fn a_voice_channels_chat_is_open_to_whoever_can_connect() {
+        for kind in [ChannelType::GuildVoice, ChannelType::GuildStageVoice] {
+            let mut cache = cache(true);
+            let guild = cache.guilds.get_mut(&GUILD).unwrap();
+            guild.channels.get_mut(&MODS).unwrap().kind = kind;
+            guild.roles.insert(GUILD, role(GUILD, READABLE | Permissions::SEND_MESSAGES));
+            let guild = cache.guild(GUILD).unwrap();
+            assert!(!cache.can_read(guild, MODS, 5), "seeing the channel is not enough");
+
+            let guild = cache.guilds.get_mut(&GUILD).unwrap();
+            guild.roles.insert(MOD_ROLE, role(MOD_ROLE, Permissions::CONNECT));
+            let guild = cache.guild(GUILD).unwrap();
+            assert!(cache.can_read(guild, MODS, 5) && cache.can_post(guild, MODS, 5));
+            assert!(!cache.can_read(guild, MODS, 100), "hidden from everyone else");
+            assert!(cache.readable_by_me(guild).contains(&MODS));
         }
     }
 
