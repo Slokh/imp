@@ -4,7 +4,7 @@
 # MODE=buttons checks the Apps menu, buttons, polls and events, and MODE=hangout joining a conversation unasked, with canned model
 # replies instead, which need no key and cost nothing.
 # MODE=imprints checks publishing and serving, MODE=activity launching, sharing and shared state, and MODE=isolation that two servers
-# keep their data, Imprints and settings to themselves. MODE=gate approves a server and leaves it. These use canned replies too.
+# keep their data, Imprints and settings to themselves. MODE=gate approves a server, restarts imp while it reads it, and leaves it. These use canned replies too.
 set -euo pipefail
 mode=${MODE:-}
 cd "$(dirname "$0")"
@@ -18,6 +18,7 @@ fi
 if [ "$mode" = activity ]; then
   export IMP_ACTIVITY_GUILD=1 IMP_DISCORD_CLIENT_SECRET=activity-fixture
 fi
+export IMP_PID=$data/imp.pid
 PORT=$port node fake-discord.mjs > "$data/discord.log" &
 fake=$!
 sleep 1
@@ -37,12 +38,16 @@ psql "$DATABASE_URL" -qc "CREATE SCHEMA IF NOT EXISTS imp;
 if [ "$mode" = isolation ]; then
   psql "$DATABASE_URL" -qc "INSERT INTO imp.servers (guild_id, approved) VALUES ('2', true)"
 fi
-DISCORD_TOKEN=test IMP_DISCORD_API="http://127.0.0.1:$port" IMP_DISCORD_GATEWAY="ws://127.0.0.1:$port" \
-  "${CARGO_TARGET_DIR:-../../target}/debug/imp" > "$data/imp.log" 2>&1 &
-imp=$!
+# As in production, imp starts again when it stops.
+export DISCORD_TOKEN=test IMP_DISCORD_API="http://127.0.0.1:$port" IMP_DISCORD_GATEWAY="ws://127.0.0.1:$port"
+while kill -0 $fake 2>/dev/null; do
+  "${CARGO_TARGET_DIR:-../../target}/debug/imp" >> "$data/imp.log" 2>&1 &
+  echo $! > "$IMP_PID"
+  wait $! || sleep 1
+done &
 status=0
 wait $fake || status=$?
-kill $imp 2>/dev/null || true
+kill "$(cat "$IMP_PID")" 2>/dev/null || true
 cat "$data/discord.log"
 grep -E 'turn\.|server\.|hangout\.|action\.|awaited\.|announced|commands\.|fatal|unreadable' "$data/imp.log" || true
 exit $status

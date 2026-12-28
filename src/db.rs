@@ -133,8 +133,8 @@ const SCHEMA: &[&str] = &[
        tools TEXT
      )",
     "CREATE TABLE IF NOT EXISTS channels (id TEXT PRIMARY KEY, guild_id TEXT NOT NULL, name TEXT NOT NULL, kind TEXT NOT NULL, parent_id TEXT)",
-    // Everything a channel had before this time (ms) is archived (archive.rs).
-    "ALTER TABLE channels ADD COLUMN IF NOT EXISTS read_to BIGINT",
+    // Everything a channel had before this time (ms), back to its start, is archived (archive.rs).
+    "ALTER TABLE channels ADD COLUMN IF NOT EXISTS archived_to BIGINT",
     "DO $$ BEGIN CREATE ROLE imp_reader NOLOGIN NOBYPASSRLS; EXCEPTION WHEN duplicate_object OR unique_violation THEN NULL; END $$",
     "GRANT imp_reader TO CURRENT_USER",
     "CREATE SCHEMA IF NOT EXISTS discord",
@@ -606,13 +606,13 @@ impl Db {
     /// How far each channel of a server is archived.
     pub async fn read_marks(&self, guild: &str) -> Result<std::collections::HashMap<String, i64>> {
         let rows = self
-            .query(SqlAccess::Read, "imp.read_marks", "SELECT id, read_to::text FROM channels WHERE guild_id = $1 AND read_to IS NOT NULL", &[guild])
+            .query(SqlAccess::Read, "imp.read_marks", "SELECT id, archived_to::text FROM channels WHERE guild_id = $1 AND archived_to IS NOT NULL", &[guild])
             .await?;
         Ok(rows.iter().map(|row| (text(row, 0), number(row, 1).unwrap_or_default())).collect())
     }
 
     pub async fn mark_read(&self, guild: &str, channel: &str, to: i64) -> Result<()> {
-        let sql = "UPDATE channels SET read_to = $3::bigint WHERE guild_id = $1 AND id = $2";
+        let sql = "UPDATE channels SET archived_to = $3::bigint WHERE guild_id = $1 AND id = $2";
         self.query(SqlAccess::Write, "imp.mark_read", sql, &[guild, channel, &to.to_string()]).await.map(drop)
     }
 

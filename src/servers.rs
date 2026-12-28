@@ -114,7 +114,7 @@ pub async fn pressed(used: &Used<'_>, content: &str, button: &str) {
     }
     let id = guild.to_string();
     let (done, said, refused) = match action {
-        "approve" => (app.db().approve_server(&id).await, "Approved. I'm reading its last 90 days now.", "I'm not in that server any more."),
+        "approve" => (app.db().approve_server(&id).await, "Approved. I'm reading its history now.", "I'm not in that server any more."),
         "forget" => (app.db().expire_server(&id).await, "Deleting it all now.", "I'm back in that server, or its data is already gone."),
         _ => return,
     };

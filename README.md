@@ -8,7 +8,7 @@ It's for people who run a server and want an assistant that belongs to the group
 
 A member of a group chat has to do a few things a general chatbot doesn't:
 
-- **Know the room.** imp archives every message it can see in Postgres with full-text search, starting with the last 90 days when it joins, and catches up on what it missed each time it starts. The model reads that archive through tools instead of only seeing what was said to it.
+- **Know the room.** imp archives every message it can see in Postgres with full-text search, back to the start of each channel, and catches up on what it missed each time it starts. The model reads that archive through tools instead of only seeing what was said to it.
 - **Hold a conversation.** Each reply chain is one durable session. A top-level message starts it, with the channel's recent messages as context, and every reply under it, from anyone, continues it. A follow-up sent while imp is still working steers the running turn instead of starting a second answer.
 - **Keep private things private.** Every tool that returns server content returns only channels that everyone who can read the current channel can also read, so a reply never carries a private channel's content to a wider audience. Archive SQL enforces the same rule in Postgres.
 - **Survive restarts.** Turns are journaled in Postgres. After a crash or deploy, an unfinished turn resumes and its reply is posted exactly once.
@@ -63,7 +63,7 @@ The maintainer is `IMP_MAINTAINER` (a Discord user ID), in every server. A serve
 | Who | What |
 | --- | --- |
 | Server admins | `/imp address` and `/imp delete`, imp's nickname, turning `ambient` off, other people's boundaries and sensitive memories, and Change and Cancel on anyone's event or schedule (moderators too) |
-| The maintainer only | Approving servers, `switch_model`, turning `ambient` on, imp's picture, banner, About Me, status and emoji (they show in every server), `/imp reset`, `/imp history`, deleting another server's Imprints and closing feedback |
+| The maintainer only | Approving servers, `switch_model`, turning `ambient` on, imp's picture, banner, About Me, status and emoji (they show in every server), `/imp reset`, deleting another server's Imprints and closing feedback |
 
 ## Setup
 
@@ -82,7 +82,7 @@ The maintainer is `IMP_MAINTAINER` (a Discord user ID), in every server. A serve
 cargo run --release
 ```
 
-New messages are archived while imp runs, and each start catches up on messages it missed, up to 90 days back. `/imp history`, which only the maintainer can use, reads the channel it's used in, with its threads, back to the start.
+New messages are archived while imp runs, and each start catches up on messages it missed. The first time it sees a channel or a public thread it reads it back to its start, which takes about a second for every 100 messages; it answers meanwhile. A read cut short by a restart starts over.
 
 With Docker on any Linux machine:
 

@@ -1,4 +1,5 @@
 import { execFileSync } from 'node:child_process'
+import { readFileSync } from 'node:fs'
 import http from 'node:http'
 import { isDeepStrictEqual } from 'node:util'
 import { WebSocketServer } from 'ws'
@@ -69,6 +70,9 @@ const opened = []
 /// What was said before imp came, newest first, and threads that are over.
 const past = []
 const archived = []
+/// The channels whose messages were read, a page each, and what happens instead of answering one that isn't the newest.
+const pages = []
+let paging = null
 const deferred = []
 // Discord makes the Activity's launch command itself, and refuses an update without it.
 const commands = [{ id: '901', name: 'launch', type: 4, handler: 2 }]
@@ -138,6 +142,8 @@ const server = http.createServer((request, response) => {
     if (request.method === 'GET' && url.includes('/threads/archived')) return json(response, { threads: url.startsWith('/channels/20/') ? archived : [], members: [], has_more: false })
     if (request.method === 'GET' && url.includes('/messages')) {
       const before = new URL(url, 'http://discord').searchParams.get('before')
+      pages.push(url.split('/')[2])
+      if (before && paging?.()) return
       return json(response, past.filter((one) => one.channel_id === url.split('/')[2] && (!before || BigInt(one.id) < BigInt(before))).slice(0, 100))
     }
     // A direct message goes to channel 70, whoever it is for.
@@ -226,6 +232,7 @@ const empty = (response) => {
 const ready = () => ({ v: 10, user: { ...bot, verified: true, mfa_enabled: false, flags: 0 }, guilds: guilds.map(({ id }) => ({ id, unavailable: true })), session_id: 'sess', resume_gateway_url: 'ws://127.0.0.1:' + port, application: { id: '900', flags: 0 } })
 const sockets = new Set()
 let dispatchAll = null
+let scripted = false
 let seq = 0
 const wss = new WebSocketServer({ server })
 wss.on('connection', (socket) => {
@@ -249,7 +256,9 @@ wss.on('connection', (socket) => {
     out({ gateway: 'identify', intents: frame.d.intents })
     dispatch('READY', ready())
     for (const one of guilds) dispatch('GUILD_CREATE', one)
-    script(dispatch)
+    // MODE=gate restarts imp, and goes on from there.
+    if (!scripted) script(dispatch)
+    scripted = true
   })
   socket.on('close', () => sockets.delete(socket))
 })
@@ -263,7 +272,7 @@ async function script(dispatch) {
   if (mode === 'imprints') return imprints(dispatch)
   if (mode === 'activity') return activity(dispatch)
   if (mode === 'isolation') return isolation(dispatch)
-  if (mode === 'gate') return gate(dispatch)
+  if (mode === 'gate') return gate()
   dispatch('MESSAGE_CREATE', message('1001', '10', alex, 'board game night moved to thursday 8pm at my place'))
   dispatch('MESSAGE_CREATE', message('1002', '11', sam, 'mods only: we are banning the spam bot account tomorrow'))
   dispatch('MESSAGE_CREATE', message('1003', '10', sam, 'nice, I will bring snacks'))
@@ -1157,7 +1166,8 @@ async function isolation(dispatch) {
 }
 
 // MODE=gate: imp is added to a second server, approved there, and removed again.
-async function gate(dispatch) {
+async function gate() {
+  const dispatch = (t, d) => dispatchAll(t, d)
   const sql = (query) => execFileSync('psql', [process.env.DATABASE_URL, '-v', 'ON_ERROR_STOP=1', '-Atqc', query]).toString().trim()
   const count = (table, column = 'guild_id') => Number(sql('SELECT count(*) FROM imp.' + table + ' WHERE ' + column + " = '2'"))
   const direct = () => sent.filter((payload) => payload.channel_id === '70')
@@ -1198,16 +1208,42 @@ async function gate(dispatch) {
   check('nor do commands work', (await slashIn('2', '20')(dispatch, kim, 'address', ['name', 'early'])).includes('approve') && !count('imprint_servers', 'guild'))
 
   check('only the maintainer approves', (await press(alex, asking)).type === 4 && sql("SELECT approved FROM imp.servers WHERE guild_id = '2'") === 'f')
+  // Its busiest channel has a mark from when reads stopped early, which says nothing about its start.
+  sql("ALTER TABLE imp.channels ADD COLUMN IF NOT EXISTS read_to BIGINT; INSERT INTO imp.channels (id, guild_id, name, kind, read_to) VALUES ('20', '2', 'general', 'text', " + Date.now() + ')')
+  // The first read never gets its second page.
+  let stuck = false
+  paging = () => stuck = true
   const approved = await press(owner, asking)
   check('approving takes the button away', approved.type === 7 && approved.data.content.includes('Approved') && !approved.data.components.length)
-  await until(() => sql("SELECT count(*) FROM imp.channels WHERE guild_id = '2' AND read_to IS NOT NULL") >= 3, 15_000)
-  check('then the last 90 days are read', count('messages') === 151 && sql("SELECT count(*) FROM imp.messages WHERE content LIKE 'ancient%'") === '0')
+  const live = (content) => {
+    const said = message(idAt(0), '20', alex, content, { timestamp: new Date().toISOString().replace('Z', '000+00:00') })
+    past.unshift(said)
+    return said
+  }
+  const marked = () => Number(sql("SELECT count(*) FROM imp.channels WHERE guild_id = '2' AND archived_to IS NOT NULL"))
+  await until(() => stuck, 15_000)
+  dispatch('MESSAGE_CREATE', live('said during the first read'))
+  await until(() => count('messages') === 101, 5_000)
+  check('a read cut short is not marked as done', marked() === 0)
+  const [before] = sockets
+  process.kill(Number(readFileSync(process.env.IMP_PID, 'utf8')), 'SIGKILL')
+  live('said while imp was down')
+  let arrived = false
+  paging = () => {
+    if (!arrived) dispatch('MESSAGE_CREATE', live('said during the second read'))
+    arrived = true
+  }
+  await until(() => !sockets.has(before) && marked() === 4, 30_000)
+  check('a restart reads everything from the start, threads too', arrived && count('messages') === 165 && sql("SELECT count(*) FROM imp.messages WHERE content LIKE 'ancient%'") === '11')
 
-  check('only the maintainer reads a channel back to its start', (await slashIn('2', '20')(dispatch, kim, 'history')).includes('maintainer'))
-  await slashIn('2', '20')(dispatch, owner, 'history')
-  await until(() => direct().length === 2, 15_000)
-  const [told] = sent.splice(sent.indexOf(direct()[1]), 1)
-  check('and then it has everything, threads too', told.content.includes('saved 11 more') && count('messages') === 162)
+  paging = null
+  pages.length = 0
+  live('said between connections')
+  dispatch('READY', ready())
+  for (const one of guilds) dispatch('GUILD_CREATE', one)
+  await until(() => count('messages') === 166 && pages.includes('22'), 15_000)
+  await wait(500)
+  check('after that only what was missed is read: ' + pages, pages.filter((id) => id === '20').length === 1 && !pages.includes('26') && !pages.includes('27'))
 
   canary = 'walrus'
   const url = (await use('20', 'publish', { folder: 'toy', name: 'toy' })).posts.at(-1).components[0].components[0].url
