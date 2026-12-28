@@ -92,19 +92,7 @@ pub struct PendingTurn {
 
 pub type Result<T> = std::result::Result<T, String>;
 
-/// Empties a database from before rows named their server, once, so the tables below start fresh. Drop it when production has run it.
-const RESET: &str = "DO $$
-DECLARE app TEXT := current_schema();
-BEGIN
-  IF EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = app AND table_name = 'sessions' AND column_name = 'channel_id') THEN
-    DROP SCHEMA IF EXISTS discord, nanocode, workspaces CASCADE;
-    EXECUTE format('DROP SCHEMA %I CASCADE', app);
-    EXECUTE format('CREATE SCHEMA %I', app);
-  END IF;
-END $$";
-
 const SCHEMA: &[&str] = &[
-    RESET,
     "CREATE TABLE IF NOT EXISTS messages (
        id TEXT PRIMARY KEY,
        guild_id TEXT NOT NULL,
@@ -145,6 +133,8 @@ const SCHEMA: &[&str] = &[
        tools TEXT
      )",
     "CREATE TABLE IF NOT EXISTS channels (id TEXT PRIMARY KEY, guild_id TEXT NOT NULL, name TEXT NOT NULL, kind TEXT NOT NULL, parent_id TEXT)",
+    // Everything a channel had before this time (ms) is archived (archive.rs).
+    "ALTER TABLE channels ADD COLUMN IF NOT EXISTS read_to BIGINT",
     "DO $$ BEGIN CREATE ROLE imp_reader NOLOGIN NOBYPASSRLS; EXCEPTION WHEN duplicate_object OR unique_violation THEN NULL; END $$",
     "GRANT imp_reader TO CURRENT_USER",
     "CREATE SCHEMA IF NOT EXISTS discord",
@@ -162,6 +152,11 @@ const SCHEMA: &[&str] = &[
     // The whole bot's settings, then each server's own (ambient.rs reads both columns).
     "CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)",
     "CREATE TABLE IF NOT EXISTS servers (guild_id TEXT PRIMARY KEY, ambient TEXT NOT NULL DEFAULT '', ambient_paused TEXT NOT NULL DEFAULT '')",
+    // A server from before approval was needed keeps going; a new one waits for it (servers.rs).
+    "ALTER TABLE servers ADD COLUMN IF NOT EXISTS approved BOOLEAN NOT NULL DEFAULT true",
+    "ALTER TABLE servers ALTER COLUMN approved SET DEFAULT false",
+    // When imp was removed from it, until its data is deleted or imp is back.
+    "ALTER TABLE servers ADD COLUMN IF NOT EXISTS removed_at BIGINT",
     // discord.messages exposes sent_at as this expression, so discord_sql's time filters need indexes on it.
     "CREATE INDEX IF NOT EXISTS messages_author_sent ON messages (author_id, (to_timestamp(created_at / 1000.0)))",
     "CREATE INDEX IF NOT EXISTS messages_sent ON messages ((to_timestamp(created_at / 1000.0)))",
@@ -439,6 +434,57 @@ const SAVE: &str = "INSERT INTO messages (id, guild_id, channel_id, author_id, a
      ON CONFLICT (id) DO UPDATE SET content = excluded.content, attachments = excluded.attachments, author_name = excluded.author_name
      RETURNING (xmax = 0)::text";
 
+/// Everything kept for server $1. A session's states and owners are named after it, some with a suffix (":cells"), and
+/// a workspace is /imp/<channel>/<thread>.
+const DELETE_SERVER: &[&str] = &[
+    "UPDATE nanocode.records SET holder = NULL WHERE holder IN
+       (SELECT o.id FROM nanocode.owners o JOIN sessions s ON o.id = s.session OR starts_with(o.id, s.session || ':') WHERE s.guild_id = $1)",
+    "DELETE FROM nanocode.state_records WHERE state_id IN
+       (SELECT o.id FROM nanocode.states o JOIN sessions s ON o.id = s.session OR starts_with(o.id, s.session || ':') WHERE s.guild_id = $1)",
+    "DELETE FROM nanocode.states o USING sessions s WHERE s.guild_id = $1 AND (o.id = s.session OR starts_with(o.id, s.session || ':'))",
+    "DELETE FROM nanocode.owners o USING sessions s WHERE s.guild_id = $1 AND (o.id = s.session OR starts_with(o.id, s.session || ':'))",
+    "DELETE FROM workspaces.nanocode_workspace_refs WHERE split_part(workspace, '/', 3) IN
+       (SELECT id FROM channels WHERE guild_id = $1 UNION SELECT channel_id FROM turns WHERE guild_id = $1)",
+    "DELETE FROM workspaces.nanocode_workspace_entries WHERE split_part(workspace, '/', 3) IN
+       (SELECT id FROM channels WHERE guild_id = $1 UNION SELECT channel_id FROM turns WHERE guild_id = $1)",
+    "DELETE FROM workspaces.nanocode_workspace_heads WHERE split_part(workspace, '/', 3) IN
+       (SELECT id FROM channels WHERE guild_id = $1 UNION SELECT channel_id FROM turns WHERE guild_id = $1)",
+    "DELETE FROM messages WHERE guild_id = $1",
+    "DELETE FROM sessions WHERE guild_id = $1",
+    "DELETE FROM turns WHERE guild_id = $1",
+    "DELETE FROM channels WHERE guild_id = $1",
+    "DELETE FROM zones WHERE guild_id = $1",
+    "DELETE FROM schedules WHERE guild_id = $1",
+    "DELETE FROM feedback WHERE guild_id = $1",
+    "DELETE FROM generations WHERE guild_id = $1",
+    "DELETE FROM mercator_runs WHERE guild_id = $1",
+    "DELETE FROM store WHERE guild_id = $1",
+    "DELETE FROM chimes WHERE guild_id = $1",
+    "DELETE FROM memories WHERE guild_id = $1",
+    "DELETE FROM nicknames WHERE guild_id = $1",
+    "DELETE FROM boundaries WHERE guild_id = $1",
+    "DELETE FROM memory_uses WHERE guild_id = $1",
+    "DELETE FROM awaited WHERE guild_id = $1",
+    "DELETE FROM imprints WHERE guild = $1",
+    "DELETE FROM imprint_servers WHERE guild = $1",
+    "DELETE FROM servers WHERE guild_id = $1",
+];
+
+/// Marks what nothing uses any more with the time, as nanocode does, for SWEEP.
+const ORPHAN: &[&str] = &[
+    "UPDATE nanocode.records r SET orphaned = (extract(epoch FROM clock_timestamp()) * 1000)::bigint
+     WHERE holder IS NULL AND orphaned IS NULL AND NOT EXISTS (SELECT 1 FROM nanocode.state_records s WHERE s.record = r.id)",
+    "UPDATE workspaces.nanocode_workspace_blobs b SET orphaned = (extract(epoch FROM clock_timestamp()) * 1000)::bigint
+     WHERE orphaned IS NULL AND NOT EXISTS (SELECT 1 FROM workspaces.nanocode_workspace_refs f WHERE f.digest = b.digest)",
+];
+
+const SWEEP: &[&str] = &[
+    "DELETE FROM nanocode.records r WHERE holder IS NULL AND orphaned < (extract(epoch FROM now() - interval '1 day') * 1000)::bigint
+       AND NOT EXISTS (SELECT 1 FROM nanocode.state_records s WHERE s.record = r.id)",
+    "DELETE FROM workspaces.nanocode_workspace_blobs b WHERE orphaned < (extract(epoch FROM now() - interval '1 day') * 1000)::bigint
+       AND NOT EXISTS (SELECT 1 FROM workspaces.nanocode_workspace_refs f WHERE f.digest = b.digest)",
+];
+
 macro_rules! select {
     ($rest:literal) => {
         concat!("SELECT id, guild_id, channel_id, author_id, author_name, bot::text, content, attachments::text, reply_to, created_at::text ", $rest)
@@ -468,7 +514,6 @@ const ANCESTORS: &str = select!(
              WHERE messages.guild_id = $1 AND chain.depth < 1000)
            SELECT * FROM chain) chain ORDER BY depth"
 );
-const OLDEST: &str = select!("FROM messages WHERE guild_id = $1 AND channel_id = $2 ORDER BY messages.created_at ASC LIMIT 1");
 const RECENT: &str = select!(
     "FROM (SELECT * FROM messages WHERE guild_id = $1 AND channel_id = $2 AND created_at > $3::bigint AND created_at < $4::bigint
            ORDER BY created_at DESC LIMIT $5::bigint) recent ORDER BY recent.created_at ASC"
@@ -556,6 +601,19 @@ impl Db {
         .map(drop)
     }
 
+    /// How far each channel of a server is archived.
+    pub async fn read_marks(&self, guild: &str) -> Result<std::collections::HashMap<String, i64>> {
+        let rows = self
+            .query(SqlAccess::Read, "imp.read_marks", "SELECT id, read_to::text FROM channels WHERE guild_id = $1 AND read_to IS NOT NULL", &[guild])
+            .await?;
+        Ok(rows.iter().map(|row| (text(row, 0), number(row, 1).unwrap_or_default())).collect())
+    }
+
+    pub async fn mark_read(&self, guild: &str, channel: &str, to: i64) -> Result<()> {
+        let sql = "UPDATE channels SET read_to = $3::bigint WHERE guild_id = $1 AND id = $2";
+        self.query(SqlAccess::Write, "imp.mark_read", sql, &[guild, channel, &to.to_string()]).await.map(drop)
+    }
+
     pub(crate) async fn query(&self, access: SqlAccess, operation: &'static str, sql: &'static str, params: &[&str]) -> Result<Vec<SqlRow>> {
         let statement = [SqlStatement { params: params.to_vec(), sql }];
         let mut results = self.sql.run(access, operation, &statement).await.map_err(|error| error.to_string())?;
@@ -615,11 +673,6 @@ impl Db {
     pub async fn ancestors(&self, guild: &str, id: &str) -> Result<Vec<Message>> {
         let rows = self.query(SqlAccess::Read, "imp.ancestors", ANCESTORS, &[guild, id]).await?;
         rows.iter().map(to_message).collect()
-    }
-
-    pub async fn oldest(&self, guild: &str, channel_id: &str) -> Result<Option<Message>> {
-        let rows = self.query(SqlAccess::Read, "imp.oldest", OLDEST, &[guild, channel_id]).await?;
-        rows.first().map(to_message).transpose()
     }
 
     pub async fn recent(&self, guild: &str, channel_id: &str, after: Option<i64>, before: Option<i64>, limit: usize) -> Result<Vec<Message>> {
@@ -699,15 +752,63 @@ impl Db {
     }
 
     pub async fn save_ambient(&self, guild: &str, modes: &str, pauses: &str) -> Result<()> {
-        self.query(
-            SqlAccess::Write,
-            "imp.save_ambient",
-            "INSERT INTO servers (guild_id, ambient, ambient_paused) VALUES ($1, $2, $3)
-             ON CONFLICT (guild_id) DO UPDATE SET ambient = excluded.ambient, ambient_paused = excluded.ambient_paused",
-            &[guild, modes, pauses],
-        )
-        .await
-        .map(drop)
+        let sql = "UPDATE servers SET ambient = $2, ambient_paused = $3 WHERE guild_id = $1";
+        self.query(SqlAccess::Write, "imp.save_ambient", sql, &[guild, modes, pauses]).await.map(drop)
+    }
+
+    /// Notes that imp is in a server, and gives whether it is approved. None when imp doesn't know it.
+    pub async fn server_joined(&self, guild: &str) -> Result<Option<bool>> {
+        let sql = "UPDATE servers SET removed_at = NULL WHERE guild_id = $1 RETURNING approved::text";
+        let rows = self.query(SqlAccess::Write, "imp.server_joined", sql, &[guild]).await?;
+        Ok(rows.first().map(|row| text(row, 0) == "true"))
+    }
+
+    /// Keeps a server its maintainer was asked about.
+    pub async fn add_server(&self, guild: &str) -> Result<()> {
+        self.query(SqlAccess::Write, "imp.add_server", "INSERT INTO servers (guild_id) VALUES ($1) ON CONFLICT DO NOTHING", &[guild]).await.map(drop)
+    }
+
+    /// False when imp isn't in it any more.
+    pub async fn approve_server(&self, guild: &str) -> Result<bool> {
+        let sql = "UPDATE servers SET approved = true WHERE guild_id = $1 AND removed_at IS NULL RETURNING guild_id";
+        self.query(SqlAccess::Write, "imp.approve_server", sql, &[guild]).await.map(|rows| !rows.is_empty())
+    }
+
+    /// Notes that imp was removed from a server, and gives whether it was approved. None when that was known.
+    pub async fn server_left(&self, guild: &str, now: i64) -> Result<Option<bool>> {
+        let sql = "UPDATE servers SET removed_at = $2::bigint WHERE guild_id = $1 AND removed_at IS NULL RETURNING approved::text";
+        let rows = self.query(SqlAccess::Write, "imp.server_left", sql, &[guild, &now.to_string()]).await?;
+        Ok(rows.first().map(|row| text(row, 0) == "true"))
+    }
+
+    /// Makes a removed server's data due for deletion now. False when imp is back in it.
+    pub async fn expire_server(&self, guild: &str) -> Result<bool> {
+        let sql = "UPDATE servers SET removed_at = 0 WHERE guild_id = $1 AND removed_at IS NOT NULL RETURNING guild_id";
+        self.query(SqlAccess::Write, "imp.expire_server", sql, &[guild]).await.map(|rows| !rows.is_empty())
+    }
+
+    /// The servers imp was removed from before a time.
+    pub async fn removed_servers(&self, before: i64) -> Result<Vec<String>> {
+        let sql = "SELECT guild_id FROM servers WHERE removed_at < $1::bigint";
+        let rows = self.query(SqlAccess::Read, "imp.removed_servers", sql, &[&before.to_string()]).await?;
+        Ok(rows.iter().map(|row| text(row, 0)).collect())
+    }
+
+    /// Deletes everything imp keeps for a server: its sessions and workspaces, which nanocode stores, then its rows here.
+    pub async fn delete_server(&self, guild: &str) -> Result<()> {
+        let statements: Vec<_> = DELETE_SERVER
+            .iter()
+            .map(|&sql| SqlStatement { sql, params: vec![guild] })
+            .chain(ORPHAN.iter().map(|&sql| SqlStatement { sql, params: vec![] }))
+            .collect();
+        self.transaction("imp.delete_server", &statements).await.map(drop)
+    }
+
+    /// Drops session records and workspace files nothing has used for a day. Sessions share equal ones, so nanocode
+    /// wants the wait: one being written now may be about to use them.
+    pub async fn sweep(&self) -> Result<()> {
+        let statements: Vec<_> = SWEEP.iter().map(|&sql| SqlStatement { sql, params: vec![] }).collect();
+        self.transaction("imp.sweep", &statements).await.map(drop)
     }
 
     /// How often each custom emoji id appears in a server's messages since the given time (ms).
@@ -1797,6 +1898,63 @@ mod tests {
         Some(Db::open(sql, options).await.expect("schema"))
     }
 
+    /// Deleting a server leaves no row of its own in any table, and every row of the others.
+    async fn verify_deletion(db: &Db) {
+        let url = std::env::var("IMP_TEST_DATABASE_URL").unwrap();
+        crate::postgres::sessions(&url).await.unwrap();
+        crate::postgres::workspaces(&url).await.unwrap();
+        db.save_message(&Message { guild_id: "g2".into(), ..message("g2-1", "2001", "still here", 1) }).await.unwrap();
+        db.save_channel("test-1", "g1", "general", "text", None).await.unwrap();
+        db.save_channel("test-2", "g2", "general", "text", None).await.unwrap();
+        for sql in [
+            "INSERT INTO sessions (session, guild_id, seen_at) VALUES ('test-1:1', 'g1', 1), ('test-2:1', 'g2', 1)",
+            "INSERT INTO nanocode.states (id, revision, payload) VALUES ('test-1:1', '1', ''), ('test-1:1:cells', '1', ''), ('test-2:1', '1', '')",
+            "INSERT INTO nanocode.owners (id, owner, fence) VALUES ('test-1:1', 'o', 'f'), ('test-2:1', 'o', 'f')",
+            "INSERT INTO nanocode.records (key, value, holder) VALUES ('test-own', '', NULL), ('test-held', '', 'test-1:1'), ('test-shared', '', NULL)",
+            "INSERT INTO nanocode.state_records (record, state_id)
+             SELECT r.id, s.id FROM nanocode.records r JOIN nanocode.states s ON (r.key, s.id) IN (('test-own', 'test-1:1:cells'), ('test-shared', 'test-1:1'), ('test-shared', 'test-2:1'))",
+            "INSERT INTO workspaces.nanocode_workspace_heads (workspace, version, token) VALUES ('/imp/test-1/1', 1, 't'), ('/imp/test-2/1', 1, 't')",
+            "INSERT INTO workspaces.nanocode_workspace_blobs (digest, data) VALUES ('test-own', ''), ('test-shared', '')",
+            "INSERT INTO workspaces.nanocode_workspace_refs (digest, workspace) VALUES ('test-own', '/imp/test-1/1'), ('test-shared', '/imp/test-1/1'), ('test-shared', '/imp/test-2/1')",
+        ] {
+            db.query(SqlAccess::Write, "imp.test", sql, &[]).await.unwrap();
+        }
+        // Every table with a server's rows, and how many of them each server has.
+        let tables = "SELECT c.table_name, c.column_name,
+               (xpath('//n/text()', query_to_xml(format('SELECT count(*) AS n FROM %I WHERE %I = %L', c.table_name, c.column_name, 'g1'), false, true, '')))[1]::text,
+               (xpath('//n/text()', query_to_xml(format('SELECT count(*) AS n FROM %I WHERE %I = %L', c.table_name, c.column_name, 'g2'), false, true, '')))[1]::text
+             FROM information_schema.columns c JOIN information_schema.tables t USING (table_schema, table_name)
+             WHERE c.table_schema = current_schema() AND t.table_type = 'BASE TABLE' AND c.column_name IN ('guild_id', 'guild') ORDER BY 1";
+        let count = async || {
+            let rows = db.query(SqlAccess::Read, "imp.test", tables, &[]).await.unwrap();
+            rows.iter().map(|row| (text(row, 0), text(row, 2), text(row, 3))).collect::<Vec<_>>()
+        };
+        let before = count().await;
+        assert!(before.len() > 15 && before.iter().any(|(table, ours, _)| table == "memories" && ours != "0"), "{before:?}");
+        db.delete_server("g1").await.unwrap();
+        for ((table, ours, others), (_, _, had)) in count().await.iter().zip(&before) {
+            assert_eq!((ours.as_str(), others), ("0", had), "{table}");
+        }
+        let left = "SELECT string_agg(name, ' ' ORDER BY name) FROM (
+               SELECT 'state ' || id AS name FROM nanocode.states WHERE id LIKE 'test-%' UNION ALL SELECT 'owner ' || id FROM nanocode.owners WHERE id LIKE 'test-%'
+               UNION ALL SELECT 'record ' || key FROM nanocode.records WHERE key LIKE 'test-%' UNION ALL SELECT 'head ' || workspace FROM workspaces.nanocode_workspace_heads WHERE workspace LIKE '/imp/test-%'
+               UNION ALL SELECT 'blob ' || digest FROM workspaces.nanocode_workspace_blobs WHERE digest LIKE 'test-%') kept";
+        // Records and files wait a day before they go, unless something still uses them.
+        db.sweep().await.unwrap();
+        assert!(text(&db.query(SqlAccess::Read, "imp.test", left, &[]).await.unwrap()[0], 0).contains("record test-own"));
+        for sql in [
+            "UPDATE nanocode.records SET orphaned = 1 WHERE orphaned IS NOT NULL",
+            "UPDATE workspaces.nanocode_workspace_blobs SET orphaned = 1 WHERE orphaned IS NOT NULL",
+        ] {
+            db.query(SqlAccess::Write, "imp.test", sql, &[]).await.unwrap();
+        }
+        db.sweep().await.unwrap();
+        let kept = text(&db.query(SqlAccess::Read, "imp.test", left, &[]).await.unwrap()[0], 0);
+        assert_eq!(kept, "blob test-shared head /imp/test-2/1 owner test-2:1 record test-shared state test-2:1");
+        db.delete_server("g2").await.unwrap();
+        assert!(count().await.iter().all(|(_, ours, others)| ours == "0" && others == "0"));
+    }
+
     #[test]
     fn database_round_trip() {
         let runtime = nanocode_executor::Builder::new_current_thread().enable_all().build().unwrap();
@@ -2167,12 +2325,27 @@ mod tests {
 
             // Each server's settings are its own.
             let (one, two) = (("*:on", ""), ("5:react", "5:99"));
+            db.add_server("g2").await.unwrap();
             db.save_ambient("g1", one.0, one.1).await.unwrap();
             db.save_ambient("g2", two.0, two.1).await.unwrap();
             db.save_ambient("g1", "*:off", "").await.unwrap();
             let mut kept = db.servers().await.unwrap();
+            // The quota checks use a server of their own.
+            kept.retain(|(guild, _, _)| guild.len() == 2);
             kept.sort();
             assert_eq!(kept, [("g1".into(), "*:off".into(), String::new()), ("g2".into(), "5:react".into(), "5:99".into())]);
+
+            // A server waits for approval, and the last word on whether imp is in it is Discord's.
+            assert_eq!((db.server_joined("g2").await.unwrap(), db.server_joined("g3").await.unwrap()), (Some(false), None));
+            assert!(db.approve_server("g2").await.unwrap() && !db.approve_server("g3").await.unwrap());
+            assert!(!db.expire_server("g1").await.unwrap());
+            assert_eq!((db.server_left("g1", 5).await.unwrap(), db.server_left("g1", 6).await.unwrap()), (Some(true), None));
+            assert!(!db.approve_server("g1").await.unwrap());
+            assert_eq!((db.removed_servers(5).await.unwrap(), db.removed_servers(6).await.unwrap()), (vec![], vec!["g1".to_owned()]));
+            assert_eq!(db.server_joined("g1").await.unwrap(), Some(true));
+            assert!(db.removed_servers(i64::MAX).await.unwrap().is_empty());
+
+            verify_deletion(&db).await;
         });
     }
 }

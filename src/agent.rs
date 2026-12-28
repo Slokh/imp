@@ -1099,7 +1099,8 @@ impl Agents {
     async fn tick(self: &Arc<Self>) {
         let now = now();
         crate::awaited::tick(&self.app, now).await;
-        let guilds = self.app.cache().guild_ids();
+        crate::servers::tick(&self.app, now).await;
+        let guilds = self.app.active_ids();
         let due = match self.app.db().due_schedules(&guilds, now).await {
             Ok(due) => due,
             Err(error) => return crate::log(json!({ "event": "schedule.unread", "error": error })),
@@ -1399,16 +1400,15 @@ impl Agents {
         let place = {
             let cache = self.app.cache();
             let guild = cache.guild_of(channel);
-            let maintainer = guild.map(|guild| self.app.maintainer_of(guild));
-            let maintainer_name = guild.zip(maintainer).and_then(|(guild, id)| guild.member_name(id)).unwrap_or_default();
+            let maintainer = self.app.config.maintainer;
+            let maintainer_name = guild.and_then(|guild| guild.member_name(maintainer)).unwrap_or_default();
             format!(
-                "<place server=\"{}\" server_id=\"{}\" channel=\"#{}\" channel_id=\"{channel}\" you=\"{}\" maintainer=\"{}\" maintainer_id=\"{}\"/>",
+                "<place server=\"{}\" server_id=\"{}\" channel=\"#{}\" channel_id=\"{channel}\" you=\"{}\" maintainer=\"{}\" maintainer_id=\"{maintainer}\"/>",
                 text::escape(guild.map_or("", |guild| guild.name.as_str())),
                 guild.map_or(0, |guild| guild.id),
                 text::escape(guild.and_then(|guild| guild.channel_name(channel)).unwrap_or_default()),
                 text::escape(&cache.my_name),
                 text::escape(maintainer_name),
-                maintainer.unwrap_or_default(),
             )
         };
         let at = now();

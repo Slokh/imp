@@ -139,7 +139,6 @@ fn tools_read_messages_only_from_readable_channels() {
             (".message(", "message_in, or author for who wrote it"),
             (".recent(", "recent_in"),
             (".ancestors(", "message_in"),
-            (".oldest(", "recent_in"),
             (".guild_memories(", "memories"),
         ] {
             for (at, _) in source.match_indices(raw) {
@@ -345,10 +344,11 @@ fn tables(sql: &str) -> Vec<&str> {
 /// Everything imp keeps belongs to one server, so each query over a table with a guild_id says whose rows it means.
 #[test]
 fn queries_name_their_server() {
-    // The start-up loads, and the spend cap all servers share.
+    // The start-up loads, the servers whose data is due for deletion, and the spend cap all servers share.
     let every_server = [
         "SELECT guild_id, ambient, ambient_paused FROM servers",
         "SELECT thread, generation::text FROM generations",
+        "SELECT guild_id FROM servers WHERE removed_at < $1::bigint",
         "SELECT coalesce(sum(usd), 0)::text FROM mercator_runs WHERE created_at > $1::bigint",
     ];
     let source = fs::read_to_string(root().join("src/db.rs")).unwrap();

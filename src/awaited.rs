@@ -13,7 +13,7 @@ const COUNTING: i64 = 10 * 60_000;
 const PINGED: usize = 80;
 
 pub async fn tick(app: &App, now: i64) {
-    let guilds = app.cache().guild_ids();
+    let guilds = app.active_ids();
     let due = match app.db().due_awaited(&guilds, now).await {
         Ok(due) => due,
         Err(error) => return crate::log(json!({ "event": "awaited.unread", "error": error })),

@@ -8,7 +8,7 @@ It's for people who run a server and want an assistant that belongs to the group
 
 A member of a group chat has to do a few things a general chatbot doesn't:
 
-- **Know the room.** imp archives every message it can see in Postgres with full-text search, and catches up on what it missed each time it starts. The model reads that archive through tools instead of only seeing what was said to it.
+- **Know the room.** imp archives every message it can see in Postgres with full-text search, starting with the last 90 days when it joins, and catches up on what it missed each time it starts. The model reads that archive through tools instead of only seeing what was said to it.
 - **Hold a conversation.** Each reply chain is one durable session. A top-level message starts it, with the channel's recent messages as context, and every reply under it, from anyone, continues it. A follow-up sent while imp is still working steers the running turn instead of starting a second answer.
 - **Keep private things private.** Every tool that returns server content returns only channels that everyone who can read the current channel can also read, so a reply never carries a private channel's content to a wider audience. Archive SQL enforces the same rule in Postgres.
 - **Survive restarts.** Turns are journaled in Postgres. After a crash or deploy, an unfinished turn resumes and its reply is posted exactly once.
@@ -39,6 +39,7 @@ Discord gateway event
 - **Any message's Apps menu.** Right-click (or hold) a message and pick Ask imp, which can answer so only the asker sees it, or Remind me. imp registers both when it connects.
 - **Polls and events finish themselves.** When a poll imp made closes, it says what won, and offers to make the winner of a plan an event. When an event it made starts, it pings whoever marked Interested (src/awaited.rs).
 - **One server at a time.** Everything imp keeps belongs to one server: the archive, memories, nicknames, boundaries, time zones, the store, schedules, reports, Imprints, their address, and where ambient is on. A turn reads and changes only its own server's, even for someone who is in several (src/db.rs).
+- **Servers it's on in.** Anyone can invite imp, but it reads, keeps and says nothing in a server until the maintainer approves it from the direct message imp sends them. When imp is removed from a server, its Imprints go offline at once and everything kept for it is deleted after 7 days, or right away if the maintainer says so (src/servers.rs).
 - **Costs.** Every turn logs what it cost in dollars, with the tools it called.
 
 ### Tools
@@ -55,7 +56,7 @@ Discord gateway event
 
 `generate_image` appears only when an image key is set, and `mercator` only when Mercator is connected.
 
-The maintainer is `IMP_MAINTAINER` (a Discord user ID). Without it, it's the server owner.
+The maintainer is `IMP_MAINTAINER` (a Discord user ID), in every server.
 
 ## Setup
 
@@ -66,16 +67,15 @@ The maintainer is `IMP_MAINTAINER` (a Discord user ID). Without it, it's the ser
    https://discord.com/oauth2/authorize?client_id=<APPLICATION_ID>&scope=bot&permissions=580817084599360
    ```
 
-3. Copy `.env.example` to `.env` and set `DISCORD_TOKEN`, `ANTHROPIC_API_KEY` and `POSTGRES_PASSWORD` (or `DATABASE_URL` outside Docker). `ANTHROPIC_API_KEY` is required today even when the main model isn't Claude. Add `GEMINI_API_KEY`, `OPENAI_API_KEY` or `OPENROUTER_API_KEY` for other models; a Gemini or OpenRouter key also turns on image generation. Outside Docker, imp's database user needs no superuser rights, only to own its database and to create one role (`imp_reader`) on first start: `CREATE ROLE imp LOGIN CREATEROLE PASSWORD '…'; CREATE DATABASE imp OWNER imp;`, as `postgres-init.sh` does for Docker Compose.
+3. Copy `.env.example` to `.env` and set `DISCORD_TOKEN`, `ANTHROPIC_API_KEY`, `IMP_MAINTAINER` (your Discord user ID; share a server with imp so it can message you) and `POSTGRES_PASSWORD` (or `DATABASE_URL` outside Docker). `ANTHROPIC_API_KEY` is required today even when the main model isn't Claude. Add `GEMINI_API_KEY`, `OPENAI_API_KEY` or `OPENROUTER_API_KEY` for other models; a Gemini or OpenRouter key also turns on image generation. Outside Docker, imp's database user needs no superuser rights, only to own its database and to create one role (`imp_reader`) on first start: `CREATE ROLE imp LOGIN CREATEROLE PASSWORD '…'; CREATE DATABASE imp OWNER imp;`, as `postgres-init.sh` does for Docker Compose.
 
 ## Run
 
 ```sh
-cargo run --release               # start imp
-cargo run --release -- --backfill # optional, once: archive past messages, then exit
+cargo run --release
 ```
 
-New messages are archived while imp runs, and each start catches up on messages it missed.
+New messages are archived while imp runs, and each start catches up on messages it missed, up to 90 days back.
 
 With Docker on any Linux machine:
 
@@ -146,8 +146,7 @@ On a push to `main`, CI copies the image to ECR and rolls it out on the k3s host
 - `IMP_NAMESPACE`: imp's Kubernetes namespace
 - `IMP_ECR_REPOSITORY`: the ECR repository the cluster pulls from
 - `IMP_CLOUDFLARE_ACCOUNT_ID` and `IMP_CLOUDFLARE_ZONE_ID`: Cloudflare IDs for the account and the `imp.house` zone
-
-`IMP_MAINTAINER` (a Discord user ID) is optional; the deploy passes it to imp.
+- `IMP_MAINTAINER`: the Discord user ID of whoever runs imp
 
 Set the Actions secret `IMP_CLOUDFLARE_API_TOKEN` once before deploying. Use a Cloudflare custom token with **Cloudflare Tunnel: Edit** for just the hosting account and **DNS: Edit** for just the `imp.house` zone. Tunnel permission is account-scoped; it does not go into the pod. In a signed-in shell, enter the token at a hidden prompt and pipe it straight to GitHub:
 
@@ -167,12 +166,13 @@ CI reconciles the Cloudflare tunnel, ingress rules and proxied apex/wildcard CNA
 cargo fmt --check
 cargo clippy --all-targets -- -D warnings
 IMP_TEST_DATABASE_URL=postgres://... cargo test   # the database test skips without it
-tests/smoke/run.sh   # real model turns against a fake Discord gateway and API (needs ANTHROPIC_API_KEY, DATABASE_URL and Node)
-MODE=buttons tests/smoke/run.sh   # the Apps menu, buttons, polls and events, with canned model replies (needs only DATABASE_URL and Node)
-MODE=hangout tests/smoke/run.sh   # joining a conversation unasked, the same way (needs psql too)
-MODE=imprints tests/smoke/run.sh  # publish, open, serve, update and moderate (needs only DATABASE_URL and Node)
-MODE=activity tests/smoke/run.sh  # publishing, launching and shared Activity state (needs psql)
-MODE=isolation tests/smoke/run.sh # two servers side by side, each keeping to its own (needs psql)
+tests/smoke/run.sh   # real model turns against a fake Discord gateway and API (needs ANTHROPIC_API_KEY, DATABASE_URL, Node and psql)
+MODE=buttons tests/smoke/run.sh   # the Apps menu, buttons, polls and events, with canned model replies (needs only DATABASE_URL, Node and psql)
+MODE=hangout tests/smoke/run.sh   # joining a conversation unasked, the same way
+MODE=imprints tests/smoke/run.sh  # publish, open, serve, update and moderate
+MODE=activity tests/smoke/run.sh  # publishing, launching and shared Activity state
+MODE=isolation tests/smoke/run.sh # two servers side by side, each keeping to its own
+MODE=gate tests/smoke/run.sh      # a new server waiting for approval, and one imp is removed from
 ```
 
 ## License

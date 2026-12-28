@@ -141,6 +141,13 @@ impl Rest {
         }
     }
 
+    /// Messages someone privately.
+    pub async fn send_private(&self, user: Id, payload: &Value) -> Result<Value> {
+        let opened = self.call(Method::POST, "/users/@me/channels", Body::Json(&json!({ "recipient_id": user.to_string() }))).await?;
+        let channel = opened["id"].as_str().and_then(|id| id.parse().ok()).ok_or_else(|| Error("Discord opened no channel".to_owned()))?;
+        self.send(channel, payload, &[]).await
+    }
+
     pub async fn react(&self, channel: Id, message: Id, emoji: &str) -> Result<()> {
         let path = format!("/channels/{channel}/messages/{message}/reactions/{}/@me", text::encode(&reaction(emoji)));
         self.call(Method::PUT, &path, Body::Empty).await.map(drop)
@@ -294,9 +301,8 @@ impl Rest {
         }
     }
 
-    /// Public archived threads under a channel, newest archived first: every page, or
-    /// only the first 100 when `all` is false.
-    pub async fn archived_threads(&self, channel: Id, all: bool) -> Result<Vec<Channel>> {
+    /// Public threads under a channel archived since a time (ms), newest first, and whatever older ones share the last page.
+    pub async fn archived_threads(&self, channel: Id, since: i64) -> Result<Vec<Channel>> {
         let mut found = Vec::new();
         let mut before = String::new();
         loop {
@@ -310,7 +316,7 @@ impl Rest {
             let more = value["has_more"].as_bool().unwrap_or(false);
             found.extend(threads);
             match last {
-                Some(last) if more && all => before = format!("&before={}", text::encode(&last)),
+                Some(last) if more && text::parse_time(&last).is_some_and(|at| at >= since) => before = format!("&before={}", text::encode(&last)),
                 _ => return Ok(found),
             }
         }
