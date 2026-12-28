@@ -9,68 +9,65 @@
   --imp-space-7: 48px;
   --imp-space-8: 64px;
   --imp-space-9: 96px;
-  --imp-radius-control: 9px;
-  --imp-radius-panel: 14px;
-  --imp-radius-feature: 21px;
+  --imp-radius-control: 14px;
+  --imp-radius-panel: 26px;
+  --imp-radius-feature: 32px;
   --imp-radius-pill: 999px;
   --imp-size-tap: 44px;
   --imp-size-content: 68rem;
   --imp-font-body: 'Imp Inter', system-ui, sans-serif;
   --imp-font-display: 'Imp Inter', system-ui, sans-serif;
   --imp-font-mono: ui-monospace, monospace;
-  --imp-shadow-lift: 0 2px 6px rgb(21 13 28 / .19), 0 18px 38px -14px rgb(21 13 28 / .44);
   --imp-motion-press: 110ms;
   --imp-motion-settle: 180ms;
 }
 
 .imp-ui, .imp-ui [data-imp-theme="dark"], .imp-ui[data-imp-theme="dark"] {
   color-scheme: dark;
-  --imp-color-canvas: #161518;
-  --imp-color-surface: #211e25;
-  --imp-color-raised: #2e2933;
-  --imp-color-ink: #f7f3f8;
-  --imp-color-muted: #bfb6c4;
-  --imp-color-line: #443b4b;
-  --imp-color-control: #817487;
-  --imp-color-accent: #c6a9f2;
-  --imp-color-on-accent: #25163c;
-  --imp-color-link: #d2b8f7;
-  --imp-color-focus: #d2b8f7;
-  --imp-color-selected: #392b4c;
-  --imp-color-success: #9cdfb7;
-  --imp-color-success-bg: #24382e;
-  --imp-color-danger: #ffb4af;
-  --imp-color-danger-bg: #442c31;
-  --imp-color-viz-1: #c6a9f2;
-  --imp-color-viz-2: #83d2b5;
-  --imp-color-viz-3: #ecbd81;
-  --imp-color-viz-4: #eaa9c6;
-  --imp-color-viz-5: #91c6ea;
+  --imp-color-canvas: #111214;
+  --imp-color-surface: #1b1c1f;
+  --imp-color-raised: #26282c;
+  --imp-color-ink: #f2f2f0;
+  --imp-color-muted: #a3a5aa;
+  --imp-color-line: #303237;
+  --imp-color-control: #7b7e85;
+  --imp-color-accent: #f2f2f0;
+  --imp-color-on-accent: #111214;
+  --imp-color-link: #f2f2f0;
+  --imp-color-focus: #f2f2f0;
+  --imp-color-success: #b9e27c;
+  --imp-color-success-bg: #24301a;
+  --imp-color-danger: #ff9d85;
+  --imp-color-danger-bg: #3d211b;
+  --imp-color-viz-1: #8fd0ff;
+  --imp-color-viz-2: #ff6a3d;
+  --imp-color-viz-3: #b9e27c;
+  --imp-color-viz-4: #ffa8c9;
+  --imp-color-viz-5: #ffcf33;
 }
 
 :where([data-imp-theme="light"]) .imp-ui, .imp-ui [data-imp-theme="light"], .imp-ui[data-imp-theme="light"] {
   color-scheme: light;
-  --imp-color-canvas: #f7f4f8;
+  --imp-color-canvas: #f2f2f0;
   --imp-color-surface: #ffffff;
-  --imp-color-raised: #eee8f1;
-  --imp-color-ink: #241e29;
-  --imp-color-muted: #604f69;
-  --imp-color-line: #d8cddd;
-  --imp-color-control: #807188;
-  --imp-color-accent: #694395;
-  --imp-color-on-accent: #ffffff;
-  --imp-color-link: #60398a;
-  --imp-color-focus: #694395;
-  --imp-color-selected: #f1e7fa;
-  --imp-color-success: #215d42;
-  --imp-color-success-bg: #e3f3e9;
-  --imp-color-danger: #962e3c;
-  --imp-color-danger-bg: #fae8eb;
-  --imp-color-viz-1: #76549e;
-  --imp-color-viz-2: #247257;
-  --imp-color-viz-3: #965b28;
-  --imp-color-viz-4: #a24c75;
-  --imp-color-viz-5: #2d6e99;
+  --imp-color-raised: #e4e4e1;
+  --imp-color-ink: #111214;
+  --imp-color-muted: #55575c;
+  --imp-color-line: #dcdcd8;
+  --imp-color-control: #74767c;
+  --imp-color-accent: #111214;
+  --imp-color-on-accent: #f2f2f0;
+  --imp-color-link: #111214;
+  --imp-color-focus: #111214;
+  --imp-color-success: #3a5a12;
+  --imp-color-success-bg: #e2f2c9;
+  --imp-color-danger: #a02c0c;
+  --imp-color-danger-bg: #ffe1d8;
+  --imp-color-viz-1: #1f74ad;
+  --imp-color-viz-2: #c9410f;
+  --imp-color-viz-3: #4f7a1c;
+  --imp-color-viz-4: #bb3f78;
+  --imp-color-viz-5: #8a6500;
 }
 
 /* The bundled Latin face is optional; system fonts cover other scripts and older clients. */
@@ -92,7 +89,7 @@
 :where(.imp-ui) {
   background: var(--imp-color-canvas);
   color: var(--imp-color-ink);
-  font: 400 1rem/1.55 var(--imp-font-body);
+  font: 500 1rem/1.4 var(--imp-font-body);
   -webkit-font-smoothing: antialiased;
 }
 
@@ -117,20 +114,19 @@
 
 .imp-ui :where(.imp-display, .imp-title) {
   font-family: var(--imp-font-display);
-  font-weight: 720;
-  line-height: 1.09;
-  letter-spacing: -.035em;
+  font-weight: 750;
+  line-height: 1.1;
+  letter-spacing: -.02em;
   margin-block: 0;
   text-wrap: balance;
 }
 .imp-ui :where(.imp-display) { font-size: clamp(2.6rem, 7vw, 5rem); }
 .imp-ui :where(.imp-title) { font-size: clamp(1.45rem, 3.8vw, 2rem); }
-.imp-ui :where(.imp-copy) { color: var(--imp-color-muted); font-size: .9375rem; margin-block: 0; }
+.imp-ui :where(.imp-copy) { color: var(--imp-color-muted); font-size: .9375rem; line-height: 1.5; margin-block: 0; }
 .imp-ui :where(.imp-mono) { font-family: var(--imp-font-mono); }
 .imp-ui :where(.imp-label) {
   color: var(--imp-color-muted);
-  letter-spacing: .03em;
-  font-size: .75rem;
+  font-size: .82rem;
   font-weight: 650;
   margin-block: 0;
 }
@@ -145,7 +141,7 @@
 .imp-ui :where(.imp-prose > * + *) { margin-block-start: var(--imp-space-4); }
 .imp-ui :where(.imp-prose h2, .imp-prose h3) { line-height: 1.25; }
 .imp-ui :where(.imp-prose a) { color: var(--imp-color-link); text-underline-offset: .18em; }
-.imp-ui :where(.imp-prose a):focus-visible { outline: 2px solid var(--imp-color-focus); outline-offset: 3px; }
+.imp-ui :where(.imp-prose a):focus-visible { outline: 3px solid var(--imp-color-focus); outline-offset: 3px; }
 .imp-ui :where(.imp-prose ul, .imp-prose ol) { padding-inline-start: var(--imp-space-5); }
 .imp-ui :where(.imp-prose code) { font: .88em var(--imp-font-mono); }
 .imp-ui :where(.imp-prose pre) {
@@ -159,14 +155,11 @@
   box-sizing: border-box;
   background: var(--imp-color-surface);
   color: var(--imp-color-ink);
-  border: 1px solid var(--imp-color-line);
+  border: 0;
   border-radius: var(--imp-radius-panel);
   padding: var(--imp-space-5);
 }
-.imp-ui :where(.imp-card[data-tone="raised"]) {
-  background: var(--imp-color-raised);
-  box-shadow: var(--imp-shadow-lift);
-}
+.imp-ui :where(.imp-card[data-tone="raised"]) { background: var(--imp-color-raised); }
 
 .imp-ui :where(.imp-button, .imp-choice > label) {
   box-sizing: border-box;
@@ -178,9 +171,8 @@
   gap: var(--imp-space-2);
   padding: var(--imp-space-2) var(--imp-space-4);
   border-radius: var(--imp-radius-control);
-  border: 1px solid transparent;
+  border: 0;
   font: 700 .9375rem/1.2 var(--imp-font-body);
-  letter-spacing: -.01em;
   text-decoration: none;
   text-align: center;
   cursor: pointer;
@@ -191,21 +183,16 @@
 .imp-ui :where(.imp-button[data-variant="secondary"], .imp-choice > label) {
   background: var(--imp-color-raised);
   color: var(--imp-color-ink);
-  border-color: var(--imp-color-control);
-  box-shadow: none;
 }
 .imp-ui :where(.imp-button[data-variant="quiet"]) {
   color: var(--imp-color-link);
   background: transparent;
-  box-shadow: none;
 }
 .imp-ui :where(.imp-button:active:not(:disabled)) { filter: brightness(.9); }
 .imp-ui :where(.imp-button:disabled) {
   cursor: not-allowed;
   color: var(--imp-color-muted);
   background: var(--imp-color-raised);
-  border-color: var(--imp-color-line);
-  box-shadow: none;
 }
 @media (hover: hover) {
   .imp-ui :where(.imp-button:hover:not(:disabled), .imp-choice > label:hover) { filter: brightness(.96); }
@@ -213,7 +200,7 @@
 }
 .imp-ui :where(.imp-button, .imp-link, .imp-input, .imp-range):focus-visible,
 .imp-ui .imp-choice > input:focus-visible + label {
-  outline: 2px solid var(--imp-color-focus);
+  outline: 3px solid var(--imp-color-focus);
   outline-offset: 3px;
 }
 
@@ -240,9 +227,8 @@
 .imp-ui :where(.imp-choice) { position: relative; display: inline-flex; }
 .imp-ui :where(.imp-choice > input) { position: absolute; inline-size: 1px; block-size: 1px; opacity: 0; }
 .imp-ui .imp-choice > input:checked + label {
-  color: var(--imp-color-link);
-  background: var(--imp-color-selected);
-  border-color: var(--imp-color-focus);
+  color: var(--imp-color-on-accent);
+  background: var(--imp-color-accent);
 }
 .imp-ui .imp-choice > input:disabled + label { cursor: not-allowed; opacity: .65; }
 
@@ -253,12 +239,11 @@
   gap: var(--imp-space-1);
   color: var(--imp-color-ink);
   background: var(--imp-color-raised);
-  border: 1px solid var(--imp-color-line);
   border-radius: var(--imp-radius-pill);
-  padding: var(--imp-space-1) var(--imp-space-2);
-  font: 650 .75rem/1.15 var(--imp-font-mono);
+  padding: var(--imp-space-1) var(--imp-space-3);
+  font: 650 .8rem/1.2 var(--imp-font-body);
 }
-.imp-ui :where(.imp-note) { padding: var(--imp-space-3) var(--imp-space-4); }
+.imp-ui :where(.imp-note) { padding: var(--imp-space-3) var(--imp-space-4); border-radius: var(--imp-radius-control); }
 .imp-ui :where(.imp-badge[data-tone="success"], .imp-note[data-tone="success"]) {
   color: var(--imp-color-success); background: var(--imp-color-success-bg);
 }
@@ -266,12 +251,12 @@
   color: var(--imp-color-danger); background: var(--imp-color-danger-bg);
 }
 .imp-ui :where(.imp-badge[data-tone="accent"]) {
-  color: var(--imp-color-on-accent); background: var(--imp-color-accent); border-color: transparent;
+  color: var(--imp-color-on-accent); background: var(--imp-color-accent);
 }
 
-.imp-ui :where(.imp-empty) { text-align: center; border-style: dashed; }
+.imp-ui :where(.imp-empty) { text-align: center; }
 .imp-ui :where(.imp-dialog) { inline-size: min(27rem, 100% - 2 * var(--imp-space-4)); }
-.imp-ui :where(.imp-dialog)::backdrop { background: rgb(20 17 24 / .74); }
+.imp-ui :where(.imp-dialog)::backdrop { background: rgb(0 0 0 / .55); }
 .imp-ui :where(.imp-scoreboard) { padding: 0; margin: 0; list-style: none; font-variant-numeric: tabular-nums; }
 .imp-ui :where(.imp-scoreboard > li) {
   display: grid;
@@ -289,6 +274,6 @@
   .imp-ui :where(.imp-button, .imp-choice > label) { transition: none; }
 }
 @media (forced-colors: active) {
-  .imp-ui :where(.imp-button, .imp-choice > label) { border-color: ButtonText; box-shadow: none; }
+  .imp-ui :where(.imp-button, .imp-choice > label) { border: 1px solid ButtonText; }
   .imp-ui .imp-choice > input:checked + label { forced-color-adjust: none; color: HighlightText; background: Highlight; }
 }

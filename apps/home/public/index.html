@@ -27,8 +27,8 @@
   <main id="main">
     <section class="imp-page hero" aria-labelledby="title">
       <div class="hero-copy">
-        <p class="eyebrow">A bot for your Discord server</p>
-        <h1 class="imp-display" id="title">Make it in<br><em>Discord.</em></h1>
+        <p class="imp-label">A bot for your Discord server</p>
+        <h1 class="imp-display" id="title">Make it in<br>Discord.</h1>
         <p class="intro">Ask imp for a hand, or ask it to make something. A game, a tool, or a guide you can share without leaving the conversation.</p>
         <div class="imp-row hero-actions">
           <a class="imp-button" href="#demo">Try the demo <span aria-hidden="true">↓</span></a>
@@ -38,29 +38,26 @@
 
       <figure class="example" id="demo">
         <figcaption class="example-header">
-          <span class="example-label"><span class="example-dot" aria-hidden="true"></span> Example Imprint</span>
+          <span class="imp-label">Example Imprint</span>
           <span class="imp-label">Play here</span>
         </figcaption>
-        <div class="prompt">
-          <span class="prompt-label">The ask</span>
-          <q><span>@imp</span> make us a little color puzzle</q>
-        </div>
+        <p class="prompt">@imp make us a little color puzzle</p>
         <div class="game" aria-labelledby="game-title">
           <div class="game-heading">
             <div class="imp-stack" data-gap="tight">
               <h2 id="game-title">Shade Shift</h2>
               <p class="imp-copy">Pick the color that matches.</p>
             </div>
-            <span class="round" id="round">01 / 03</span>
+            <span class="round imp-label" id="round">1 of 3</span>
           </div>
           <div class="target-row">
-            <span class="target-swatch" id="target" role="img" aria-label="Target color: lilac"></span>
+            <span class="target-swatch" id="target" role="img" aria-label="Target color: sky"></span>
             <span class="imp-label">Target</span>
           </div>
           <div class="choices" aria-label="Color choices" role="group">
-            <button type="button" class="swatch swatch-one" data-choice="0" aria-label="Amber" disabled></button>
-            <button type="button" class="swatch swatch-two" data-choice="1" aria-label="Lilac" disabled></button>
-            <button type="button" class="swatch swatch-three" data-choice="2" aria-label="Mint" disabled></button>
+            <button type="button" class="swatch swatch-one" data-choice="0" aria-label="Lime" disabled></button>
+            <button type="button" class="swatch swatch-two" data-choice="1" aria-label="Sky" disabled></button>
+            <button type="button" class="swatch swatch-three" data-choice="2" aria-label="Orange" disabled></button>
           </div>
           <div class="game-foot">
             <p class="game-status imp-copy" id="game-status" role="status">Three rounds. No sign-in.</p>
@@ -71,10 +68,10 @@
       </figure>
     </section>
 
-    <section class="band" id="imprints" aria-labelledby="imprints-title">
-      <div class="imp-page band-inner">
+    <section id="imprints" aria-labelledby="imprints-title">
+      <div class="imp-page section">
         <div class="section-heading imp-stack" data-gap="tight">
-          <p class="eyebrow">Imprints</p>
+          <p class="imp-label">Imprints</p>
           <h2 class="imp-title" id="imprints-title">A chat can turn into something you keep.</h2>
           <p class="imp-copy">Imprints are the games, tools, and pages imp makes for your server. Share the link, come back later, or ask imp to update it.</p>
         </div>
@@ -106,10 +103,10 @@
       </div>
     </section>
 
-    <section class="imp-page how" id="how" aria-labelledby="how-title">
+    <section class="imp-page section" id="how" aria-labelledby="how-title">
       <div class="section-heading imp-stack" data-gap="tight">
-        <p class="eyebrow">How it works</p>
-        <h2 class="imp-title" id="how-title">Start with an <span class="at">@imp</span>.</h2>
+        <p class="imp-label">How it works</p>
+        <h2 class="imp-title" id="how-title">Start with an @imp.</h2>
       </div>
       <ol class="steps">
         <li><h3>Ask in Discord.</h3><p class="imp-copy">Mention imp or reply to it. Describe what you want in your own words.</p></li>

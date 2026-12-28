@@ -2,7 +2,7 @@
 body { margin: 0; }
 main { padding-block: var(--imp-space-6) var(--imp-space-8); }
 [hidden] { display: none !important; }
-h2, h3 { margin: 0; font-size: 1.1rem; font-weight: 720; line-height: 1.25; overflow-wrap: anywhere; }
+h2, h3 { margin: 0; font-size: 1.1rem; font-weight: 750; line-height: 1.25; overflow-wrap: anywhere; }
 ul { list-style: none; margin: 0; padding: 0; }
 
 #range { justify-content: space-between; }
@@ -11,7 +11,7 @@ fieldset { margin: 0; padding: 0; border: 0; min-inline-size: 0; }
 legend { position: absolute; inline-size: 1px; block-size: 1px; overflow: hidden; clip-path: inset(50%); }
 #range select { inline-size: auto; max-inline-size: 100%; }
 
-.amount { font-size: clamp(2.4rem, 9vw, 3.5rem); font-weight: 720; line-height: 1; letter-spacing: -.035em; }
+.amount { font-size: clamp(2.4rem, 9vw, 3.5rem); font-weight: 750; line-height: 1; letter-spacing: -.02em; }
 .amount, .usd { font-variant-numeric: tabular-nums; }
 
 .days { display: flex; align-items: flex-end; gap: 2px; block-size: 8rem; border-block-end: 1px solid var(--imp-color-line); }
@@ -38,9 +38,9 @@ summary::-webkit-details-marker { display: none; }
 summary .usd::after { content: '▾'; display: inline-block; margin-inline-start: var(--imp-space-2); color: var(--imp-color-muted); }
 [open] > summary .usd::after { rotate: 180deg; }
 details > :last-child:not(summary) { padding-block-end: var(--imp-space-4); }
-summary:focus-visible { outline: 2px solid var(--imp-color-focus, currentColor); outline-offset: 2px; }
+summary:focus-visible { outline: 3px solid var(--imp-color-focus); outline-offset: 3px; }
 
 .server > header { display: flex; flex-wrap: wrap; align-items: center; gap: var(--imp-space-3); }
 .server > header > div { flex: 1 1 10rem; min-inline-size: 0; display: flex; flex-wrap: wrap; align-items: center; gap: var(--imp-space-2) var(--imp-space-3); }
-.icon { flex: none; display: grid; place-items: center; inline-size: 2.75rem; block-size: 2.75rem; overflow: hidden; border-radius: var(--imp-radius-control); background: var(--imp-color-raised); font-weight: 720; }
+.icon { flex: none; display: grid; place-items: center; inline-size: 2.75rem; block-size: 2.75rem; overflow: hidden; border-radius: var(--imp-radius-control); background: var(--imp-color-raised); font-weight: 750; }
 .icon img { inline-size: 100%; block-size: 100%; object-fit: cover; }
