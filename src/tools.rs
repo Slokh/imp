@@ -408,7 +408,7 @@ fn definitions() -> Vec<(&'static str, &'static str, Value)> {
             "discord_profile",
             "Change how you appear on Discord: your profile picture, banner, nickname in this server, About Me text, and online status or activity. \
              Give only the fields to change. Images are workspace paths (PNG, JPEG, GIF or WebP), such as one generate_image made. \
-             Use it when someone asks you to change how you look or what you show. Discord limits how often the picture and banner can change.",
+             Your nickname is this server's, so its admins can change it; the rest shows in every server, so only your maintainer can. For anyone else it fails, so say who can. Discord limits how often the picture and banner can change.",
             json!({
                 "type": "object",
                 "properties": {
@@ -446,7 +446,7 @@ fn definitions() -> Vec<(&'static str, &'static str, Value)> {
         (
             "discord_emoji",
             "Make a new custom emoji of your own from a workspace image, such as one generate_image made. It works in every server, in your replies and with discord_react, \
-             and stays available in later conversations. Use it when someone asks for a new emoji.",
+             and stays available in later conversations. Only your maintainer can add one: for anyone else it fails, so say only they can.",
             json!({
                 "type": "object",
                 "properties": {
@@ -577,7 +577,7 @@ fn definitions() -> Vec<(&'static str, &'static str, Value)> {
             "ambient",
             "Ambient: where your maintainer turns it on, you notice when people are really talking and now and then join in on your own: a short line or a reaction, then you stay a few minutes and answer without an @. \
              Modes: off (nothing, the default), react (reactions only) or on (reactions and short lines). status says where it is on and what is paused. \
-             off, react and on set the mode where scope says, and only your maintainer can: for anyone else it fails, so say only they can. \
+             off, react and on set the mode where scope says. Only your maintainer can turn it on; they or a server admin can turn it off. For anyone else it fails, so say who can. \
              Do just what they asked: \"enable everywhere\" is on with scope everywhere; \"disable everywhere\" is off with scope everywhere; \"enable only in #a\" or \"disable everywhere except #a\" is on with scope only; \
              \"disable only in #a\" or \"enable everywhere except #a\" is off with scope only; \"enable in #a\" is on with scope channels. Then say where it is on now. \
              pause, which anyone can ask for (\"imp, chill\"), stops it in channels for a few hours.",
@@ -602,7 +602,7 @@ fn definitions() -> Vec<(&'static str, &'static str, Value)> {
              boundaries; forget drops a memory by id. nickname sets what the asker likes to be called (an empty list clears it); people set only their own. \
              boundary keeps you from doing something to the asker: no_react (no reactions on their messages), protect_art (never use images they posted as input \
              to image tools), no_unprompted (no ambient chime-ins at them). With hours (up to 24) it is a hold that ends on its own; without, it lasts until lifted. \
-             lift removes one. Only the person it's about, or your maintainer, can set or lift a boundary.",
+             lift removes one. Only the person it's about, or a server admin, can set or lift a boundary.",
             json!({
                 "type": "object",
                 "properties": {
@@ -616,7 +616,7 @@ fn definitions() -> Vec<(&'static str, &'static str, Value)> {
                     "nicknames": { "type": "array", "items": { "type": "string", "maxLength": crate::memory::NICKNAME_CHARS }, "maxItems": crate::memory::NICKNAMES, "description": "For nickname: every nickname the asker wants, replacing earlier ones." },
                     "kind": { "type": "string", "enum": ["no_react", "protect_art", "no_unprompted"], "description": "For boundary and lift." },
                     "hours": { "type": "number", "exclusiveMinimum": 0, "maximum": crate::memory::HOLD_HOURS, "description": "For boundary: a hold of this many hours instead of a lasting boundary." },
-                    "person": { "type": "string", "description": "For boundary and lift: whom it protects, when your maintainer asks for someone else; the asker when left out." },
+                    "person": { "type": "string", "description": "For boundary and lift: whom it protects, when a server admin asks for someone else; the asker when left out." },
                 },
                 "required": ["action"],
             }),
@@ -1410,6 +1410,13 @@ async fn crop_image(app: &App, turn: &Turn, input: &Value) -> Result<Value, Stri
 const CROP_SIDE: u32 = 1024;
 
 async fn profile(app: &App, turn: &Turn, input: &Value) -> Result<Value, String> {
+    let everywhere = ["avatar", "banner", "about", "status", "activity"].iter().any(|field| !input[field].is_null());
+    if everywhere && !by_maintainer(app, turn).await {
+        return Err("Only the maintainer can change that, since it shows in every server; a server admin can change the nickname".into());
+    }
+    if !by_admin(app, turn).await {
+        return Err("Only a server admin can change the nickname".into());
+    }
     let mut changed = Vec::new();
     let mut errors = Vec::new();
 
@@ -1529,6 +1536,9 @@ async fn own_message(app: &App, turn: &Turn, input: &Value) -> Result<Value, Str
 }
 
 async fn emoji(app: &App, turn: &Turn, input: &Value) -> Result<Value, String> {
+    if !by_maintainer(app, turn).await {
+        return Err("Only the maintainer can add an emoji, since it works in every server".into());
+    }
     let name: String = string(input, "name")
         .ok_or("name is required")?
         .chars()
@@ -1645,7 +1655,7 @@ async fn memory(app: &App, turn: &Turn, input: &Value) -> Result<Value, String> 
         }
         Some("list") => {
             let who = asker.unwrap_or_default();
-            let maintainer = by_maintainer(app, turn).await;
+            let admin = by_admin(app, turn).await;
             let memories = db.memories(&channels).await?;
             let listed: Vec<Value> = memories
                 .iter()
@@ -1663,8 +1673,8 @@ async fn memory(app: &App, turn: &Turn, input: &Value) -> Result<Value, String> 
                     })
                 })
                 .collect();
-            // Someone sees their own boundaries; the maintainer sees everyone's.
-            let boundaries = match (maintainer, who.is_empty()) {
+            // Someone sees their own boundaries; an admin sees everyone's.
+            let boundaries = match (admin, who.is_empty()) {
                 (true, _) => db.boundaries(&server, &[], now).await?,
                 (false, false) => db.boundaries(&server, std::slice::from_ref(&who), now).await?,
                 (false, true) => Vec::new(),
@@ -1680,7 +1690,7 @@ async fn memory(app: &App, turn: &Turn, input: &Value) -> Result<Value, String> 
             let who = asker.unwrap_or_default();
             let missing = || format!("No memory {id} is kept here");
             let found = db.memories(&channels).await?.into_iter().find(|memory| memory.id == id).ok_or_else(missing)?;
-            if found.sensitive && !found.about.contains(&who) && found.created_by != who && !by_maintainer(app, turn).await {
+            if found.sensitive && !found.about.contains(&who) && found.created_by != who && !by_admin(app, turn).await {
                 return Err(missing());
             }
             if !db.forget(id, &channels).await? {
@@ -1710,8 +1720,8 @@ async fn memory(app: &App, turn: &Turn, input: &Value) -> Result<Value, String> 
                 Some(reference) => member(app, turn, reference)?,
                 None => who.clone(),
             };
-            if !crate::memory::may_change(&who, &subject, by_maintainer(app, turn).await) {
-                return Err("Only the person it's about, or the maintainer, can set or lift that".into());
+            if !crate::memory::may_change(&who, &subject, by_admin(app, turn).await) {
+                return Err("Only the person it's about, or a server admin, can set or lift that".into());
             }
             if action == "lift" {
                 let lifted = db.lift_boundary(&server, &subject, kind).await?;
@@ -1872,7 +1882,15 @@ async fn by_maintainer(app: &App, turn: &Turn) -> bool {
     requester(app, turn).await.is_some_and(|message| message.author_id == app.config.maintainer.to_string())
 }
 
-/// Says where ambient chime-ins are on in this server, sets where they are (the maintainer only), or pauses them.
+/// Whether the person this turn answers is imp's admin in its server.
+async fn by_admin(app: &App, turn: &Turn) -> bool {
+    match requester(app, turn).await.and_then(|message| message.author_id.parse().ok()) {
+        Some(user) => app.admin(turn.guild, user).await,
+        None => false,
+    }
+}
+
+/// Says where ambient chime-ins are on in this server, sets where they are (the maintainer, or an admin turning them off), or pauses them.
 async fn ambient(app: &App, turn: &Turn, input: &Value) -> Result<Value, String> {
     let now = crate::agent::now();
     let wrong = "action must be status, off, react, on or pause";
@@ -1918,8 +1936,10 @@ async fn ambient(app: &App, turn: &Turn, input: &Value) -> Result<Value, String>
         return Ok(status(paused));
     }
     let mode = crate::ambient::Mode::parse(action).ok_or(wrong)?;
-    if !by_maintainer(app, turn).await {
-        return Err("Only the maintainer can change where ambient is on".into());
+    // Off with scope only turns every other channel on.
+    let quieter = mode == crate::ambient::Mode::Off && scope != "only";
+    if !by_maintainer(app, turn).await && !(quieter && by_admin(app, turn).await) {
+        return Err("Only the maintainer can turn ambient on, and only they or a server admin can turn it off".into());
     }
     if scope == "everywhere" && input["channels"].as_array().is_some_and(|channels| !channels.is_empty()) {
         return Err("everywhere takes no channels; to leave some out, use scope only".into());

@@ -52,11 +52,18 @@ Discord gateway event
 | Imprints | `publish` (publish or update a page), `imprint_guide` (how to build one, read only then), `imprint_list` (find links or share the Library button), `imprint_state` (read shared state), `imprint_checkout` (copy published files for editing) and `imprint_errors` (browser errors) |
 | Web | `web_search`, `read_page`, `mercator` |
 | Time | `schedule`: one-off and recurring turns or plain posts, turns before a poll closes or an event starts, `watch` (checks a public URL on an interval without the model and starts a turn only when a condition holds or the watch expires) and `on_message` (fires on a matching message). `time_zone` keeps each person's zone |
-| Memory and upkeep | `server_store` (small values kept by key, such as scores and lists), `server_memory` (memories people ask imp to keep, the nicknames people give themselves, and boundaries people set about themselves), `ambient` (where imp acts on its own initiative, by channel or for the whole server, which only the maintainer sets, and a pause anyone can ask for), `imp_debug` (imp reads its own turn record and transcript to explain what it did), `report_issue` (files or follows up on feedback; the maintainer can close a report explicitly), `switch_model` |
+| Memory and upkeep | `server_store` (small values kept by key, such as scores and lists), `server_memory` (memories people ask imp to keep, the nicknames people give themselves, and boundaries people set about themselves), `ambient` (where imp acts on its own initiative, by channel or for the whole server, which the maintainer turns on, they or a server admin turn off, and anyone can pause), `imp_debug` (imp reads its own turn record and transcript to explain what it did), `report_issue` (files or follows up on feedback; the maintainer can close a report explicitly), `switch_model` |
 
 `generate_image` appears only when an image key is set, and `mercator` only when Mercator is connected.
 
-The maintainer is `IMP_MAINTAINER` (a Discord user ID), in every server.
+### Who can change what
+
+The maintainer is `IMP_MAINTAINER` (a Discord user ID), in every server. A server's admins are its owner, anyone whose role has Administrator or Manage Server, and anyone with the role picked with `/imp admins role:<role>`, which only the first two can pick. Code checks this on every change (`App::admin`), and an admin reaches only their own server.
+
+| Who | What |
+| --- | --- |
+| Server admins | `/imp address` and `/imp delete`, imp's nickname, turning `ambient` off, other people's boundaries and sensitive memories, and Change and Cancel on anyone's event or schedule (moderators too) |
+| The maintainer only | Approving servers, `switch_model`, turning `ambient` on, imp's picture, banner, About Me, status and emoji (they show in every server), `/imp reset`, deleting another server's Imprints and closing feedback |
 
 ## Setup
 
@@ -99,6 +106,7 @@ Server admins manage Imprints with slash commands:
 
 - `/imp address name:<name>` picks the server's subdomain, which is random until then. Links on the previous one stop working.
 - `/imp delete imprint:<name>` deletes an Imprint with its versions and state. imp's maintainer can add `server:<subdomain>`.
+- `/imp reset` starts today's publish limit (45 a server) over. Only imp's maintainer can.
 
 `scripts/revise.sh <server> <imprint> <folder> [--activity]` publishes a new version of an existing Imprint from a local folder, without a Discord message or a model turn. Files missing from the folder keep their latest published contents.
 

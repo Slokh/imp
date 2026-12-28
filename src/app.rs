@@ -211,6 +211,20 @@ impl App {
         self.active.lock().expect("active lock").contains(&guild)
     }
 
+    /// Whether someone runs a server, so may say who else is imp's admin there: imp's maintainer runs them all.
+    pub fn runs(&self, guild: Id, user: Id) -> bool {
+        user == self.config.maintainer || self.cache().guild(guild).is_some_and(|guild| guild.managed_by(user))
+    }
+
+    /// Whether someone is imp's admin in a server: they run it, or have the role its admins picked.
+    pub async fn admin(&self, guild: Id, user: Id) -> bool {
+        if self.runs(guild, user) {
+            return true;
+        }
+        let Ok(Ok(role)) = self.db.admin_role(&guild.to_string()).await.map(|role| role.parse()) else { return false };
+        self.cache().guild(guild).is_some_and(|guild| guild.has_role(user, role))
+    }
+
     pub fn set_active(&self, guild: Id, on: bool) {
         let mut active = self.active.lock().expect("active lock");
         if on {

@@ -11,6 +11,7 @@ const out = (line) => console.log(JSON.stringify({ t: Date.now() - started, ...l
 
 const bot = { id: '900', username: 'imp', global_name: null, discriminator: '0', avatar: null, public_flags: 0, bot: true }
 const sam = { id: '101', username: 'sam', global_name: 'Sam', discriminator: '0', avatar: null, public_flags: 0 }
+const owner = { id: '999', username: 'owner', global_name: 'Owner', discriminator: '0', avatar: null, public_flags: 0 }
 const alex = { id: '102', username: 'alex', global_name: 'Alex', discriminator: '0', avatar: null, public_flags: 0 }
 const VIEW = 1n << 10n, SEND = 1n << 11n, HISTORY = 1n << 16n, REACT = 1n << 6n, EVENTS = 1n << 44n
 const everyone = (VIEW | SEND | HISTORY | REACT | EVENTS).toString()
@@ -412,7 +413,7 @@ async function buttons(dispatch) {
   const made = (test, ms = 20_000) => until(() => sent.some(test), ms).then(() => sent.find(test))
 
   await until(() => commands.length > 1, 5_000)
-  check('adds two commands to messages and keeps the launch command', commands.map((command) => command.name + command.type).join() === 'Ask imp3,Remind me3,launch4')
+  check('adds its commands and keeps the launch command', commands.map((command) => command.name + command.type).join() === 'Ask imp3,Remind me3,imp1,launch4')
 
   const plain = await say(alex, '<@900> hello')
   check('an ordinary reply has no buttons', plain.content === 'Hi.' && !plain.components)
@@ -487,8 +488,8 @@ const slashIn = (guild_id, channel_id) => async (dispatch, user, action, ...opti
   const before = answers.length
   dispatch('INTERACTION_CREATE', {
     id: nextId(), application_id: '900', type: 2, token: 'token', version: 1, guild_id, channel_id,
-    channel: { id: channel_id, type: 0 }, member: { ...member(user), permissions: user.id === alex.id ? '0' : '8' },
-    data: { id: '1', name: 'imp', type: 1, options: [{ name: action, type: 1, options: options.map(([name, value]) => ({ name, type: 3, value })) }] },
+    channel: { id: channel_id, type: 0 }, member: { ...member(user), permissions: '0' },
+    data: { id: '1', name: 'imp', type: 1, options: [{ name: action, type: 1, options: options.map(([name, value]) => ({ name, type: name === 'role' ? 8 : 3, value })) }] },
     locale: 'en-US', guild_locale: 'en-US', app_permissions: '0', entitlements: [], authorizing_integration_owners: {}, context: 0,
   })
   await until(() => answers.length > before, 5_000)
@@ -931,6 +932,11 @@ async function imprints(dispatch) {
     (await req(a.hostname, '/i/toy/v/2/')).body.includes('revision'))
   await say('publish-other', first)
 
+  check('only someone who manages the server picks its admin role', (await impSlash(dispatch, sam, 'admins', ['role', '5'])).includes('manage this server') &&
+    (await impSlash(dispatch, sam, 'address', ['name', 'test-server'])).includes('Only') &&
+    (await impSlash(dispatch, owner, 'admins', ['role', '1'])).includes('everyone') && (await impSlash(dispatch, owner, 'admins', ['role', '5'])).includes('<@&5>') &&
+    (await impSlash(dispatch, sam, 'admins')).includes('Only'))
+
   check('non-admin cannot delete or set the address', (await impSlash(dispatch, alex, 'delete', ['imprint', 'toy'])).includes('Only') &&
     (await impSlash(dispatch, alex, 'address', ['name', 'test-server'])).includes('Only'))
   check('administrator can set the address', (await impSlash(dispatch, sam, 'address', ['name', 'test-server'])).includes('test-server.imp.house') &&
@@ -1119,13 +1125,28 @@ async function isolation(dispatch) {
   check('nor did anything get there', asks.slice(from).every((ask) => !JSON.stringify(ask).includes('walrus')) &&
     sent.slice(posted).every((payload) => payload.channel_id === '10') && !deleted.length)
 
-  await slashIn('2', '20')(dispatch, kim, 'address', ['name', 'second-server'])
+  await impSlash(dispatch, owner, 'admins', ['role', '5'])
+  await slashIn('2', '20')(dispatch, owner, 'address', ['name', 'second-server'])
   const theirPage = 'https://second-server.imp.house/i/toy/'
   check('an address belongs to one server', (await impSlash(dispatch, sam, 'address', ['name', 'second-server'])).includes('taken'))
   await impSlash(dispatch, sam, 'address', ['name', 'first-server'])
   check('a new address moves only its own server', (await page('https://first-server.imp.house/i/toy/')).body.includes('heron') && (await page(theirPage)).body.includes('walrus'))
   check('deleting an Imprint leaves the other of its name', (await impSlash(dispatch, sam, 'delete', ['imprint', 'toy'])).includes('Deleted') &&
     (await page('https://first-server.imp.house/i/toy/')).status === 404 && (await page(theirPage)).body.includes('walrus'))
+
+  const refused = async (home, tool, input, user) => (await use(home, tool, input, user)).result.includes('Only')
+  const allowed = async (...asked) => !(await refused(...asked))
+  check('anyone else cannot do what an admin can', await refused('10', 'ambient', { action: 'off' }) && await refused('10', 'discord_profile', { nickname: 'Heron' }) &&
+    await refused('10', 'server_memory', { action: 'boundary', kind: 'no_react', person: '101' }))
+  check('an admin can', await allowed('10', 'ambient', { action: 'off' }, sam) && await allowed('10', 'discord_profile', { nickname: 'Heron' }, sam) &&
+    await allowed('10', 'server_memory', { action: 'boundary', kind: 'no_react', person: '102' }, sam))
+  check('but not what reaches further', await refused('10', 'ambient', { action: 'on' }, sam) && await refused('10', 'ambient', { action: 'off', scope: 'only' }, sam) &&
+    await refused('10', 'discord_profile', { status: 'idle' }, sam) && await refused('10', 'discord_emoji', { name: 'heron', path: 'toy/index.html' }, sam) &&
+    await refused('10', 'switch_model', { action: 'switch', model: 'default' }, sam) && (await impSlash(dispatch, sam, 'reset')).includes('maintainer') &&
+    await refused('20', 'ambient', { action: 'off' }, sam))
+  check('the maintainer can', await allowed('10', 'ambient', { action: 'on' }, owner) && (await impSlash(dispatch, owner, 'reset')).includes('starts over'))
+  await impSlash(dispatch, owner, 'admins')
+  check('an admin role can be taken back', await refused('10', 'ambient', { action: 'off' }, sam))
 
   const kept = await listed('20')
   const lost = ['chat', 'memory', 'nickname', 'store', 'schedule', 'state', 'error'].filter((kind) => !kept.some(([, one]) => one.seen.includes('walrus ' + kind)))
@@ -1137,7 +1158,6 @@ async function isolation(dispatch) {
 
 // MODE=gate: imp is added to a second server, approved there, and removed again.
 async function gate(dispatch) {
-  const owner = { ...sam, id: '999' }
   const sql = (query) => execFileSync('psql', [process.env.DATABASE_URL, '-v', 'ON_ERROR_STOP=1', '-Atqc', query]).toString().trim()
   const count = (table, column = 'guild_id') => Number(sql('SELECT count(*) FROM imp.' + table + ' WHERE ' + column + " = '2'"))
   const direct = () => sent.filter((payload) => payload.channel_id === '70')

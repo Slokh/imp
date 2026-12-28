@@ -619,8 +619,14 @@ impl Guild {
         self.members.get(&id).map(|person| person.name.as_str())
     }
 
-    pub fn owner(&self) -> Id {
-        self.owner
+    /// Whether someone runs this server: they own it, or a role of theirs has Administrator or Manage Server.
+    pub fn managed_by(&self, user: Id) -> bool {
+        let manages = |role: &Id| self.roles.get(role).is_some_and(|role| role.permissions.intersects(Permissions::ADMINISTRATOR | Permissions::MANAGE_GUILD));
+        self.owner == user || self.members.get(&user).is_some_and(|person| manages(&self.id) || person.roles.iter().any(manages))
+    }
+
+    pub fn has_role(&self, user: Id, role: Id) -> bool {
+        self.members.get(&user).is_some_and(|person| person.roles.contains(&role))
     }
 
     pub fn channel_name(&self, id: Id) -> Option<&str> {
@@ -767,6 +773,18 @@ mod tests {
             "attachments": [], "embeds": [], "pinned": false, "type": 0,
         }))
         .unwrap()
+    }
+
+    #[test]
+    fn a_server_is_run_by_its_owner_and_roles_that_manage_it() {
+        let mut cache = cache(true);
+        let guild = cache.guilds.get_mut(&GUILD).unwrap();
+        assert!(guild.managed_by(99) && !guild.managed_by(6) && !guild.managed_by(100));
+        assert!(guild.has_role(6, MOD_ROLE) && !guild.has_role(100, MOD_ROLE));
+        for (permission, manages) in [(Permissions::MANAGE_MESSAGES, false), (Permissions::MANAGE_GUILD, true), (Permissions::ADMINISTRATOR, true)] {
+            guild.roles.insert(MOD_ROLE, role(MOD_ROLE, permission));
+            assert_eq!((guild.managed_by(6), guild.managed_by(100)), (manages, false));
+        }
     }
 
     #[test]

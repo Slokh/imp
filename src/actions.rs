@@ -4,13 +4,10 @@
 use std::sync::Arc;
 
 use serde_json::{Value, json};
-use twilight_model::{
-    application::interaction::{
-        Interaction, InteractionData,
-        application_command::{CommandData, CommandOptionValue},
-        modal::ModalInteractionData,
-    },
-    guild::Permissions,
+use twilight_model::application::interaction::{
+    Interaction, InteractionData,
+    application_command::{CommandData, CommandOptionValue},
+    modal::ModalInteractionData,
 };
 
 use crate::{
@@ -34,20 +31,23 @@ const WHEN: [(&str, &str); 5] =
 /// What imp adds to every message's Apps menu, and `/imp` for a server's admins.
 pub fn commands(imprints: bool) -> Value {
     let on_message = |name: &str| json!({ "name": name, "type": 3, "contexts": [0] });
-    let mut commands = vec![on_message(ASK), on_message(REMIND)];
+    let mut options = vec![json!({ "name": "admins", "type": 1, "description": "Pick a role whose members can change my settings here",
+        "options": [{ "name": "role", "type": 8, "description": "Leave out for only the people who manage this server", "required": false }] })];
     if imprints {
         let word = |name: &str, description: &str, required: bool| {
             json!({
                 "name": name, "description": description, "type": 3, "required": required, "min_length": 1, "max_length": 40
             })
         };
-        commands.push(json!({ "name": "imp", "type": 1, "contexts": [0], "description": "Manage this server's Imprints", "options": [
-            { "name": "address", "type": 1, "description": "Pick this server's web address", "options": [word("name", "The first part of name.imp.house", true)] },
-            { "name": "delete", "type": 1, "description": "Delete an Imprint and everything saved in it",
-                "options": [word("imprint", "Its name in the link, like pocket-putt", true), word("server", "Another server's address (imp's maintainer only)", false)] }
-        ] }));
+        options.extend([
+            json!({ "name": "address", "type": 1, "description": "Pick this server's web address", "options": [word("name", "The first part of name.imp.house", true)] }),
+            json!({ "name": "delete", "type": 1, "description": "Delete an Imprint and everything saved in it",
+                "options": [word("imprint", "Its name in the link, like pocket-putt", true), word("server", "Another server's address (imp's maintainer only)", false)] }),
+            json!({ "name": "reset", "type": 1, "description": "Start today's publish limit over (imp's maintainer only)" }),
+        ]);
     }
-    json!(commands)
+    let imp = json!({ "name": "imp", "type": 1, "contexts": [0], "description": "Manage imp in this server", "options": options });
+    json!([on_message(ASK), on_message(REMIND), imp])
 }
 
 /// Something imp just made that its asker may want to change or call off.
@@ -168,9 +168,12 @@ impl Used<'_> {
         self.respond(&json!({ "type": 9, "data": { "custom_id": custom_id, "title": title, "components": fields } })).await;
     }
 
-    pub fn moderates(&self) -> bool {
-        let cache = self.app.cache();
-        self.app.config.maintainer == self.user || cache.guild(self.guild).is_some_and(|guild| cache.can_moderate(guild, self.channel, self.user))
+    pub async fn moderates(&self) -> bool {
+        let moderator = {
+            let cache = self.app.cache();
+            cache.guild(self.guild).is_some_and(|guild| cache.can_moderate(guild, self.channel, self.user))
+        };
+        moderator || self.app.admin(self.guild, self.user).await
     }
 
     /// Whether imp can read this channel: its commands also show where it can't.
@@ -209,9 +212,7 @@ pub async fn on_interaction(agents: Arc<Agents>, interaction: Interaction) {
     }
     match &interaction.data {
         Some(InteractionData::ApplicationCommand(command)) if command.name == "imp" => {
-            let admin = interaction.member.as_ref().and_then(|member| member.permissions).is_some_and(|p| p.contains(Permissions::ADMINISTRATOR))
-                || app.cache().guild(used.guild).is_some_and(|guild| guild.owner() == used.user);
-            manage_imprints(&used, admin, command).await;
+            manage(&used, command).await;
         }
         Some(InteractionData::ApplicationCommand(command)) => {
             let Some(target) = command.target_id else { return };
@@ -376,10 +377,7 @@ fn about(rest: &str) -> Option<(Made, Id, Id)> {
     Some((made, what.get(1..)?.parse().ok()?, asker.parse().ok()?))
 }
 
-async fn manage_imprints(used: &Used<'_>, admin: bool, command: &CommandData) {
-    if used.app.imprints.get().is_none() {
-        return used.say("Imprints are off.").await;
-    }
+async fn manage(used: &Used<'_>, command: &CommandData) {
     let Some(action) = command.options.first() else { return };
     let CommandOptionValue::SubCommand(options) = &action.value else { return };
     // People may type a title, so "Pocket Putt" finds pocket-putt.
@@ -390,12 +388,39 @@ async fn manage_imprints(used: &Used<'_>, admin: bool, command: &CommandData) {
         })
     };
     let global = action.name == "delete" && options.iter().any(|option| option.name == "server");
-    let maintainer = used.app.config.maintainer == used.user;
-    if !(if global { maintainer } else { admin || maintainer }) {
-        return used.say(if global { "Only imp's maintainer can do that." } else { "Only a server administrator can do that." }).await;
+    let (allowed, refused) = match action.name.as_str() {
+        "reset" => (used.app.config.maintainer == used.user, "Only imp's maintainer can do that."),
+        _ if global => (used.app.config.maintainer == used.user, "Only imp's maintainer can do that."),
+        "admins" => (used.app.runs(used.guild, used.user), "Only someone who can manage this server can do that."),
+        _ => (used.app.admin(used.guild, used.user).await, "Only an admin can do that."),
+    };
+    if !allowed {
+        return used.say(refused).await;
+    }
+    if action.name != "admins" && used.app.imprints.get().is_none() {
+        return used.say("Imprints are off.").await;
     }
     let guild = used.guild.to_string();
     let said = match action.name.as_str() {
+        "admins" => {
+            let role = options.iter().find_map(|option| match option.value {
+                CommandOptionValue::Role(role) => Some(role.to_string()),
+                _ => None,
+            });
+            // Discord gives everyone a role with the server's id.
+            if role.as_ref() == Some(&guild) {
+                return used.say("That's everyone. Pick another role.").await;
+            }
+            match (used.app.db().save_admin_role(&guild, role.as_deref().unwrap_or_default()).await, role) {
+                (Ok(()), Some(role)) => format!("People with <@&{role}> can now change my settings here, like anyone who can manage this server."),
+                (Ok(()), None) => "Only people who can manage this server can change my settings here now.".to_owned(),
+                (Err(_), _) => "That didn't save. Try again in a minute.".to_owned(),
+            }
+        }
+        "reset" => match used.app.db().reset_published(&guild).await {
+            Ok(()) => "Today's publish limit starts over. The limits on Imprints, versions and storage stay.".to_owned(),
+            Err(_) => "That didn't save. Try again in a minute.".to_owned(),
+        },
         "address" => {
             let Some(name) = get("name").filter(|name| !matches!(name.as_str(), "www" | "admin" | "api" | "mail" | "status" | "open")) else {
                 return used.say("Pick another name, using only letters, numbers and hyphens.").await;
@@ -458,7 +483,7 @@ async fn pressed(agents: &Arc<Agents>, used: &Used<'_>, message: Id, text: &str,
         }
         "change" | "cancel" => {
             let Some((made, id, asker)) = about(rest) else { return };
-            if asker != used.user && !used.moderates() {
+            if asker != used.user && !used.moderates().await {
                 return used.say("Only whoever asked for it, or a moderator, can do that.").await;
             }
             if name == "change" {
@@ -502,7 +527,7 @@ async fn change(agents: &Arc<Agents>, used: &Used<'_>, user: &twilight_model::us
     let wrote = filled(form, "change");
     let (text, note) = match form.custom_id.split_once(':').and_then(|(_, rest)| about(rest)) {
         Some((made, id, asker)) => {
-            if asker != used.user && !used.moderates() {
+            if asker != used.user && !used.moderates().await {
                 return used.say("Only whoever asked for it, or a moderator, can do that.").await;
             }
             let how = match made {

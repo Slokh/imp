@@ -3,7 +3,7 @@
 //! themselves, time zones). When the message imp answers, or the one it replies to, uses a
 //! remembered catchphrase, custom emoji or sticker, that turn gets a note saying what it refers to,
 //! as background for understanding it. Boundaries are the one strict part: code enforces them where imp acts, and only
-//! the person they protect (or the maintainer) can set or lift one.
+//! the person they protect (or a server admin) can set or lift one.
 
 use std::ops::RangeInclusive;
 
@@ -281,9 +281,9 @@ pub fn hold_until(hours: Option<f64>, now: i64) -> Result<Option<i64>, String> {
     }
 }
 
-/// Who may set or lift a boundary about subject: only the subject, or the maintainer.
-pub fn may_change(requester: &str, subject: &str, maintainer: bool) -> bool {
-    !requester.is_empty() && (requester == subject || maintainer)
+/// Who may set or lift a boundary about subject: only the subject, or a server admin.
+pub fn may_change(requester: &str, subject: &str, admin: bool) -> bool {
+    !requester.is_empty() && (requester == subject || admin)
 }
 
 /// Whether an active boundary of this kind protects this person.
