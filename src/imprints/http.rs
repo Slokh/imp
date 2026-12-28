@@ -12,7 +12,7 @@ use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 
 use super::{BASE64, DOMAIN, label, launcher, origin, path_part, thumbnail};
-use crate::{agent::now, app::App};
+use crate::{agent::now, app::App, discord::gateway};
 
 const LANDING: &str = include_str!("../../apps/home/public/index.html");
 const SCRIPT: &str = include_str!("imp.js");
@@ -154,6 +154,15 @@ async fn serve(app: &Arc<App>, request: Request) -> Result<Reply, String> {
             return Ok(asset);
         }
         if matches!(host, Host::Root) {
+            // scripts/watch.sh reads it. A database that can't answer fails the request.
+            if path == "/health" {
+                app.db().ping().await?;
+                return Ok(if gateway::connected() {
+                    typed(Status::OK, "text/plain", "ok\n")
+                } else {
+                    failure(Status::SERVICE_UNAVAILABLE, "Discord is disconnected\n")
+                });
+            }
             if path == "/hex" {
                 return Ok(redirect(&request, Status::PERMANENT_REDIRECT, "/hex/"));
             }

@@ -1022,6 +1022,7 @@ async function imprints(dispatch) {
 
   const landing = await req('imp.house', '/')
   check('the homepage does not link to the Hex viewer', landing.status === 200 && landing.body.includes('id="title">Make it in') && !/href="\/hex\/?"/.test(landing.body) && landing.headers['x-robots-tag'].includes('noindex') && !landing.headers['set-cookie'])
+  check('the health check passes while Discord and the database answer', (await req('imp.house', '/health')).status === 200 && (await req('example.imp.house', '/health')).status === 404)
   const hexRedirect = await req('imp.house', '/hex')
   check('the homepage serves its CSS and demo, and /hex opens Hex',
     (await req('imp.house', '/home.css')).headers['content-type'].startsWith('text/css') &&

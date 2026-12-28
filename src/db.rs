@@ -736,6 +736,11 @@ impl Db {
         .map(drop)
     }
 
+    /// Fails when the database can't answer.
+    pub async fn ping(&self) -> Result<()> {
+        self.query(SqlAccess::Read, "imp.ping", "SELECT 1::text", &[]).await.map(drop)
+    }
+
     pub async fn setting(&self, key: &str) -> Result<Option<String>> {
         let rows = self.query(SqlAccess::Read, "imp.setting", "SELECT value FROM settings WHERE key = $1", &[key]).await?;
         Ok(rows.first().map(|row| text(row, 0)))

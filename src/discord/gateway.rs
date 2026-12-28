@@ -1,4 +1,7 @@
-use std::time::Duration;
+use std::{
+    sync::atomic::{AtomicI64, Ordering},
+    time::Duration,
+};
 
 use nanocode_sync::{SinkExt, StreamExt, unbounded};
 use nanocode_websocket::{Connector, Message, connect_async_tls_with_config};
@@ -7,10 +10,19 @@ use serde_json::{Value, json};
 use twilight_model::gateway::event::{DispatchEvent, GatewayEvent, GatewayEventDeserializer};
 use twilight_model::guild::Permissions;
 
+use crate::agent::now;
+
 pub const GATEWAY: &str = "wss://gateway.discord.gg";
 /// GUILDS, GUILD_MEMBERS, GUILD_MESSAGES and MESSAGE_CONTENT.
 const INTENTS: u64 = (1 << 0) | (1 << 1) | (1 << 9) | (1 << 15);
 const FATAL: [u16; 6] = [4004, 4010, 4011, 4012, 4013, 4014];
+/// When Discord last sent an event or answered a heartbeat, which it does about every 41 seconds.
+static HEARD: AtomicI64 = AtomicI64::new(0);
+
+/// Whether the connection to Discord is up: heard from in the last two minutes.
+pub fn connected() -> bool {
+    now() - HEARD.load(Ordering::Relaxed) < 120_000
+}
 
 struct Resume {
     seq: u64,
@@ -118,7 +130,10 @@ async fn connect(
             }
             event = next_event(&mut socket, &mut limited) => match event? {
                 None => return Ok(Ending::Reconnect),
-                Some(GatewayEvent::HeartbeatAck) => acknowledged = true,
+                Some(GatewayEvent::HeartbeatAck) => {
+                    acknowledged = true;
+                    HEARD.store(now(), Ordering::Relaxed);
+                }
                 Some(GatewayEvent::Heartbeat(_)) => send(&mut socket, &json!({ "op": 1, "d": seq })).await?,
                 Some(GatewayEvent::Reconnect) => return Ok(Ending::Reconnect),
                 Some(GatewayEvent::InvalidateSession(resumable)) => {
@@ -128,6 +143,7 @@ async fn connect(
                 Some(GatewayEvent::Hello(_)) => {}
                 Some(GatewayEvent::Dispatch(sequence, event)) => {
                     seq = Some(sequence);
+                    HEARD.store(now(), Ordering::Relaxed);
                     match &event {
                         DispatchEvent::Ready(ready) => {
                             *resume = Some(Resume { seq: sequence, session: ready.session_id.clone(), url: ready.resume_gateway_url.clone() });
