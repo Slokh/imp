@@ -8,8 +8,8 @@ use twilight_model::gateway::event::{DispatchEvent, GatewayEvent, GatewayEventDe
 use twilight_model::guild::Permissions;
 
 pub const GATEWAY: &str = "wss://gateway.discord.gg";
-/// GUILDS, GUILD_MEMBERS, GUILD_MESSAGES, GUILD_MESSAGE_REACTIONS and MESSAGE_CONTENT.
-const INTENTS: u64 = (1 << 0) | (1 << 1) | (1 << 9) | (1 << 10) | (1 << 15);
+/// GUILDS, GUILD_MEMBERS, GUILD_MESSAGES and MESSAGE_CONTENT.
+const INTENTS: u64 = (1 << 0) | (1 << 1) | (1 << 9) | (1 << 15);
 const FATAL: [u16; 6] = [4004, 4010, 4011, 4012, 4013, 4014];
 
 struct Resume {

@@ -1,22 +1,18 @@
 mod actions;
 mod agent;
-mod ambient;
 mod app;
 mod archive;
-mod attention;
 mod awaited;
 mod config;
 mod db;
 mod discord;
 mod fetch;
-mod hangout;
 mod image;
 mod imprints;
 mod llm;
 mod memory;
 mod menu;
 mod mercator;
-mod noticer;
 mod postgres;
 mod reader;
 mod render;
@@ -130,15 +126,6 @@ async fn save_channels(app: &App, event: &DispatchEvent, created: Option<discord
     }
 }
 
-/// A reaction's emoji as text: the unicode emoji, or a custom one as <:name:id>.
-fn reaction_emoji(emoji: &twilight_model::channel::message::EmojiReactionType) -> String {
-    use twilight_model::channel::message::EmojiReactionType;
-    match emoji {
-        EmojiReactionType::Unicode { name } => name.clone(),
-        EmojiReactionType::Custom { animated, id, name } => format!("<{}:{}:{id}>", if *animated { "a" } else { "" }, name.as_deref().unwrap_or("_")),
-    }
-}
-
 async fn run() -> Result<(), String> {
     let mut config = Config::load(|name| std::env::var(name).ok())?;
     let (sql, options) = postgres::app(&config.database_url).await?;
@@ -171,14 +158,10 @@ async fn run() -> Result<(), String> {
         nanocode_executor::spawn(keep_events(Arc::clone(&app), kept));
     }
     app.load_generations(app.db().generations().await?);
-    app.load_ambient(app.db().servers().await?);
     if let Some(port) = app.config.web_port {
         let imprints = imprints::Imprints::open(app.db()).await?;
         let _ = app.imprints.set(imprints);
         imprints::listen(Arc::clone(&app), port).await?;
-    }
-    if app.config.noticer_model.is_none() {
-        log(json!({ "event": "noticer.off" }));
     }
     if let Some(connected) = mercator::Mercator::new(&app.config, app.db().setting("mercator_oauth").await?)? {
         let _ = app.mercator.set(connected);
@@ -245,12 +228,7 @@ async fn run() -> Result<(), String> {
                     agents.enqueue(message.0.clone());
                 }
                 let triggers = Arc::clone(&agents);
-                let stickers: Vec<String> = message.sticker_items.iter().map(|sticker| sticker.id.to_string()).collect();
-                nanocode_executor::spawn(async move {
-                    triggers.on_message(&stored).await;
-                    attention::on_message(triggers.app(), &stored, &stickers).await;
-                    hangout::on_message(&triggers, &stored, addressed).await;
-                });
+                nanocode_executor::spawn(async move { triggers.on_message(&stored).await });
             }
             DispatchEvent::InteractionCreate(used) => {
                 nanocode_executor::spawn(actions::on_interaction(Arc::clone(&agents), used.0.clone()));
@@ -267,23 +245,6 @@ async fn run() -> Result<(), String> {
                 let guild = deleted.guild_id.map(|guild| guild.to_string()).unwrap_or_default();
                 for id in &deleted.ids {
                     let _ = app.db().delete_message(&guild, &id.to_string()).await;
-                }
-            }
-            // One on something imp brought up or said on its own says how it landed.
-            DispatchEvent::ReactionAdd(reaction) => {
-                if let Some(guild) = reaction.guild_id.filter(|guild| app.active(guild.get())) {
-                    let app = Arc::clone(&app);
-                    let added = attention::Reaction {
-                        message_id: reaction.message_id.to_string(),
-                        channel_id: reaction.channel_id.to_string(),
-                        user_id: reaction.user_id.to_string(),
-                        emoji: reaction_emoji(&reaction.emoji),
-                    };
-                    nanocode_executor::spawn(async move {
-                        let guild = guild.to_string();
-                        attention::on_reaction(&app, &added, &guild).await;
-                        hangout::on_reaction(&app, &added, &guild).await;
-                    });
                 }
             }
             DispatchEvent::GuildDelete(gone) => {
@@ -307,18 +268,4 @@ async fn run() -> Result<(), String> {
     }
 
     gateway.await.map_err(|error| error.to_string())?
-}
-
-#[cfg(test)]
-mod tests {
-    use twilight_model::{channel::message::EmojiReactionType, id::Id};
-
-    #[test]
-    fn reactions_keep_their_emoji_as_written() {
-        assert_eq!(super::reaction_emoji(&EmojiReactionType::Unicode { name: "🔥".into() }), "🔥");
-        let custom = EmojiReactionType::Custom { animated: false, id: Id::new(42), name: Some("pog".into()) };
-        assert_eq!(super::reaction_emoji(&custom), "<:pog:42>");
-        let gone = EmojiReactionType::Custom { animated: true, id: Id::new(7), name: None };
-        assert_eq!(super::reaction_emoji(&gone), "<a:_:7>");
-    }
 }

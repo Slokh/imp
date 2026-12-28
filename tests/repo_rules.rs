@@ -344,9 +344,9 @@ fn tables(sql: &str) -> Vec<&str> {
 /// Everything imp keeps belongs to one server, so each query over a table with a guild_id says whose rows it means.
 #[test]
 fn queries_name_their_server() {
-    // The start-up loads, the servers whose data is due for deletion, and the spend cap all servers share.
+    // The start-up loads, the servers imp knows, those whose data is due for deletion, and the spend cap all servers share.
     let every_server = [
-        "SELECT guild_id, ambient, ambient_paused FROM servers",
+        "SELECT guild_id FROM servers",
         "SELECT thread, generation::text FROM generations",
         "SELECT guild_id FROM servers WHERE removed_at < $1::bigint",
         "SELECT coalesce(sum(usd), 0)::text FROM mercator_runs WHERE created_at > $1::bigint",

@@ -138,14 +138,11 @@ pub fn referenced<'a>(memories: &'a [Memory], said: &[Said], asker: &str) -> Vec
     found
 }
 
-/// Every memory one message uses by an alias, sensitive ones included (for counting who uses what).
-pub fn mentioned<'a>(memories: &'a [Memory], said: &Said) -> Vec<&'a Memory> {
-    memories.iter().filter(|memory| memory.aliases.iter().any(|each| alias(each).is_some_and(|alias| said.says(&alias)))).collect()
-}
-
-/// Every memory with this custom emoji or sticker id as an alias.
-pub fn with_id<'a>(memories: &'a [Memory], id: &str) -> Vec<&'a Memory> {
-    memories.iter().filter(|memory| memory.aliases.iter().any(|each| alias(each) == Some(Alias::Id(id.to_owned())))).collect()
+/// The note about what these messages refer to, from the memories seen from this channel.
+pub async fn recall(app: &crate::app::App, channel: crate::discord::Id, asker: &str, said: &[Said]) -> Option<String> {
+    let readable = app.cache().readable(channel);
+    let memories = app.db().memories(&readable).await.ok()?;
+    references_note(&referenced(&memories, said, asker))
 }
 
 /// The note a turn gets about memories: what was just said refers to, as background for
@@ -221,8 +218,6 @@ pub enum Kind {
     NoReact,
     /// No using images they posted as input to image tools.
     ProtectArt,
-    /// Ambient chime-ins never address or react to them.
-    NoUnprompted,
 }
 
 impl Kind {
@@ -230,7 +225,6 @@ impl Kind {
         match text {
             "no_react" => Some(Self::NoReact),
             "protect_art" => Some(Self::ProtectArt),
-            "no_unprompted" => Some(Self::NoUnprompted),
             _ => None,
         }
     }
@@ -239,7 +233,6 @@ impl Kind {
         match self {
             Self::NoReact => "no_react",
             Self::ProtectArt => "protect_art",
-            Self::NoUnprompted => "no_unprompted",
         }
     }
 
@@ -248,7 +241,6 @@ impl Kind {
         match self {
             Self::NoReact => "Not reacting to that message. Carry on without a reaction.",
             Self::ProtectArt => "That image can't be used as input. Go on without it.",
-            Self::NoUnprompted => "Not chiming in with that person.",
         }
     }
 }

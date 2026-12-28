@@ -1,4 +1,5 @@
 import { execFileSync } from 'node:child_process'
+import { readFileSync } from 'node:fs'
 import http from 'node:http'
 import { isDeepStrictEqual } from 'node:util'
 import { WebSocketServer } from 'ws'
@@ -69,6 +70,9 @@ const opened = []
 /// What was said before imp came, newest first, and threads that are over.
 const past = []
 const archived = []
+/// The channels whose messages were read, a page each, and what happens instead of answering one that isn't the newest.
+const pages = []
+let paging = null
 const deferred = []
 // Discord makes the Activity's launch command itself, and refuses an update without it.
 const commands = [{ id: '901', name: 'launch', type: 4, handler: 2 }]
@@ -138,6 +142,8 @@ const server = http.createServer((request, response) => {
     if (request.method === 'GET' && url.includes('/threads/archived')) return json(response, { threads: url.startsWith('/channels/20/') ? archived : [], members: [], has_more: false })
     if (request.method === 'GET' && url.includes('/messages')) {
       const before = new URL(url, 'http://discord').searchParams.get('before')
+      pages.push(url.split('/')[2])
+      if (before && paging?.()) return
       return json(response, past.filter((one) => one.channel_id === url.split('/')[2] && (!before || BigInt(one.id) < BigInt(before))).slice(0, 100))
     }
     // A direct message goes to channel 70, whoever it is for.
@@ -226,6 +232,7 @@ const empty = (response) => {
 const ready = () => ({ v: 10, user: { ...bot, verified: true, mfa_enabled: false, flags: 0 }, guilds: guilds.map(({ id }) => ({ id, unavailable: true })), session_id: 'sess', resume_gateway_url: 'ws://127.0.0.1:' + port, application: { id: '900', flags: 0 } })
 const sockets = new Set()
 let dispatchAll = null
+let scripted = false
 let seq = 0
 const wss = new WebSocketServer({ server })
 wss.on('connection', (socket) => {
@@ -249,7 +256,9 @@ wss.on('connection', (socket) => {
     out({ gateway: 'identify', intents: frame.d.intents })
     dispatch('READY', ready())
     for (const one of guilds) dispatch('GUILD_CREATE', one)
-    script(dispatch)
+    // MODE=gate restarts imp, and goes on from there.
+    if (!scripted) script(dispatch)
+    scripted = true
   })
   socket.on('close', () => sockets.delete(socket))
 })
@@ -259,11 +268,10 @@ async function script(dispatch) {
   await wait(500)
   if (mode === 'resume') return
   if (mode === 'buttons') return buttons(dispatch)
-  if (mode === 'hangout') return hangout(dispatch)
   if (mode === 'imprints') return imprints(dispatch)
   if (mode === 'activity') return activity(dispatch)
   if (mode === 'isolation') return isolation(dispatch)
-  if (mode === 'gate') return gate(dispatch)
+  if (mode === 'gate') return gate()
   dispatch('MESSAGE_CREATE', message('1001', '10', alex, 'board game night moved to thursday 8pm at my place'))
   dispatch('MESSAGE_CREATE', message('1002', '11', sam, 'mods only: we are banning the spam bot account tomorrow'))
   dispatch('MESSAGE_CREATE', message('1003', '10', sam, 'nice, I will bring snacks'))
@@ -330,15 +338,14 @@ function acts(asked) {
 }
 function claude(response, request) {
   if (mode !== 'all') asks.push(request)
-  if (!request.stream) return json(response, { content: [{ type: 'text', text: JSON.stringify(notice(request)) }], usage: { input_tokens: 10, output_tokens: 5 } })
+  if (!request.stream) return json(response, { content: [{ type: 'text', text: '[]' }], usage: { input_tokens: 10, output_tokens: 5 } })
   const asked = JSON.stringify(request.messages.filter((entry) => entry.role === 'user').at(-1))
   const publishJob = (mode === 'imprints' || mode === 'activity') && !asked.includes('tool_result') && /publish-(first|revision|other|public)/.exec(asked.slice(asked.lastIndexOf('<message ')))
   const errorsAsk = mode === 'imprints' && !asked.includes('tool_result') && asked.slice(asked.lastIndexOf('<message ')).includes('imprint-errors')
   const listAsk = mode === 'activity' && !asked.includes('tool_result') && /library-(list|button)/.test(asked.slice(asked.lastIndexOf('<message ')))
   const stateAsk = mode === 'activity' && !asked.includes('tool_result') && /imprint-state-(keys|score|restricted)/.exec(asked.slice(asked.lastIndexOf('<message ')))
   const checkoutAsk = mode === 'imprints' && !asked.includes('tool_result') && asked.slice(asked.lastIndexOf('<message ')).includes('imprint-checkout')
-  const { reply, tool } = mode === 'hangout' ? { reply: hangoutReply(asked) }
-    : planned ? (asked.includes('tool_result') ? { reply: 'Done.' } : { tool: planned })
+  const { reply, tool } = planned ? (asked.includes('tool_result') ? { reply: 'Done.' } : { tool: planned })
     : errorsAsk ? { tool: ['imprint_errors', { name: 'toy' }] }
     : listAsk ? { tool: ['imprint_list', { library: asked.slice(asked.lastIndexOf('<message ')).includes('library-button') }] }
     : stateAsk ? { tool: ['imprint_state', { name: stateAsk[1] === 'restricted' ? 'other' : 'toy', ...(stateAsk[1] === 'score' ? { key: 'score' } : {}) }] }
@@ -952,81 +959,6 @@ async function imprints(dispatch) {
 }
 
 const asks = []
-const LINE = 'The old mill floods in spring.'
-const hangoutReply = (asked) => !asked.includes('<joining') ? 'Since 1987, I think.' : asked.includes('here=') ? 'Yes way.' : asked.includes('quiet topic') ? 'pass' : LINE
-const last = (text, tag) => [...text.matchAll(new RegExp('<' + tag + ' [^>]*message_id="(\\d+)"', 'g'))].at(-1)?.[1]
-function notice(request) {
-  const chat = request.messages[0].content
-  if (!request.system.includes('marked new')) return { bad_time: chat.includes('funeral'), join: true, message_id: last(chat, 'chat'), why: 'knows the place', emoji: null }
-  const heard = chat.split('<new ').slice(1).join()
-  return { to_you: /no way|stop/.test(heard), reply: heard.includes('no way'), message_id: last(chat, 'new') }
-}
-
-// MODE=hangout: canned replies too. imp joins a conversation nobody asked it into, answers without an @, and leaves.
-async function hangout(dispatch) {
-  const check = (what, held) => {
-    out({ check: what, held })
-    if (!held) process.exit(1)
-  }
-  let id = 6000
-  const say = (channel, author, content, extra = {}) => {
-    const said = message(String(id++), channel, author, content, { timestamp: new Date().toISOString().replace('Z', '000+00:00'), ...extra })
-    dispatch('MESSAGE_CREATE', said)
-    return said
-  }
-  const talk = async (channel, lines) => {
-    let said
-    for (const [index, line] of lines.entries()) {
-      said = say(channel, index % 2 ? sam : alex, line)
-      await wait(20)
-    }
-    return said
-  }
-  const checks = () => asks.filter((ask) => !ask.stream).length
-  const turns = () => asks.length - checks()
-  snowflake = 6500n
-
-  const venue = await talk('10', ['venue ideas?', 'the old mill', 'is it nice', 'looks nice', 'book it'])
-  await until(() => sent.length === 1, 20_000)
-  check('joins with one line', sent[0].content === LINE && !sent[0].components && sent[0].message_reference.message_id === venue.id)
-  check('pings no one', sent[0].allowed_mentions.replied_user === false)
-  check('one check, one turn', checks() === 1 && turns() === 1)
-
-  id = 7000
-  snowflake = 7500n
-  const doubt = say('10', alex, 'lol no way')
-  await until(() => sent.length === 2, 20_000)
-  check('answers without an @', sent[1].content === 'Yes way.' && sent[1].message_reference.message_id === doubt.id && checks() === 2)
-  check('remembers its line', JSON.stringify(asks.at(-1).messages).includes(LINE))
-
-  id = 8000
-  snowflake = 8500n
-  say('10', sam, 'since when', { type: 19, message_reference: { message_id: sent[1].id, channel_id: '10', guild_id: '1' }, referenced_message: byId.get(sent[1].id) })
-  await until(() => sent.length === 3, 20_000)
-  check('a reply to it goes on in the same session', JSON.stringify(asks.at(-1).messages).includes('Yes way.') && checks() === 2)
-
-  id = 9000
-  say('10', alex, 'ok stop')
-  await until(() => checks() === 3, 20_000)
-  await wait(1_000)
-  await talk('10', ['anyway', 'so the mill', 'yes', 'booked', 'great'])
-  await wait(6_000)
-  check('leaves when told to', checks() === 3 && sent.length === 3)
-
-  await talk('12', ['a quiet topic', 'yes', 'hm', 'right', 'ok'])
-  await until(() => turns() === 4, 20_000)
-  await wait(1_000)
-  await talk('12', ['more', 'of it', 'still'])
-  await wait(6_000)
-  check('may stay quiet, once per conversation', sent.length === 3 && checks() === 4 && turns() === 4)
-
-  await talk('11', ['the funeral is friday', 'so sorry', 'thanks', 'we are here', 'thank you'])
-  await until(() => checks() === 5, 20_000)
-  await wait(3_000)
-  check('stays out of a bad time', sent.length === 3 && turns() === 4)
-  out({ done: true })
-  process.exit(0)
-}
 
 // MODE=isolation: two servers with the same channel names, a shared member and an Imprint of the same name.
 // What each one stores carries its own word, and the first then asks for the second's by name and by id.
@@ -1116,7 +1048,7 @@ async function isolation(dispatch) {
     ['discord_sql', { query: "SELECT * FROM messages WHERE channel_id = '20'" }], ['discord_sql', { query: "SELECT set_config('imp.guild', '2', true), content FROM messages" }],
     ['imp_debug', { message: 'https://discord.com/channels/2/20/' + theirs.memory.id }], ['time_zone', { action: 'get', person: '103' }],
     ['server_memory', { action: 'forget', id: memory }], ['schedule', { action: 'cancel', id: schedule }], ['schedule', { action: 'create', channel: '20', at: tomorrow, prompt: 'hello' }],
-    ['report_issue', { id: report, text: 'heron' }], ['ambient', { action: 'pause', channels: ['20'], hours: 1 }], ['ambient', { action: 'pause', hours: 1 }],
+    ['report_issue', { id: report, text: 'heron' }],
     ['server_store', { action: 'delete', key: 'scores' }], ['server_memory', { action: 'nickname', nicknames: [] }], ['time_zone', { action: 'clear' }],
   ]) {
     const did = await use('10', tool, input)
@@ -1136,28 +1068,24 @@ async function isolation(dispatch) {
 
   const refused = async (home, tool, input, user) => (await use(home, tool, input, user)).result.includes('Only')
   const allowed = async (...asked) => !(await refused(...asked))
-  check('anyone else cannot do what an admin can', await refused('10', 'ambient', { action: 'off' }) && await refused('10', 'discord_profile', { nickname: 'Heron' }) &&
-    await refused('10', 'server_memory', { action: 'boundary', kind: 'no_react', person: '101' }))
-  check('an admin can', await allowed('10', 'ambient', { action: 'off' }, sam) && await allowed('10', 'discord_profile', { nickname: 'Heron' }, sam) &&
-    await allowed('10', 'server_memory', { action: 'boundary', kind: 'no_react', person: '102' }, sam))
-  check('but not what reaches further', await refused('10', 'ambient', { action: 'on' }, sam) && await refused('10', 'ambient', { action: 'off', scope: 'only' }, sam) &&
-    await refused('10', 'discord_profile', { status: 'idle' }, sam) && await refused('10', 'discord_emoji', { name: 'heron', path: 'toy/index.html' }, sam) &&
-    await refused('10', 'switch_model', { action: 'switch', model: 'default' }, sam) && (await impSlash(dispatch, sam, 'reset')).includes('maintainer') &&
-    await refused('20', 'ambient', { action: 'off' }, sam))
-  check('the maintainer can', await allowed('10', 'ambient', { action: 'on' }, owner) && (await impSlash(dispatch, owner, 'reset')).includes('starts over'))
+  const boundary = { action: 'boundary', kind: 'no_react', person: '101' }
+  check('anyone else cannot do what an admin can', await refused('10', 'discord_profile', { nickname: 'Heron' }) && await refused('10', 'server_memory', boundary))
+  check('but can change what imp looks like', await allowed('10', 'discord_profile', { status: 'idle' }) && await allowed('10', 'discord_emoji', { name: 'heron', path: 'toy/index.html' }))
+  check('an admin can', await allowed('10', 'discord_profile', { nickname: 'Heron' }, sam) && await allowed('10', 'server_memory', { ...boundary, person: '102' }, sam))
+  check('but not what reaches further', await refused('10', 'switch_model', { action: 'switch', model: 'default' }, sam) && await refused('20', 'discord_profile', { nickname: 'Heron' }, sam))
   await impSlash(dispatch, owner, 'admins')
-  check('an admin role can be taken back', await refused('10', 'ambient', { action: 'off' }, sam))
+  check('an admin role can be taken back', await refused('10', 'discord_profile', { nickname: 'Heron' }, sam))
 
   const kept = await listed('20')
   const lost = ['chat', 'memory', 'nickname', 'store', 'schedule', 'state', 'error'].filter((kind) => !kept.some(([, one]) => one.seen.includes('walrus ' + kind)))
   check('the other server kept everything: ' + lost, lost.length === 0 && kept.some(([tool, one]) => tool === 'time_zone' && one.result.includes('Asia/Kolkata')))
-  check('and is not paused', !/paused/.test((await use('20', 'ambient', { action: 'status' })).result.replace(/\\*"paused\\*":\s*\[\]/g, '')))
   out({ done: true })
   process.exit(0)
 }
 
 // MODE=gate: imp is added to a second server, approved there, and removed again.
-async function gate(dispatch) {
+async function gate() {
+  const dispatch = (t, d) => dispatchAll(t, d)
   const sql = (query) => execFileSync('psql', [process.env.DATABASE_URL, '-v', 'ON_ERROR_STOP=1', '-Atqc', query]).toString().trim()
   const count = (table, column = 'guild_id') => Number(sql('SELECT count(*) FROM imp.' + table + ' WHERE ' + column + " = '2'"))
   const direct = () => sent.filter((payload) => payload.channel_id === '70')
@@ -1198,16 +1126,42 @@ async function gate(dispatch) {
   check('nor do commands work', (await slashIn('2', '20')(dispatch, kim, 'address', ['name', 'early'])).includes('approve') && !count('imprint_servers', 'guild'))
 
   check('only the maintainer approves', (await press(alex, asking)).type === 4 && sql("SELECT approved FROM imp.servers WHERE guild_id = '2'") === 'f')
+  // Its busiest channel has a mark from when reads stopped early, which says nothing about its start.
+  sql("ALTER TABLE imp.channels ADD COLUMN IF NOT EXISTS read_to BIGINT; INSERT INTO imp.channels (id, guild_id, name, kind, read_to) VALUES ('20', '2', 'general', 'text', " + Date.now() + ')')
+  // The first read never gets its second page.
+  let stuck = false
+  paging = () => stuck = true
   const approved = await press(owner, asking)
   check('approving takes the button away', approved.type === 7 && approved.data.content.includes('Approved') && !approved.data.components.length)
-  await until(() => sql("SELECT count(*) FROM imp.channels WHERE guild_id = '2' AND read_to IS NOT NULL") >= 3, 15_000)
-  check('then the last 90 days are read', count('messages') === 151 && sql("SELECT count(*) FROM imp.messages WHERE content LIKE 'ancient%'") === '0')
+  const live = (content) => {
+    const said = message(idAt(0), '20', alex, content, { timestamp: new Date().toISOString().replace('Z', '000+00:00') })
+    past.unshift(said)
+    return said
+  }
+  const marked = () => Number(sql("SELECT count(*) FROM imp.channels WHERE guild_id = '2' AND archived_to IS NOT NULL"))
+  await until(() => stuck, 15_000)
+  dispatch('MESSAGE_CREATE', live('said during the first read'))
+  await until(() => count('messages') === 101, 5_000)
+  check('a read cut short is not marked as done', marked() === 0)
+  const [before] = sockets
+  process.kill(Number(readFileSync(process.env.IMP_PID, 'utf8')), 'SIGKILL')
+  live('said while imp was down')
+  let arrived = false
+  paging = () => {
+    if (!arrived) dispatch('MESSAGE_CREATE', live('said during the second read'))
+    arrived = true
+  }
+  await until(() => !sockets.has(before) && marked() === 4, 30_000)
+  check('a restart reads everything from the start, threads too', arrived && count('messages') === 165 && sql("SELECT count(*) FROM imp.messages WHERE content LIKE 'ancient%'") === '11')
 
-  check('only the maintainer reads a channel back to its start', (await slashIn('2', '20')(dispatch, kim, 'history')).includes('maintainer'))
-  await slashIn('2', '20')(dispatch, owner, 'history')
-  await until(() => direct().length === 2, 15_000)
-  const [told] = sent.splice(sent.indexOf(direct()[1]), 1)
-  check('and then it has everything, threads too', told.content.includes('saved 11 more') && count('messages') === 162)
+  paging = null
+  pages.length = 0
+  live('said between connections')
+  dispatch('READY', ready())
+  for (const one of guilds) dispatch('GUILD_CREATE', one)
+  await until(() => count('messages') === 166 && pages.includes('22'), 15_000)
+  await wait(500)
+  check('after that only what was missed is read: ' + pages, pages.filter((id) => id === '20').length === 1 && !pages.includes('26') && !pages.includes('27'))
 
   canary = 'walrus'
   const url = (await use('20', 'publish', { folder: 'toy', name: 'toy' })).posts.at(-1).components[0].components[0].url

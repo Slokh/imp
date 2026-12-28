@@ -1,12 +1,11 @@
-//! What people said before imp was there, or while it was away: each channel is read back to where the last read got, and
-//! never further than HISTORY unless the maintainer asks for all of a channel.
+//! What people said before imp was there, or while it was away: each channel is read back to its start once, and after
+//! that to where the last read got.
 
 use serde_json::json;
 use twilight_model::channel::Channel;
 
 use crate::{agent::now, app::App, db::Message, discord::Id};
 
-const HISTORY: i64 = 90 * 24 * 3_600_000;
 /// How far a read reaches into the last one, for messages sent while it started.
 const OVERLAP: i64 = 60_000;
 
@@ -17,7 +16,6 @@ pub async fn catch_up(app: &App, guild: Id) {
 
 async fn crawl(app: &App, guild: Id) -> usize {
     let started = now();
-    let oldest = started - HISTORY;
     let server = guild.to_string();
     let marks = match app.db().read_marks(&server).await {
         Ok(marks) => marks,
@@ -26,7 +24,7 @@ async fn crawl(app: &App, guild: Id) -> usize {
             return 0;
         }
     };
-    let since = |channel: Id| marks.get(&channel.to_string()).copied().unwrap_or_default().max(oldest);
+    let since = |channel: Id| marks.get(&channel.to_string()).copied().unwrap_or_default();
 
     let mut channels = {
         let cache = app.cache();
@@ -43,7 +41,7 @@ async fn crawl(app: &App, guild: Id) -> usize {
     }
     let parents = app.cache().thread_parents(guild);
     for parent in parents {
-        let Ok(threads) = app.rest.archived_threads(parent, oldest).await else { continue };
+        let Ok(threads) = app.rest.archived_threads(parent).await else { continue };
         for thread in &threads {
             app.cache().put_any(thread);
             save_thread(app, &server, thread).await;
@@ -64,7 +62,7 @@ async fn crawl(app: &App, guild: Id) -> usize {
         match read(app, guild, channel, since(channel)).await {
             Ok(saved) => {
                 total += saved;
-                // Not reached on an error, so the next connection reads that channel again.
+                // Not reached on an error or a restart, so the next connection reads that channel again.
                 let _ = app.db().mark_read(&server, &channel.to_string(), started - OVERLAP).await;
                 if saved > 0 {
                     crate::log(json!({ "event": "crawl.channel", "channel": channel, "saved": saved }));
@@ -74,20 +72,6 @@ async fn crawl(app: &App, guild: Id) -> usize {
         }
     }
     total
-}
-
-/// Archives all of a channel and its threads, and gives how many messages were new.
-pub async fn read_all(app: &App, guild: Id, channel: Id) -> Result<usize, String> {
-    let mut threads = app.rest.active_threads(guild).await.map_err(|error| error.to_string())?;
-    threads.retain(|thread| thread.parent_id.is_some_and(|parent| parent.get() == channel));
-    threads.extend(app.rest.archived_threads(channel, 0).await.map_err(|error| error.to_string())?);
-    let mut saved = read(app, guild, channel, 0).await?;
-    for thread in &threads {
-        app.cache().put_any(thread);
-        save_thread(app, &guild.to_string(), thread).await;
-        saved += read(app, guild, thread.id.get(), 0).await?;
-    }
-    Ok(saved)
 }
 
 async fn save_thread(app: &App, guild: &str, thread: &Channel) {

@@ -301,8 +301,8 @@ impl Rest {
         }
     }
 
-    /// Public threads under a channel archived since a time (ms), newest first, and whatever older ones share the last page.
-    pub async fn archived_threads(&self, channel: Id, since: i64) -> Result<Vec<Channel>> {
+    /// Every archived public thread under a channel, newest first.
+    pub async fn archived_threads(&self, channel: Id) -> Result<Vec<Channel>> {
         let mut found = Vec::new();
         let mut before = String::new();
         loop {
@@ -316,7 +316,7 @@ impl Rest {
             let more = value["has_more"].as_bool().unwrap_or(false);
             found.extend(threads);
             match last {
-                Some(last) if more && text::parse_time(&last).is_some_and(|at| at >= since) => before = format!("&before={}", text::encode(&last)),
+                Some(last) if more => before = format!("&before={}", text::encode(&last)),
                 _ => return Ok(found),
             }
         }

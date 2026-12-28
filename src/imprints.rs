@@ -112,7 +112,6 @@ pub async fn list(app: &App, turn: &Turn, input: &Value) -> Result<Value, String
     let hostname = app.db().imprint_address(&guild).await?;
     let library = hostname.filter(|_| launcher::enabled(app)).map(|host| format!("{}/", origin(&host)));
     if input["library"].as_bool() == Some(true)
-        && !turn.unprompted
         && turn.asker.is_none()
         && turn.request != 0
         && guild.parse().is_ok_and(|id| launcher::available(app, id))
@@ -187,7 +186,7 @@ pub async fn publish(app: &App, turn: &Turn, input: &Value) -> Result<Value, Str
     }
     let request = turn.request.to_string();
     let author = app.db().message(&guild, &request).await?.filter(|m| m.channel_id == channel && !m.bot);
-    if turn.asker.is_some() || turn.unprompted || author.is_none() {
+    if turn.asker.is_some() || author.is_none() {
         return Err("Only publish an Imprint when asked directly in a server conversation".into());
     }
     let slug = name_of(input)?;
@@ -200,7 +199,7 @@ pub async fn publish(app: &App, turn: &Turn, input: &Value) -> Result<Value, Str
     let default = format!("s-{}", random::<12>()?.replace('_', "0").replace('-', "1").to_ascii_lowercase());
     let draft = db::Draft { guild: &guild, channel: &channel, chain, slug, request: &request, files: &files, bytes, activity, metadata: &metadata };
     let (imprint, version) =
-        app.db().publish_imprint(draft, &id, &default).await?.ok_or("The server hit an Imprint, version, storage or daily publish limit")?;
+        app.db().publish_imprint(draft, &id, &default).await?.ok_or("This message already published an Imprint; ask again in a new one")?;
     Ok(json!({ "url": url(&imprint), "version": version, "activity": imprint.activity }))
 }
 
@@ -240,7 +239,7 @@ pub async fn revise(db: &Db, server: &str, slug: &str, activity: bool, changes: 
         activity: activity.then_some(true),
         metadata: &metadata,
     };
-    let (imprint, version) = db.publish_imprint(draft, "", server).await?.ok_or("The server hit a version, storage or daily publish limit")?;
+    let (imprint, version) = db.publish_imprint(draft, "", server).await?.ok_or("That didn't publish")?;
     Ok(json!({ "url": url(&imprint), "version": version, "activity": imprint.activity }))
 }
 

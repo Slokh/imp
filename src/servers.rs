@@ -46,7 +46,7 @@ pub async fn on_event(app: &Arc<App>, event: &DispatchEvent, created: Option<Id>
         // imp may have been removed from some while it was away.
         DispatchEvent::Ready(ready) => match app.db().servers().await {
             Ok(known) => {
-                for id in known.iter().filter_map(|(guild, _, _)| guild.parse::<Id>().ok()) {
+                for id in known.iter().filter_map(|guild| guild.parse::<Id>().ok()) {
                     if !ready.guilds.iter().any(|guild| guild.id.get() == id) {
                         app.set_active(id, false);
                         left(app, id, None).await;
@@ -114,7 +114,7 @@ pub async fn pressed(used: &Used<'_>, content: &str, button: &str) {
     }
     let id = guild.to_string();
     let (done, said, refused) = match action {
-        "approve" => (app.db().approve_server(&id).await, "Approved. I'm reading its last 90 days now.", "I'm not in that server any more."),
+        "approve" => (app.db().approve_server(&id).await, "Approved. I'm reading its history now.", "I'm not in that server any more."),
         "forget" => (app.db().expire_server(&id).await, "Deleting it all now.", "I'm back in that server, or its data is already gone."),
         _ => return,
     };
