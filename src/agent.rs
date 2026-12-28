@@ -749,7 +749,7 @@ impl Agents {
             if let Some(schedule) = schedule_of(&turn.request_id) {
                 self.schedule_outcome(channel, &turn.guild_id, schedule, failed.or(refused).as_deref()).await;
             }
-            self.restart_if_due().await;
+            self.restart_if_due(&turn).await;
         }
 
         if let Some(open) = live {
@@ -758,12 +758,21 @@ impl Agents {
         self.app.forget_workspace(&session);
     }
 
-    /// Kubernetes starts imp again on the new model; turns cut short resume from the database.
-    async fn restart_if_due(&self) {
-        if self.app.restart.load(std::sync::atomic::Ordering::SeqCst) {
-            nanocode_executor::sleep(Duration::from_secs(2)).await;
-            std::process::exit(0);
+    /// Once the turn that switched the model has replied, Kubernetes starts imp again on the new one.
+    /// The rest of what its message asked is left as a turn to resume there, in a session of the new model's.
+    async fn restart_if_due(&self, turn: &PendingTurn) {
+        let switched = self.app.restart.get().copied();
+        if switched.is_none() || switched != menu::answers(&turn.request_id) {
+            return;
         }
+        if let Some(request_id) = menu::after_switch(&turn.request_id) {
+            let next = PendingTurn { prompt: format!("{}\n{FRESH}\n{}", turn.prompt, menu::SWITCHED), request_id, ..turn.clone() };
+            if let Err(error) = self.app.db().start_turn(&next, now()).await {
+                crate::log(json!({ "event": "turn.unsaved", "request": next.request_id, "error": error }));
+            }
+        }
+        nanocode_executor::sleep(Duration::from_secs(2)).await;
+        std::process::exit(0);
     }
 
     /// Adds 👀 to the message a turn answers once it has run for EYES, so a long answer

@@ -48,6 +48,8 @@ pub struct Ask<'a> {
 pub struct Reply {
     pub text: String,
     pub sources: Vec<(String, String)>,
+    /// Why the model stopped and the tokens it used (ended), to explain a blank reply.
+    pub ended: Value,
 }
 
 impl Reply {
@@ -64,13 +66,27 @@ impl Reply {
 pub async fn ask(config: &Config, ask: Ask<'_>) -> Result<Reply, String> {
     let mut reply = ask_once(config, &ask).await?;
     if reply.text.trim().is_empty() && matches!(ask.web, Some(Web::Search { .. })) {
-        crate::log(json!({ "event": "web_search.blank" }));
+        crate::log(json!({ "event": "web_search.blank", "ended": reply.ended }));
         reply = ask_once(config, &ask).await?;
     }
     if reply.text.trim().is_empty() {
+        crate::log(json!({ "event": "llm.blank", "ended": reply.ended }));
         return Err("the model returned no text".into());
     }
     Ok(reply)
+}
+
+/// Why a provider's reply ended, in whichever of the four APIs' fields say so, with its token counts.
+/// It leaves out everything the model or the provider wrote.
+fn ended(reply: &Value) -> Value {
+    let choice = &reply["choices"][0];
+    let fields = [
+        ("reason", [&reply["stop_reason"], &reply["candidates"][0]["finishReason"], &reply["status"], &choice["finish_reason"]]),
+        ("detail", [&reply["promptFeedback"]["blockReason"], &reply["incomplete_details"]["reason"], &choice["native_finish_reason"], &Value::Null]),
+        ("error", [&reply["error"]["code"], &choice["error"]["code"], &Value::Null, &Value::Null]),
+        ("usage", [&reply["usage"], &reply["usageMetadata"], &Value::Null, &Value::Null]),
+    ];
+    fields.into_iter().filter_map(|(name, places)| Some((name.to_owned(), places.into_iter().find(|value| !value.is_null())?.clone()))).collect()
 }
 
 async fn ask_once(config: &Config, ask: &Ask<'_>) -> Result<Reply, String> {
@@ -142,7 +158,7 @@ async fn claude(config: &Config, client: &Client, model: &str, ask: &Ask<'_>) ->
         }
         other => other?,
     };
-    let mut out = Reply::default();
+    let mut out = Reply { ended: ended(&reply), ..Reply::default() };
     let mut results = Vec::new();
     let mut error = None;
     for block in reply["content"].as_array().into_iter().flatten() {
@@ -203,7 +219,7 @@ async fn gemini(config: &Config, client: &Client, model: &str, ask: &Ask<'_>) ->
     let request = client.post(format!("{GEMINI}/{model}:generateContent")).header("x-goog-api-key", key).json(&body);
     let reply = ask.send((GOOGLE, model), request, |reply| (None, Usage::gemini(reply))).await?;
     let candidate = &reply["candidates"][0];
-    let mut out = Reply::default();
+    let mut out = Reply { ended: ended(&reply), ..Reply::default() };
     for part in candidate["content"]["parts"].as_array().into_iter().flatten() {
         if part["thought"].as_bool() != Some(true) {
             out.text.push_str(part["text"].as_str().unwrap_or_default());
@@ -235,7 +251,7 @@ async fn openai(config: &Config, client: &Client, model: &str, ask: &Ask<'_>) ->
     }
     let request = client.post(OPENAI_RESPONSES).header("authorization", format!("Bearer {key}")).json(&body);
     let reply = ask.send((OPENAI, model), request, |reply| (charged(reply), Usage::openai(reply))).await?;
-    let mut out = Reply::default();
+    let mut out = Reply { ended: ended(&reply), ..Reply::default() };
     for item in reply["output"].as_array().into_iter().flatten().filter(|item| item["type"] == "message") {
         for content in item["content"].as_array().into_iter().flatten().filter(|content| content["type"] == "output_text") {
             out.text.push_str(content["text"].as_str().unwrap_or_default());
@@ -269,7 +285,7 @@ async fn openrouter(config: &Config, client: &Client, model: &str, ask: &Ask<'_>
     let request = client.post(OPENROUTER_CHAT).header("authorization", format!("Bearer {key}")).json(&body);
     let reply = ask.send((OPENROUTER, model), request, |reply| (charged(reply), Usage::chat(&reply["usage"]))).await?;
     let message = &reply["choices"][0]["message"];
-    let mut out = Reply { text: message["content"].as_str().unwrap_or_default().to_owned(), ..Reply::default() };
+    let mut out = Reply { text: message["content"].as_str().unwrap_or_default().to_owned(), ended: ended(&reply), ..Reply::default() };
     for note in message["annotations"].as_array().into_iter().flatten() {
         out.source(note["url_citation"]["url"].as_str(), note["url_citation"]["title"].as_str());
     }
@@ -587,6 +603,22 @@ mod tests {
         assert_eq!(Model::parse("claude-opus-5-6"), Ok(Model::ClaudeId("claude-opus-5-6".into())));
         assert!(Model::parse("gpt-x").is_ok() && Model::parse("nonsense").is_err());
         assert_eq!(route(Model::OpenRouter("x-ai/grok-4.7".into()), true, true), Model::OpenRouter("x-ai/grok-4.7".into()));
+    }
+
+    #[test]
+    fn a_blank_reply_says_why_it_ended_and_nothing_it_said() {
+        let usage = json!({ "completion_tokens": 4_096, "completion_tokens_details": { "reasoning_tokens": 4_096 } });
+        let cut = json!({ "choices": [{ "finish_reason": "length", "native_finish_reason": "MAX_TOKENS", "message": { "content": "", "reasoning": "private" } }], "usage": usage });
+        assert_eq!(ended(&cut), json!({ "reason": "length", "detail": "MAX_TOKENS", "usage": usage }));
+        // OpenRouter answers 200 when the provider behind it fails.
+        assert_eq!(ended(&json!({ "error": { "code": 502, "message": "private" } })), json!({ "error": 502 }));
+        let failed = json!({ "choices": [{ "finish_reason": "error", "error": { "code": 429, "message": "private" } }] });
+        assert_eq!(ended(&failed), json!({ "reason": "error", "error": 429 }));
+        assert_eq!(ended(&json!({ "candidates": [{ "finishReason": "SAFETY" }] })), json!({ "reason": "SAFETY" }));
+        assert_eq!(ended(&json!({ "promptFeedback": { "blockReason": "OTHER" } })), json!({ "detail": "OTHER" }));
+        assert_eq!(ended(&json!({ "stop_reason": "end_turn", "content": [] })), json!({ "reason": "end_turn" }));
+        let unfinished = json!({ "status": "incomplete", "incomplete_details": { "reason": "max_output_tokens" }, "error": null });
+        assert_eq!(ended(&unfinished), json!({ "reason": "incomplete", "detail": "max_output_tokens" }));
     }
 
     #[test]

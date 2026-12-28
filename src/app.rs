@@ -21,8 +21,8 @@ type Launch = (Option<String>, i64);
 pub struct App {
     pub cache: Mutex<Cache>,
     pub config: Config,
-    /// Set when the maintainer switched the model: imp restarts after the turn's reply to load it.
-    pub restart: std::sync::atomic::AtomicBool,
+    /// The message that had the maintainer's model switched: imp restarts after its reply to load it.
+    pub restart: OnceLock<Id>,
     pub db: Db,
     pub rest: Rest,
     pub store: Arc<dyn Store>,
@@ -133,7 +133,7 @@ impl App {
             active: Mutex::default(),
             rosters: Mutex::default(),
             posted: Mutex::default(),
-            restart: std::sync::atomic::AtomicBool::new(false),
+            restart: OnceLock::new(),
         }
     }
 

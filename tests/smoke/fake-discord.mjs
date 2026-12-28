@@ -340,7 +340,7 @@ function acts(asked) {
 }
 function claude(response, request) {
   if (mode !== 'all') asks.push(request)
-  if (!request.stream && request.tools) return json(response, { content: blanks-- > 0 ? [] : [{ type: 'text', text: 'Found the heron.' }], usage: { input_tokens: 10, output_tokens: 5 } })
+  if (!request.stream && request.tools) return json(response, { ...(blanks-- > 0 ? { content: [], stop_reason: 'max_tokens' } : { content: [{ type: 'text', text: 'Found the heron.' }], stop_reason: 'end_turn' }), usage: { input_tokens: 10, output_tokens: 5 } })
   if (!request.stream) return json(response, { content: [{ type: 'text', text: '[]' }], usage: { input_tokens: 10, output_tokens: 5 } })
   const asked = JSON.stringify(request.messages.filter((entry) => entry.role === 'user').at(-1))
   const publishJob = (mode === 'imprints' || mode === 'activity') && !asked.includes('tool_result') && /publish-(first|revision|other|public)/.exec(asked.slice(asked.lastIndexOf('<message ')))
@@ -1338,6 +1338,9 @@ async function turns(dispatch) {
   blanks = 2
   before = searches()
   check('twice blank, it says so', (await use('10', 'web_search', { query: 'birds' })).result.includes('returned no text') && searches() === before + 2)
+  const ended = (event) => sql("SELECT coalesce(string_agg(line->'ended'->>'reason', ','), '') FROM imp.events WHERE event = '" + event + "'")
+  await until(() => ended('llm.blank'), 5_000)
+  check('and the log keeps why each one ended', ended('web_search.blank') === 'max_tokens,max_tokens' && ended('llm.blank') === 'max_tokens')
 
   check('every reply\'s model calls are kept with its server, chain and tokens',
     sql("SELECT string_agg(DISTINCT concat_ws(' ', request_id, guild_id, channel_id, thread_id, input, output), ', ') FROM imp.spend WHERE kind = 'reply' AND request_id LIKE '300_'") === '3001 1 10 3001 10 5, 3002 1 10 3001 10 5')
@@ -1371,6 +1374,19 @@ async function turns(dispatch) {
   process.kill(Number(readFileSync(process.env.IMP_PID)), 'SIGKILL')
   await until(() => status('3010') === 'delivered', 60_000)
   check('a turn cut off by a restart keeps what it had paid for', calls() === 2 && sql("SELECT round(sum(usd)::numeric, 4) FROM imp.spend WHERE request_id = '3010'") === '0.0400')
+
+  const other = main === 'claude-opus-5-5' ? 'claude-sonnet-5-5' : 'claude-opus-5-5'
+  const both = (await use('10', 'switch_model', { action: 'switch', model: other }, owner)).id
+  // The turn after the restart switches back, which restarts imp once more.
+  planned = ['switch_model', { action: 'switch', model: main }]
+  await until(() => status(both + '~m' + both) === 'delivered', 40_000)
+  check('after a switch the new model answers the message', replies(both) === 2 && asks.at(-1).model === other && saved() === main)
+  const [again] = sockets
+  await until(() => sockets.size && !sockets.has(again), 30_000)
+  await wait(2_000)
+  check('once, even when that switches again', replies(both) === 2 && sql("SELECT count(*) FROM imp.turns WHERE request_id LIKE '" + both + "%'") === '2')
+  check('and each turn\'s model calls are kept once',
+    sql("SELECT string_agg(request_id || ' ' || calls, ', ' ORDER BY request_id) FROM (SELECT request_id, count(*) AS calls FROM imp.spend WHERE request_id LIKE '" + both + "%' GROUP BY 1) AS kept") === both + ' 2, ' + both + '~m' + both + ' 2')
   out({ done: true })
   process.exit(0)
 }
