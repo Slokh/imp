@@ -4,12 +4,19 @@
 //! search, page reads and the archive readers all go through here, so a turn
 //! never pays a second model and switching models switches all of them.
 
-use std::{collections::HashMap, sync::OnceLock, time::Duration};
+use std::{
+    collections::{HashMap, HashSet},
+    sync::OnceLock,
+    time::Duration,
+};
 
 use nanocode_http::Client;
 use serde_json::{Value, json};
 
-use crate::config::{Config, Model};
+use crate::{
+    config::{Config, Model},
+    spend::{GOOGLE, Kind, OPENAI, OPENROUTER, Spend},
+};
 
 const TIMEOUT: Duration = Duration::from_secs(180);
 const GEMINI: &str = "https://generativelanguage.googleapis.com/v1beta/models";
@@ -32,13 +39,15 @@ pub struct Ask<'a> {
     pub user: String,
     pub max_tokens: u32,
     pub web: Option<Web<'a>>,
+    /// Who the call is for and what it is.
+    pub spend: &'a Spend,
+    pub kind: Kind,
 }
 
 #[derive(Debug, Default, PartialEq)]
 pub struct Reply {
     pub text: String,
     pub sources: Vec<(String, String)>,
-    pub cost: f64,
 }
 
 impl Reply {
@@ -50,15 +59,13 @@ impl Reply {
     }
 }
 
-/// Asks the main model and returns its text, the pages it rests on and what it cost. A web search
-/// that comes back blank is asked once more.
+/// Asks the main model and returns its text and the pages it rests on. A web search that comes back blank
+/// is asked once more.
 pub async fn ask(config: &Config, ask: Ask<'_>) -> Result<Reply, String> {
     let mut reply = ask_once(config, &ask).await?;
     if reply.text.trim().is_empty() && matches!(ask.web, Some(Web::Search { .. })) {
         crate::log(json!({ "event": "web_search.blank" }));
-        let spent = reply.cost;
         reply = ask_once(config, &ask).await?;
-        reply.cost += spent;
     }
     if reply.text.trim().is_empty() {
         return Err("the model returned no text".into());
@@ -68,28 +75,29 @@ pub async fn ask(config: &Config, ask: Ask<'_>) -> Result<Reply, String> {
 
 async fn ask_once(config: &Config, ask: &Ask<'_>) -> Result<Reply, String> {
     let client = Client::builder().build().map_err(|error| error.to_string())?;
-    let (model, reply) = match &config.model {
-        Model::Claude(model) => (model.as_str().to_owned(), claude(config, &client, model.as_str(), ask).await?),
-        Model::ClaudeId(model) => (model.clone(), claude(config, &client, model, ask).await?),
-        Model::Gemini(model) => (model.clone(), gemini(config, &client, model, ask).await?),
-        Model::OpenAi(model) => (model.clone(), openai(config, &client, model, ask).await?),
-        Model::OpenRouter(model) => (model.clone(), openrouter(config, &client, model, ask).await?),
-    };
-    crate::log(json!({ "event": "llm.call", "model": model, "search": ask.web.as_ref().map(|web| matches!(web, Web::Search { .. })), "cost": reply.cost }));
-    Ok(reply)
+    match &config.model {
+        Model::Claude(model) => claude(config, &client, model.as_str(), ask).await,
+        Model::ClaudeId(model) => claude(config, &client, model, ask).await,
+        Model::Gemini(model) => gemini(config, &client, model, ask).await,
+        Model::OpenAi(model) => openai(config, &client, model, ask).await,
+        Model::OpenRouter(model) => openrouter(config, &client, model, ask).await,
+    }
 }
 
-async fn send(request: nanocode_http::RequestBuilder) -> Result<Value, String> {
-    let response = nanocode_executor::timeout(TIMEOUT, request.send())
-        .await
-        .map_err(|_| format!("timed out after {} seconds", TIMEOUT.as_secs()))?
-        .map_err(|error| error.to_string())?;
-    let status = response.status();
-    let text = response.text().await.map_err(|error| error.to_string())?;
-    if !status.is_success() {
-        return Err(format!("HTTP {status}: {}", text.chars().take(300).collect::<String>()));
+impl Ask<'_> {
+    async fn send(
+        &self,
+        by: (&'static str, &str),
+        request: nanocode_http::RequestBuilder,
+        read: impl Fn(&Value) -> (Option<f64>, Usage),
+    ) -> Result<Value, String> {
+        self.spend.ask(self.kind, by, TIMEOUT, request, read).await.map(|(reply, _)| reply)
     }
-    serde_json::from_str(&text).map_err(|error| error.to_string())
+}
+
+/// What the provider says a call cost: OpenRouter adds usage.cost to every API's reply.
+pub fn charged(reply: &Value) -> Option<f64> {
+    reply["usage"]["cost"].as_f64()
 }
 
 async fn claude(config: &Config, client: &Client, model: &str, ask: &Ask<'_>) -> Result<Reply, String> {
@@ -123,17 +131,18 @@ async fn claude(config: &Config, client: &Client, model: &str, ask: &Ask<'_>) ->
             .header("anthropic-beta", "web-fetch-2025-09-10")
             .json(body)
     };
-    let reply = match send(post(&body)).await {
+    let by = (config.provider(&config.model), model);
+    let read = |reply: &Value| (charged(reply), Usage::anthropic(&reply["usage"]));
+    let reply = match ask.send(by, post(&body), read).await {
         // Newer models (Opus 5.6) take only adaptive thinking with an effort level, not a budget.
         Err(error) if error.contains("thinking.type.adaptive") => {
             body["thinking"] = json!({ "type": "adaptive" });
             body["output_config"] = json!({ "effort": "low" });
-            send(post(&body)).await?
+            ask.send(by, post(&body), read).await?
         }
         other => other?,
     };
-    let cost = reply["usage"]["cost"].as_f64().or_else(|| list_price(model, Usage::anthropic(&reply["usage"])));
-    let mut out = Reply { cost: cost.unwrap_or_default(), ..Reply::default() };
+    let mut out = Reply::default();
     let mut results = Vec::new();
     let mut error = None;
     for block in reply["content"].as_array().into_iter().flatten() {
@@ -192,7 +201,7 @@ async fn gemini(config: &Config, client: &Client, model: &str, ask: &Ask<'_>) ->
         "generationConfig": { "maxOutputTokens": ask.max_tokens },
     });
     let request = client.post(format!("{GEMINI}/{model}:generateContent")).header("x-goog-api-key", key).json(&body);
-    let reply = send(request).await?;
+    let reply = ask.send((GOOGLE, model), request, |reply| (None, Usage::gemini(reply))).await?;
     let candidate = &reply["candidates"][0];
     let mut out = Reply::default();
     for part in candidate["content"]["parts"].as_array().into_iter().flatten() {
@@ -206,8 +215,6 @@ async fn gemini(config: &Config, client: &Client, model: &str, ask: &Ask<'_>) ->
     for page in candidate["urlContextMetadata"]["urlMetadata"].as_array().into_iter().flatten() {
         out.source(page["retrievedUrl"].as_str(), None);
     }
-    out.cost = list_price(model, Usage::gemini(&reply)).unwrap_or_default();
-    crate::log(json!({ "event": "llm.usage", "model": model, "usage": reply["usageMetadata"] }));
     Ok(out)
 }
 
@@ -227,9 +234,8 @@ async fn openai(config: &Config, client: &Client, model: &str, ask: &Ask<'_>) ->
         None => {}
     }
     let request = client.post(OPENAI_RESPONSES).header("authorization", format!("Bearer {key}")).json(&body);
-    let reply = send(request).await?;
-    let cost = reply["usage"]["cost"].as_f64().or_else(|| list_price(model, Usage::openai(&reply)));
-    let mut out = Reply { cost: cost.unwrap_or_default(), ..Reply::default() };
+    let reply = ask.send((OPENAI, model), request, |reply| (charged(reply), Usage::openai(reply))).await?;
+    let mut out = Reply::default();
     for item in reply["output"].as_array().into_iter().flatten().filter(|item| item["type"] == "message") {
         for content in item["content"].as_array().into_iter().flatten().filter(|content| content["type"] == "output_text") {
             out.text.push_str(content["text"].as_str().unwrap_or_default());
@@ -238,7 +244,6 @@ async fn openai(config: &Config, client: &Client, model: &str, ask: &Ask<'_>) ->
             }
         }
     }
-    crate::log(json!({ "event": "llm.usage", "model": model, "usage": reply["usage"] }));
     Ok(out)
 }
 
@@ -262,13 +267,9 @@ async fn openrouter(config: &Config, client: &Client, model: &str, ask: &Ask<'_>
     }
     body["messages"] = json!([{ "role": "system", "content": ask.system }, { "role": "user", "content": user }]);
     let request = client.post(OPENROUTER_CHAT).header("authorization", format!("Bearer {key}")).json(&body);
-    let reply = send(request).await?;
+    let reply = ask.send((OPENROUTER, model), request, |reply| (charged(reply), Usage::chat(&reply["usage"]))).await?;
     let message = &reply["choices"][0]["message"];
-    let mut out = Reply {
-        text: message["content"].as_str().unwrap_or_default().to_owned(),
-        cost: reply["usage"]["cost"].as_f64().unwrap_or_default(),
-        ..Reply::default()
-    };
+    let mut out = Reply { text: message["content"].as_str().unwrap_or_default().to_owned(), ..Reply::default() };
     for note in message["annotations"].as_array().into_iter().flatten() {
         out.source(note["url_citation"]["url"].as_str(), note["url_citation"]["title"].as_str());
     }
@@ -282,6 +283,8 @@ pub struct Price {
     completion: f64,
     cache_read: Option<f64>,
     cache_write: Option<f64>,
+    /// Per token of a picture the model makes.
+    image: Option<f64>,
     /// Per web search the provider runs for the call.
     search: Option<f64>,
 }
@@ -297,6 +300,8 @@ pub struct Usage {
     pub cache_read: u64,
     pub cache_write: u64,
     pub output: u64,
+    /// The part of the output that is pictures.
+    pub image: u64,
     /// Web searches the provider ran for the call, billed per search.
     pub searches: u64,
 }
@@ -315,6 +320,7 @@ impl Usage {
             cache_read: tokens(&details["cached_tokens"]),
             cache_write: tokens(&details["cache_write_tokens"]),
             output: tokens(&usage["output_tokens"]),
+            image: 0,
             searches: 0,
         }
     }
@@ -327,6 +333,7 @@ impl Usage {
             cache_read,
             cache_write,
             output: tokens(&usage["output_tokens"]),
+            image: 0,
             searches: tokens(&usage["server_tool_use"]["web_search_requests"]),
         }
     }
@@ -340,17 +347,44 @@ impl Usage {
             cache_read: tokens(&usage["input_tokens_details"]["cached_tokens"]),
             cache_write: 0,
             output: tokens(&usage["output_tokens"]),
+            image: 0,
             searches: reply["output"].as_array().into_iter().flatten().filter(|item| item["type"] == "web_search_call").count() as u64,
         }
     }
 
+    /// OpenRouter's chat usage: prompt_tokens counts cached tokens and completion_tokens reasoning.
+    pub fn chat(usage: &Value) -> Self {
+        let details = &usage["prompt_tokens_details"];
+        Self {
+            input: tokens(&usage["prompt_tokens"]),
+            cache_read: tokens(&details["cached_tokens"]),
+            cache_write: tokens(&details["cache_write_tokens"]),
+            output: tokens(&usage["completion_tokens"]),
+            image: tokens(&usage["completion_tokens_details"]["image_tokens"]),
+            searches: 0,
+        }
+    }
+
     /// A Gemini reply's usageMetadata: promptTokenCount counts cached tokens, candidatesTokenCount
-    /// leaves out thoughts; each grounding query is one search.
-    fn gemini(reply: &Value) -> Self {
+    /// leaves out thoughts, and pages it read count as input (what a search found doesn't). Each
+    /// different grounding query is one search.
+    pub fn gemini(reply: &Value) -> Self {
         let usage = &reply["usageMetadata"];
         let output = tokens(&usage["candidatesTokenCount"]) + tokens(&usage["thoughtsTokenCount"]);
-        let searches = reply["candidates"][0]["groundingMetadata"]["webSearchQueries"].as_array().map_or(0, Vec::len) as u64;
-        Self { input: tokens(&usage["promptTokenCount"]), cache_read: tokens(&usage["cachedContentTokenCount"]), cache_write: 0, output, searches }
+        let candidate = &reply["candidates"][0];
+        let queries = candidate["groundingMetadata"]["webSearchQueries"].as_array().into_iter().flatten().filter_map(Value::as_str);
+        let searches = queries.filter(|query| !query.is_empty()).collect::<HashSet<_>>().len() as u64;
+        let pages = if candidate["urlContextMetadata"].is_object() { tokens(&usage["toolUsePromptTokenCount"]) } else { 0 };
+        let details = usage["candidatesTokensDetails"].as_array().into_iter().flatten();
+        let image = details.filter(|part| part["modality"] == "IMAGE").map(|part| tokens(&part["tokenCount"])).sum();
+        Self {
+            input: tokens(&usage["promptTokenCount"]) + pages,
+            cache_read: tokens(&usage["cachedContentTokenCount"]),
+            cache_write: 0,
+            output,
+            image,
+            searches,
+        }
     }
 }
 
@@ -430,6 +464,7 @@ fn prices(listed: &Value) -> HashMap<String, Price> {
                     completion,
                     cache_read: rate(pricing, "input_cache_read"),
                     cache_write: rate(pricing, "input_cache_write"),
+                    image: rate(pricing, "image_output"),
                     search: rate(pricing, "web_search"),
                 },
             );
@@ -439,12 +474,16 @@ fn prices(listed: &Value) -> HashMap<String, Price> {
 }
 
 /// What a call cost at list price in USD, for providers that report tokens but no dollars. None
-/// until the prices load, or for a model OpenRouter doesn't list.
+/// until the prices load, for a model or a search OpenRouter doesn't list, or for a call that
+/// reported no usage.
 pub fn list_price(model: &str, usage: Usage) -> Option<f64> {
     price_in(PRICES.get()?, model, usage)
 }
 
 fn price_in(prices: &HashMap<String, Price>, model: &str, usage: Usage) -> Option<f64> {
+    if usage == Usage::default() {
+        return None;
+    }
     let model = model.trim_start_matches("models/");
     // A dated snapshot id (claude-opus-5-6-20261201) is priced as its model.
     let undated = match model.rsplit_once('-') {
@@ -455,17 +494,20 @@ fn price_in(prices: &HashMap<String, Price>, model: &str, usage: Usage) -> Optio
     let cache_read = usage.cache_read.min(usage.input);
     let cache_write = usage.cache_write.min(usage.input - cache_read);
     let uncached = usage.input - cache_read - cache_write;
+    let image = usage.image.min(usage.output);
+    let searches = if usage.searches == 0 { 0.0 } else { usage.searches as f64 * price.search? };
     Some(
         uncached as f64 * price.prompt
             + cache_read as f64 * price.cache_read.unwrap_or(price.prompt)
             + cache_write as f64 * price.cache_write.unwrap_or(price.prompt)
-            + usage.output as f64 * price.completion
-            + usage.searches as f64 * price.search.unwrap_or(0.0),
+            + (usage.output - image) as f64 * price.completion
+            + image as f64 * price.image.unwrap_or(price.completion)
+            + searches,
     )
 }
 
 /// A provider's own model id as OpenRouter writes it (claude-opus-5-6 is anthropic/claude-opus-5.6).
-fn openrouter_id(id: &str) -> String {
+pub fn openrouter_id(id: &str) -> String {
     if id.starts_with("claude-") {
         format!("anthropic/{}", dotted(id))
     } else if id.starts_with("gemini-") {
@@ -556,6 +598,7 @@ mod tests {
         prices(&json!({ "data": [
             { "id": "anthropic/claude-opus-5.6", "pricing": { "prompt": "0.000004", "completion": "0.00002", "input_cache_read": "0.0000002", "input_cache_write": "0.000005", "web_search": "0.01" } },
             { "id": "google/gemini-helium", "pricing": { "prompt": "0.0000015", "completion": "0.0000075", "input_cache_read": "0.00000015" } },
+            { "id": "google/gemini-nano-banana-3", "pricing": { "prompt": "0.0000015", "completion": "0.0000075", "image_output": "0.00003" } },
             { "id": "openai/gpt-6.3-astra", "pricing": { "prompt": "0.000002", "completion": "0.000008" } },
             { "id": "openrouter/auto", "pricing": { "prompt": "-1", "completion": "-1" } },
             { "id": "x-ai/grok-4.7", "pricing": {} }
@@ -569,10 +612,10 @@ mod tests {
     #[test]
     fn reads_openrouter_prices() {
         let prices = listed();
-        assert_eq!(prices.len(), 3, "per-request and unpriced models are left out");
+        assert_eq!(prices.len(), 4, "per-request and unpriced models are left out");
         assert_eq!(
             prices["anthropic/claude-opus-5.6"],
-            Price { prompt: 0.000004, completion: 0.00002, cache_read: Some(0.0000002), cache_write: Some(0.000005), search: Some(0.01) }
+            Price { prompt: 0.000004, completion: 0.00002, cache_read: Some(0.0000002), cache_write: Some(0.000005), image: None, search: Some(0.01) }
         );
         assert_eq!(prices["openai/gpt-6.3-astra"].cache_read, None);
     }
@@ -580,7 +623,7 @@ mod tests {
     #[test]
     fn prices_a_model_by_its_own_id_or_openrouter_s() {
         let prices = listed();
-        let usage = Usage { input: 1_000_000, cache_read: 0, cache_write: 0, output: 1_000_000, searches: 0 };
+        let usage = Usage { input: 1_000_000, cache_read: 0, cache_write: 0, output: 1_000_000, image: 0, searches: 0 };
         assert!(close(price_in(&prices, "claude-opus-5-6", usage), 24.0));
         assert!(close(price_in(&prices, "anthropic/claude-opus-5.6", usage), 24.0));
         assert!(close(price_in(&prices, "gemini-helium", usage), 9.0));
@@ -595,10 +638,17 @@ mod tests {
     fn prices_cached_reads_and_cache_writes_at_their_own_rates() {
         let prices = listed();
         // 1M input: 600k read from cache, 300k written to it, 100k neither.
-        let usage = Usage { input: 1_000_000, cache_read: 600_000, cache_write: 300_000, output: 10_000, searches: 0 };
+        let usage = Usage { input: 1_000_000, cache_read: 600_000, cache_write: 300_000, output: 10_000, image: 0, searches: 0 };
         assert!(close(price_in(&prices, "claude-opus-5-6", usage), 100_000.0 * 0.000004 + 600_000.0 * 0.0000002 + 300_000.0 * 0.000005 + 10_000.0 * 0.00002));
         // No cache-write price: writes cost the prompt rate.
         assert!(close(price_in(&prices, "gemini-helium", usage), 400_000.0 * 0.0000015 + 600_000.0 * 0.00000015 + 10_000.0 * 0.0000075));
+    }
+
+    #[test]
+    fn prices_pictures_at_their_own_rate() {
+        let usage = Usage { output: 1_100, image: 1_000, ..Usage::default() };
+        assert!(close(price_in(&listed(), "gemini-nano-banana-3", usage), 100.0 * 0.0000075 + 1_000.0 * 0.00003));
+        assert!(close(price_in(&listed(), "gemini-helium", usage), 1_100.0 * 0.0000075), "no listed picture price: they cost the output rate");
     }
 
     #[test]
@@ -606,26 +656,32 @@ mod tests {
         let prices = listed();
         let usage = Usage { searches: 3, ..Usage::default() };
         assert!(close(price_in(&prices, "claude-opus-5-6", usage), 0.03));
-        assert!(close(price_in(&prices, "gpt-6.3-astra", usage), 0.0), "no listed search price, no charge");
+        assert_eq!(price_in(&prices, "gpt-6.3-astra", usage), None, "no listed search price: what it cost isn't known");
+        assert_eq!(price_in(&prices, "claude-opus-5-6", Usage::default()), None, "a reply without usage wasn't free");
     }
 
     #[test]
     fn reads_each_provider_s_usage_without_double_counting() {
         // nanocode's ModelCallCompleted: input_tokens already counts the cache, output_tokens reasoning.
         let event = json!({ "input_tokens": 1_000, "input_tokens_details": { "cached_tokens": 600, "cache_write_tokens": 300 }, "output_tokens": 50, "output_tokens_details": { "reasoning_tokens": 20 } });
-        assert_eq!(Usage::event(&event), Usage { input: 1_000, cache_read: 600, cache_write: 300, output: 50, searches: 0 });
+        assert_eq!(Usage::event(&event), Usage { input: 1_000, cache_read: 600, cache_write: 300, output: 50, image: 0, searches: 0 });
         let anthropic = json!({ "input_tokens": 100, "cache_read_input_tokens": 600, "cache_creation_input_tokens": 300, "output_tokens": 50, "server_tool_use": { "web_search_requests": 3 } });
-        assert_eq!(Usage::anthropic(&anthropic), Usage { input: 1_000, cache_read: 600, cache_write: 300, output: 50, searches: 3 });
+        assert_eq!(Usage::anthropic(&anthropic), Usage { input: 1_000, cache_read: 600, cache_write: 300, output: 50, image: 0, searches: 3 });
         let openai = json!({
             "usage": { "input_tokens": 1_000, "input_tokens_details": { "cached_tokens": 600 }, "output_tokens": 50, "output_tokens_details": { "reasoning_tokens": 20 } },
             "output": [{ "type": "web_search_call" }, { "type": "web_search_call" }, { "type": "message" }]
         });
-        assert_eq!(Usage::openai(&openai), Usage { input: 1_000, cache_read: 600, cache_write: 0, output: 50, searches: 2 });
+        assert_eq!(Usage::openai(&openai), Usage { input: 1_000, cache_read: 600, cache_write: 0, output: 50, image: 0, searches: 2 });
         let gemini = json!({
-            "usageMetadata": { "promptTokenCount": 1_000, "cachedContentTokenCount": 600, "candidatesTokenCount": 30, "thoughtsTokenCount": 20 },
-            "candidates": [{ "groundingMetadata": { "webSearchQueries": ["one"] } }]
+            "usageMetadata": { "promptTokenCount": 1_000, "cachedContentTokenCount": 600, "candidatesTokenCount": 30, "thoughtsTokenCount": 20,
+                "candidatesTokensDetails": [{ "modality": "TEXT", "tokenCount": 20 }, { "modality": "IMAGE", "tokenCount": 10 }] },
+            "candidates": [{ "groundingMetadata": { "webSearchQueries": ["one", "", "one"] } }]
         });
-        assert_eq!(Usage::gemini(&gemini), Usage { input: 1_000, cache_read: 600, cache_write: 0, output: 50, searches: 1 });
+        assert_eq!(Usage::gemini(&gemini), Usage { input: 1_000, cache_read: 600, cache_write: 0, output: 50, image: 10, searches: 1 });
+        let page = json!({ "usageMetadata": { "promptTokenCount": 100, "toolUsePromptTokenCount": 900 }, "candidates": [{ "urlContextMetadata": {} }] });
+        assert_eq!(Usage::gemini(&page).input, 1_000, "the page it read is input too");
+        let chat = json!({ "prompt_tokens": 1_000, "prompt_tokens_details": { "cached_tokens": 600 }, "completion_tokens": 50 });
+        assert_eq!(Usage::chat(&chat), Usage { input: 1_000, cache_read: 600, output: 50, ..Usage::default() });
         assert_eq!(Usage::event(&json!({})), Usage::default());
     }
 

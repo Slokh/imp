@@ -72,6 +72,17 @@ pub struct Config {
 }
 
 impl Config {
+    /// Who bills imp for a model's calls.
+    pub fn provider(&self, model: &Model) -> &'static str {
+        match model {
+            Model::Claude(_) | Model::ClaudeId(_) if self.endpoint.contains("openrouter.ai") => crate::spend::OPENROUTER,
+            Model::Claude(_) | Model::ClaudeId(_) => crate::spend::ANTHROPIC,
+            Model::Gemini(_) => crate::spend::GOOGLE,
+            Model::OpenAi(_) => crate::spend::OPENAI,
+            Model::OpenRouter(_) => crate::spend::OPENROUTER,
+        }
+    }
+
     /// A model id as imp will run it: parsed, then routed to its own provider (llm::route).
     pub fn resolve(&self, id: &str) -> Result<Model, String> {
         let model = crate::llm::route(Model::parse(id)?, self.gemini_key.is_some(), self.openai_key.is_some());

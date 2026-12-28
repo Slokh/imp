@@ -349,7 +349,7 @@ fn queries_name_their_server() {
         "SELECT guild_id FROM servers",
         "SELECT thread, generation::text FROM generations",
         "SELECT guild_id FROM servers WHERE removed_at < $1::bigint",
-        "SELECT coalesce(sum(usd), 0)::text FROM mercator_runs WHERE created_at > $1::bigint",
+        "SELECT coalesce(sum(usd), 0)::text FROM spend WHERE kind = 'mercator' AND at > $1::bigint",
     ];
     let source = fs::read_to_string(root().join("src/db.rs")).unwrap();
     let code = source.split("#[cfg(test)]").next().unwrap();

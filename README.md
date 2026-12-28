@@ -40,7 +40,7 @@ Discord gateway event
 - **Polls and events finish themselves.** When a poll imp made closes, it says what won, and offers to make the winner of a plan an event. When an event it made starts, it pings whoever marked Interested (src/awaited.rs).
 - **One server at a time.** Everything imp keeps belongs to one server: the archive, memories, nicknames, boundaries, time zones, the store, schedules, reports, Imprints and their address. A turn reads and changes only its own server's, even for someone who is in several (src/db.rs).
 - **Servers it's on in.** Anyone can invite imp, but it reads, keeps and says nothing in a server until the maintainer approves it from the direct message imp sends them. When imp is removed from a server, its Imprints go offline at once and everything kept for it is deleted after 7 days, or right away if the maintainer says so (src/servers.rs).
-- **Costs.** Every turn logs what it cost in dollars, with the tools it called.
+- **Costs.** Every paid call is a row of the `spend` table as soon as its answer arrives (`src/spend.rs`): which server, channel, reply chain and turn it was for, what it was for, the model, its tokens and its dollars. The dollars are what the provider said it charged, or else its tokens at list price; a call whose price isn't known says so instead of counting as free. Deleting a server's data keeps only the day, kind, provider and dollars, so totals don't shrink. `scripts/debug.sh costs` adds them up.
 
 ### Tools
 

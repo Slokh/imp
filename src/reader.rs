@@ -4,7 +4,12 @@
 
 use std::sync::Arc;
 
-use crate::{config::Config, db::Message, text};
+use crate::{
+    config::Config,
+    db::Message,
+    spend::{Kind, Spend},
+    text,
+};
 
 /// The most messages one call reads, newest first.
 pub const MAX_MESSAGES: usize = 12_000;
@@ -37,7 +42,7 @@ impl Reader {
 
     /// Reads the messages (oldest first) chunk by chunk; findings that bear on the
     /// question, oldest first, and how many of the oldest messages didn't fit.
-    pub async fn read(self: &Arc<Self>, question: &str, channels: &[(String, String)], messages: &[Message]) -> (Vec<Finding>, usize, f64) {
+    pub async fn read(self: &Arc<Self>, question: &str, channels: &[(String, String)], messages: &[Message], spend: &Spend) -> (Vec<Finding>, usize) {
         let mut chunks = chunks(messages, channels);
         let skipped = chunks.len().saturating_sub(MAX_CHUNKS);
         let dropped: usize = chunks.drain(..skipped).map(|chunk| chunk.count).sum();
@@ -45,34 +50,32 @@ impl Reader {
             .into_iter()
             .map(|chunk| {
                 let reader = Arc::clone(self);
-                let question = question.to_owned();
+                let (question, spend) = (question.to_owned(), spend.clone());
                 let (from, to) = (chunk.from, chunk.to);
-                (from, to, nanocode_executor::spawn(async move { reader.ask(&question, &chunk.text).await }))
+                (from, to, nanocode_executor::spawn(async move { reader.ask(&question, &chunk.text, &spend).await }))
             })
             .collect();
-        let (mut findings, mut cost) = (Vec::new(), 0.0);
+        let mut findings = Vec::new();
         for (from, to, handle) in handles {
-            let notes = handle.await.unwrap_or_else(|error| Err(error.to_string())).map(|(notes, spent)| {
-                cost += spent;
-                notes
-            });
+            let notes = handle.await.unwrap_or_else(|error| Err(error.to_string()));
             if notes.as_deref().is_ok_and(|notes| notes.trim().trim_end_matches('.') == NOTHING) {
                 continue;
             }
             findings.push(Finding { from, to, notes });
         }
-        (findings, dropped, cost)
+        (findings, dropped)
     }
 
-    async fn ask(&self, question: &str, messages: &str) -> Result<(String, f64), String> {
+    async fn ask(&self, question: &str, messages: &str, spend: &Spend) -> Result<String, String> {
         let ask = crate::llm::Ask {
             system: INSTRUCTIONS,
             user: format!("<messages>\n{messages}</messages>\n\nQuestion: {question}"),
             max_tokens: MAX_TOKENS,
             web: None,
+            spend,
+            kind: Kind::History,
         };
-        let reply = crate::llm::ask(&self.config, ask).await.map_err(|error| format!("the reader failed: {error}"))?;
-        Ok((reply.text, reply.cost))
+        crate::llm::ask(&self.config, ask).await.map(|reply| reply.text).map_err(|error| format!("the reader failed: {error}"))
     }
 }
 

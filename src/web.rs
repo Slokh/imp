@@ -1,5 +1,4 @@
 use std::{
-    collections::HashMap,
     future::Future,
     pin::Pin,
     sync::{Arc, Mutex},
@@ -17,6 +16,7 @@ use serde_json::{Value, json};
 use crate::{
     app::{App, Turn},
     config::Config,
+    spend::Kind,
 };
 
 pub const SEARCH: &str = "web_search";
@@ -54,26 +54,6 @@ pub struct Web {
     pub reader: Arc<crate::reader::Reader>,
     client: Client,
     config: Config,
-    /// What each session's sub-calls (web search, page reads, archive readers) cost so far this turn.
-    spent: Mutex<HashMap<String, f64>>,
-}
-
-/// The cost in USD an Anthropic-compatible reply reports (OpenRouter adds usage.cost); 0 when it reports none.
-pub fn cost(reply: &Value) -> f64 {
-    reply["usage"]["cost"].as_f64().unwrap_or_default()
-}
-
-impl Web {
-    pub fn charge(&self, session: &str, usd: f64) {
-        if usd > 0.0 {
-            *self.spent.lock().expect("spent lock").entry(session.to_owned()).or_default() += usd;
-        }
-    }
-
-    /// What the session's sub-calls cost since the last take.
-    pub fn take_spent(&self, session: &str) -> f64 {
-        self.spent.lock().expect("spent lock").remove(session).unwrap_or_default()
-    }
 }
 
 #[derive(Clone)]
@@ -113,7 +93,7 @@ struct ReadArgs {
 impl Web {
     pub fn new(config: &Config) -> Result<Arc<Self>, String> {
         let client = Client::builder().build().map_err(|error| error.to_string())?;
-        Ok(Arc::new(Self { reader: crate::reader::Reader::new(config)?, spent: Mutex::new(HashMap::new()), client, config: config.clone() }))
+        Ok(Arc::new(Self { reader: crate::reader::Reader::new(config)?, client, config: config.clone() }))
     }
 
     pub fn tools(app: &Arc<App>) -> [WebTool; 2] {
@@ -183,13 +163,14 @@ impl Web {
                 "sources": [],
             }));
         }
-        let (system, user, web) = match &ask {
-            Ask::Search { domains, query } => (SEARCH_INSTRUCTIONS, (*query).to_owned(), crate::llm::Web::Search { domains }),
-            Ask::Read { host, question, url } => (READ_INSTRUCTIONS, format!("Read {url} and answer: {question}"), crate::llm::Web::Fetch { host }),
+        let (kind, system, user, web) = match &ask {
+            Ask::Search { domains, query } => (Kind::WebSearch, SEARCH_INSTRUCTIONS, (*query).to_owned(), crate::llm::Web::Search { domains }),
+            Ask::Read { host, question, url } => {
+                (Kind::ReadPage, READ_INSTRUCTIONS, format!("Read {url} and answer: {question}"), crate::llm::Web::Fetch { host })
+            }
         };
-        match crate::llm::ask(&self.config, crate::llm::Ask { system, user, max_tokens: MAX_TOKENS, web: Some(web) }).await {
+        match crate::llm::ask(&self.config, crate::llm::Ask { system, user, max_tokens: MAX_TOKENS, web: Some(web), spend: &turn.spend, kind }).await {
             Ok(reply) => {
-                self.charge(&turn.session, reply.cost);
                 let page = match ask {
                     Ask::Search { .. } => None,
                     Ask::Read { url, .. } => Some(url.to_owned()),

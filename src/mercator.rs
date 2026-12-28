@@ -8,7 +8,12 @@ use std::{sync::Mutex, time::Duration};
 use nanocode_http::Client;
 use serde_json::{Value, json};
 
-use crate::{app::App, text};
+use crate::{
+    app::App,
+    llm::Usage,
+    spend::{Call, Cost, Failed, Kind, MERCATOR, Spend, exchange},
+    text,
+};
 
 const BASE: &str = "https://mercator.sh";
 const TIMEOUT: Duration = Duration::from_secs(60);
@@ -137,10 +142,10 @@ impl Mercator {
     /// creation wants a payment credential instead). Returns the tool's structured content.
     async fn tool(&self, app: &App, name: &str, arguments: Value) -> Result<Value, String> {
         let bearer = self.bearer(app).await?;
-        self.post_tool(&bearer, name, arguments).await
+        self.post_tool(&bearer, name, arguments).await.map_err(|failed| failed.message)
     }
 
-    async fn post_tool(&self, bearer: &str, name: &str, arguments: Value) -> Result<Value, String> {
+    async fn post_tool(&self, bearer: &str, name: &str, arguments: Value) -> Result<Value, Failed> {
         let body = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": { "name": name, "arguments": arguments } });
         let request = self
             .client
@@ -149,21 +154,19 @@ impl Mercator {
             .header("accept", "application/json, text/event-stream")
             .header("mcp-protocol-version", "2025-06-18")
             .json(&body);
-        let response =
-            nanocode_executor::timeout(Duration::from_secs(150), request.send()).await.map_err(|_| "Mercator timed out")?.map_err(|error| error.to_string())?;
-        let status = response.status().as_u16();
-        let text = response.text().await.map_err(|error| error.to_string())?;
+        let (status, text) =
+            exchange(request, Duration::from_secs(150)).await.map_err(|failed| Failed { message: format!("Mercator: {}", failed.message), ..failed })?;
         if status == 401 || status == 403 {
-            return Err("Mercator refused the connection; the maintainer needs to connect it again. Nothing was paid.".into());
+            return Err(Failed::unpaid("Mercator refused the connection; the maintainer needs to connect it again. Nothing was paid."));
         }
         // A streamed reply carries the JSON-RPC message in its last data line.
         let message = match text.lines().filter_map(|line| line.strip_prefix("data:")).next_back() {
             Some(data) => data.trim().to_owned(),
             None => text,
         };
-        let reply: Value = serde_json::from_str(&message).map_err(|_| format!("Mercator answered HTTP {status} with something unreadable"))?;
+        let reply: Value = serde_json::from_str(&message).map_err(|_| Failed::unsure(format!("Mercator answered HTTP {status} with something unreadable")))?;
         if let Some(error) = reply.get("error").filter(|error| !error.is_null()) {
-            return Err(format!("Mercator: {}", error["message"].as_str().unwrap_or("error")));
+            return Err(Failed::unpaid(format!("Mercator: {}", error["message"].as_str().unwrap_or("error"))));
         }
         let result = &reply["result"];
         Ok(match result.get("structuredContent").filter(|content| !content.is_null()) {
@@ -216,7 +219,11 @@ impl Mercator {
             Some("job") => {
                 let job = input["job_id"].as_str().ok_or("job_id is required")?;
                 let found = self.tool(app, "get_job", json!({ "job_id": job })).await?;
-                Ok(self.result(turn, found.get("job").unwrap_or(&found)).await)
+                let found = found.get("job").unwrap_or(&found);
+                if let (Some(id), Some(paid)) = (job_id(found), paid(found)) {
+                    turn.spend.paid(id, paid).await;
+                }
+                Ok(self.result(turn, found).await)
             }
             _ => Err("operation must be search, describe, run or job".into()),
         }
@@ -254,17 +261,25 @@ impl Mercator {
         let key = format!("imp-{}-{:08x}", turn.request, crate::agent::fingerprint(&plan.to_string()));
         // The hosted wallet quotes again and submits only if the live total is at most max_total.
         let arguments = json!({ "plan": plan, "max_total": format!("{limit:.6}"), "idempotency_key": key });
-        let created = self.tool(app, "create_job", arguments).await?;
+        let bearer = self.bearer(app).await?;
+        let calls = calls(nodes);
+        let created = match self.post_tool(&bearer, "create_job", arguments).await {
+            Ok(created) => created,
+            Err(failed) => {
+                if failed.unsure {
+                    record(&turn.spend, &key, &calls, Cost::Unknown).await;
+                }
+                return Err(failed.message);
+            }
+        };
         let Some(job) = created.get("job").filter(|job| !job.is_null()) else {
             return Ok(json!({ "status": "not_paid", "error": created, "next_step": "Nothing was paid. Carry on without it, or try another provider once." }));
         };
-        let legs: f64 = job["payments"]["legs"].as_array().into_iter().flatten().filter_map(|leg| leg["amount"].as_str()?.parse::<f64>().ok()).sum();
-        let paid = if legs > 0.0 { legs } else { total };
+        let cost = paid(job).map_or(Cost::Quoted(total), Cost::Charged);
+        let paid = cost.usd().unwrap_or(total);
         *turn.mercator_spent.lock().expect("mercator spent lock") += paid;
-        if let Err(error) = app.db().save_mercator_run(&turn.guild.to_string(), job["jobId"].as_str().unwrap_or(&key), paid, crate::agent::now()).await {
-            crate::log(json!({ "event": "mercator.unsaved", "request": turn.request, "usd": paid, "error": error }));
-        }
-        app.web.charge(&turn.session, paid);
+        record(&turn.spend, job_id(job).unwrap_or(&key), &calls, cost).await;
+        turn.spend.found(&key).await;
         crate::log(json!({ "event": "mercator.run", "request": turn.request, "usd": paid, "status": job["status"] }));
         Ok(self.result(turn, job).await)
     }
@@ -297,6 +312,26 @@ impl Mercator {
     }
 }
 
+fn job_id(job: &Value) -> Option<&str> {
+    job["jobId"].as_str().or_else(|| job["id"].as_str())
+}
+
+/// What a job says it paid, once it has.
+fn paid(job: &Value) -> Option<f64> {
+    let legs = job["payments"]["legs"].as_array().into_iter().flatten().filter_map(|leg| leg["amount"].as_str()?.parse::<f64>().ok()).sum::<f64>();
+    (legs > 0.0).then_some(legs)
+}
+
+/// The endpoints a plan calls: what a run is recorded as.
+fn calls(nodes: &[Value]) -> String {
+    let call = |node: &Value| ["serviceId", "method", "path"].iter().filter_map(|part| node[*part].as_str()).collect::<Vec<_>>().join(" ");
+    nodes.iter().map(call).collect::<Vec<_>>().join(", ")
+}
+
+async fn record(spend: &Spend, id: &str, calls: &str, cost: Cost) {
+    spend.record(Call { id: Some(id), kind: Kind::Mercator, provider: MERCATOR, model: calls, usage: Usage::default(), cost }).await;
+}
+
 /// Whether a plan node calls an endpoint that acts on the world (sends, posts, buys).
 fn acts(node: &Value) -> bool {
     let words = format!("{} {}", node["serviceId"].as_str().unwrap_or_default(), node["path"].as_str().unwrap_or_default()).to_lowercase();
@@ -322,9 +357,18 @@ mod tests {
         runtime.block_on(async {
             let client = Client::builder().user_agent("imp/0.1 (+https://github.com/Slokh/imp)").build().unwrap();
             let mercator = Mercator { client, token: Mutex::new(Token::default()), run_cap: 0.0, turn_cap: 0.0, day_cap: 0.0 };
-            let status = mercator.post_tool(bearer.trim_start_matches("Bearer "), "get_connection_status", json!({})).await.unwrap();
+            let status =
+                mercator.post_tool(bearer.trim_start_matches("Bearer "), "get_connection_status", json!({})).await.map_err(|failed| failed.message).unwrap();
             assert_eq!(status["readiness"]["paidExecution"], "ready", "{status}");
         });
+    }
+
+    #[test]
+    fn a_job_says_what_it_called_and_paid() {
+        let nodes = [json!({ "serviceId": "exa", "method": "POST", "path": "/contents" }), json!({ "serviceId": "maps", "path": "/find" })];
+        assert_eq!(calls(&nodes), "exa POST /contents, maps /find");
+        assert_eq!(paid(&json!({ "payments": { "legs": [{ "amount": "0.25" }, { "amount": "0.5" }] } })), Some(0.75));
+        assert_eq!(paid(&json!({ "status": "running" })), None);
     }
 
     #[test]

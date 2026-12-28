@@ -11,7 +11,7 @@
 #   scripts/debug.sh session <id> [n]       a session's turns and last n log events (default 40); <id> may be a message ID
 #   scripts/debug.sh feedback [n|all [n]]   open issues people reported through report_issue (default 20); all adds resolved ones
 #   scripts/debug.sh credits                the API key's balance, spend today, this week and month, and days left
-#   scripts/debug.sh costs [since]          what turns cost (default 1d): by day, channel and person, tool, and the costliest turns
+#   scripts/debug.sh costs [since]          what imp spent (default 1d): by day, kind and model, channel and person, tool, and the costliest turns
 #   scripts/debug.sh review <ms|since>      every turn since a checkpoint (epoch ms) or span, by reply chain: replied-to, ask, reply, status, cost
 #   scripts/debug.sh sql '<query>'          any read-only SQL (schemas imp and nanocode)
 #
@@ -200,28 +200,30 @@ EOF
   costs)
     since=${2:-1d}
     since_ok "$since"
-    sql "\echo '--- by day (UTC): turns before costs were kept show no cost'
-SELECT to_timestamp(created_at / 1000)::date AS day, count(*) AS turns, count(cost_usd) AS costed,
-       round(sum(cost_usd)::numeric, 2) AS model_usd, round(sum(tool_cost_usd)::numeric, 2) AS subcalls_usd
-FROM imp.turns WHERE created_at > (extract(epoch FROM now() - interval '$since') * 1000)::bigint GROUP BY 1 ORDER BY 1;
+    after="(extract(epoch FROM now() - interval '$since') * 1000)::bigint"
+    sql "\echo '--- by day (UTC); unpriced calls cost something, but not a known amount'
+SELECT to_timestamp(at / 1000)::date AS day, count(DISTINCT request_id) AS turns, count(*) AS calls, count(*) - count(usd) AS unpriced, round(sum(usd)::numeric, 2) AS usd
+FROM imp.spend WHERE at > $after GROUP BY 1 ORDER BY 1;
+\echo '--- by kind and model; cached is the share of input read from cache'
+SELECT kind, provider, model, count(*) AS calls, round(100 * sum(cache_read) / nullif(sum(input), 0)) AS cached_pct, round(sum(usd)::numeric, 2) AS usd
+FROM imp.spend WHERE at > $after GROUP BY 1, 2, 3 ORDER BY usd DESC NULLS LAST LIMIT 20;
 \echo '--- by channel and person'
-SELECT coalesce(c.name, t.channel_id) AS channel, coalesce(m.author_name, CASE WHEN t.request_id LIKE 's%' THEN '(schedule)' END) AS who,
-       count(*) AS turns, round(sum(coalesce(t.cost_usd, 0) + coalesce(t.tool_cost_usd, 0))::numeric, 2) AS usd
-FROM imp.turns t LEFT JOIN imp.channels c ON c.id = t.channel_id LEFT JOIN imp.messages m ON m.id = ltrim(split_part(t.request_id, '~', 1), 'a')
-WHERE t.created_at > (extract(epoch FROM now() - interval '$since') * 1000)::bigint AND t.cost_usd IS NOT NULL
-GROUP BY 1, 2 ORDER BY usd DESC NULLS LAST LIMIT 15;
+SELECT coalesce(c.name, s.channel_id) AS channel, coalesce(m.author_name, CASE WHEN s.request_id LIKE 's%' THEN '(schedule)' END) AS who,
+       count(DISTINCT s.request_id) AS turns, round(sum(s.usd)::numeric, 2) AS usd
+FROM imp.spend s LEFT JOIN imp.channels c ON c.id = s.channel_id LEFT JOIN imp.messages m ON m.id = ltrim(split_part(s.request_id, '~', 1), 'a')
+WHERE s.at > $after GROUP BY 1, 2 ORDER BY usd DESC NULLS LAST LIMIT 15;
 \echo '--- by tool: turns that called it and what those turns cost in all'
-SELECT tool, count(*) AS turns, round(sum(coalesce(cost_usd, 0) + coalesce(tool_cost_usd, 0))::numeric, 2) AS usd
-FROM (SELECT DISTINCT request_id, cost_usd, tool_cost_usd, unnest(string_to_array(tools, ',')) AS tool FROM imp.turns
-      WHERE created_at > (extract(epoch FROM now() - interval '$since') * 1000)::bigint) used
-GROUP BY 1 ORDER BY usd DESC LIMIT 15;
+WITH cost AS (SELECT request_id, sum(usd) AS usd FROM imp.spend WHERE at > $after GROUP BY 1)
+SELECT tool, count(*) AS turns, round(sum(usd)::numeric, 2) AS usd
+FROM (SELECT DISTINCT cost.*, unnest(string_to_array(t.tools, ',')) AS tool FROM cost JOIN imp.turns t USING (request_id)) used
+GROUP BY 1 ORDER BY usd DESC NULLS LAST LIMIT 15;
 \echo '--- costliest turns'
-SELECT to_timestamp(t.created_at / 1000)::timestamp(0) AS at_utc, round(t.cost_usd::numeric, 3) AS model_usd,
-       round(t.tool_cost_usd::numeric, 3) AS subcalls_usd, c.name AS channel, m.author_name AS who,
-       left(regexp_replace(m.content, '\s+', ' ', 'g'), 80) AS asked, t.tools
-FROM imp.turns t LEFT JOIN imp.channels c ON c.id = t.channel_id LEFT JOIN imp.messages m ON m.id = ltrim(split_part(t.request_id, '~', 1), 'a')
-WHERE t.created_at > (extract(epoch FROM now() - interval '$since') * 1000)::bigint AND t.cost_usd IS NOT NULL
-ORDER BY coalesce(t.cost_usd, 0) + coalesce(t.tool_cost_usd, 0) DESC LIMIT 10;" | run
+WITH cost AS (SELECT request_id, min(at) AS at, sum(usd) AS usd, sum(usd) FILTER (WHERE kind IN ('reply', 'compaction')) AS reply FROM imp.spend
+              WHERE at > $after AND request_id IS NOT NULL GROUP BY 1 ORDER BY 3 DESC NULLS LAST LIMIT 10)
+SELECT to_timestamp(cost.at / 1000)::timestamp(0) AS at_utc, round(cost.usd::numeric, 3) AS usd, round(cost.reply::numeric, 3) AS model_usd,
+       c.name AS channel, m.author_name AS who, left(regexp_replace(m.content, '\s+', ' ', 'g'), 80) AS asked, t.tools
+FROM cost LEFT JOIN imp.turns t USING (request_id) LEFT JOIN imp.channels c ON c.id = t.channel_id
+LEFT JOIN imp.messages m ON m.id = ltrim(split_part(cost.request_id, '~', 1), 'a') ORDER BY cost.usd DESC NULLS LAST;" | run
     ;;
   review)
     # Every turn since a checkpoint (epoch ms, from the last review) or a span like 1d, read as
@@ -236,7 +238,7 @@ replies AS (SELECT reply_to, string_agg(regexp_replace(content, '\s+', ' ', 'g')
                    sum(coalesce(jsonb_array_length(attachments::jsonb), 0)) AS files
             FROM imp.messages WHERE bot AND created_at > $cut - 60000 AND reply_to IS NOT NULL GROUP BY reply_to)
 SELECT t.thread_id AS chain, to_char(to_timestamp(t.created_at / 1000) AT TIME ZONE 'America/New_York', 'MM-DD HH24:MI') AS et,
-       coalesce(c.name, t.channel_id) AS channel, t.request_id, t.status, round(coalesce(t.cost_usd, 0)::numeric, 3) AS usd, coalesce(t.tools, '') AS tools,
+       coalesce(c.name, t.channel_id) AS channel, t.request_id, t.status, round((SELECT sum(usd) FROM imp.spend s WHERE s.request_id = t.request_id)::numeric, 3) AS usd, coalesce(t.tools, '') AS tools,
        coalesce(m.author_name, CASE WHEN t.request_id LIKE 's%' THEN '(schedule)' END) AS who,
        left(coalesce(p.author_name || ': ' || regexp_replace(p.content, '\s+', ' ', 'g'), ''), 300) AS replied_to,
        left(regexp_replace(coalesce(m.content, t.prompt), '\s+', ' ', 'g'), 500) AS asked,

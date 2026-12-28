@@ -1229,6 +1229,11 @@ async function turns(dispatch) {
   before = searches()
   check('twice blank, it says so', (await use('10', 'web_search', { query: 'birds' })).result.includes('returned no text') && searches() === before + 2)
 
+  check('every reply\'s model calls are kept with its server, chain and tokens',
+    sql("SELECT string_agg(DISTINCT concat_ws(' ', request_id, guild_id, channel_id, thread_id, input, output), ', ') FROM imp.spend WHERE kind = 'reply' AND request_id LIKE '300_'") === '3001 1 10 3001 10 5, 3002 1 10 3001 10 5')
+  check('so is every search, the blank ones too', sql("SELECT count(*) FROM imp.spend WHERE kind = 'web_search'") === String(searches()))
+  check('a model without a listed price costs an unknown amount', sql('SELECT count(*) > 0 AND count(usd) = 0 FROM imp.spend') === 't')
+
   const saved = () => sql("SELECT value FROM imp.settings WHERE key = 'model'")
   const choose = async (model) => (await use('10', 'switch_model', { action: 'switch', model }, owner)).result
   check('a model without tools is refused', (await choose('vendor/plain')).includes('support tools') && !saved())
@@ -1238,6 +1243,7 @@ async function turns(dispatch) {
   listing = known
 
   const main = asks.at(-1).model
+  listing.push({ id: sql('SELECT DISTINCT model FROM imp.spend'), supported_parameters: ['tools'], pricing: { prompt: '0.001', completion: '0.002' } })
   sql("INSERT INTO imp.settings (key, value) VALUES ('model', 'vendor/plain')")
   const [socket] = sockets
   process.kill(Number(readFileSync(process.env.IMP_PID)))
@@ -1245,6 +1251,16 @@ async function turns(dispatch) {
   await wait(1000)
   await use('10', 'web_search', { query: 'birds' })
   check('saved anyway, it gives way to the default at startup', asks.at(-1).model === main)
+  check('a listed price is worked out from the tokens', sql("SELECT DISTINCT basis || ' ' || round(usd::numeric, 4) FROM imp.spend WHERE usd IS NOT NULL") === 'list 0.0200')
+
+  // Killed once the first of a turn's two answers is in, imp picks the turn up again with that one already counted.
+  const calls = () => Number(sql("SELECT count(*) FROM imp.spend WHERE request_id = '3010'"))
+  planned = null
+  dispatchAll('MESSAGE_CREATE', message('3010', '10', alex, '<@900> set a reminder'))
+  await until(() => calls() === 1, 10_000)
+  process.kill(Number(readFileSync(process.env.IMP_PID)), 'SIGKILL')
+  await until(() => status('3010') === 'delivered', 60_000)
+  check('a turn cut off by a restart keeps what it had paid for', calls() === 2 && sql("SELECT round(sum(usd)::numeric, 4) FROM imp.spend WHERE request_id = '3010'") === '0.0400')
   out({ done: true })
   process.exit(0)
 }
