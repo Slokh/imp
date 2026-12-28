@@ -31,8 +31,11 @@ const WHEN: [(&str, &str); 5] =
 /// What imp adds to every message's Apps menu, and `/imp` for a server's admins.
 pub fn commands(imprints: bool) -> Value {
     let on_message = |name: &str| json!({ "name": name, "type": 3, "contexts": [0] });
-    let mut options = vec![json!({ "name": "admins", "type": 1, "description": "Pick a role whose members can change my settings here",
-        "options": [{ "name": "role", "type": 8, "description": "Leave out for only the people who manage this server", "required": false }] })];
+    let mut options = vec![
+        json!({ "name": "admins", "type": 1, "description": "Pick a role whose members can change my settings here",
+        "options": [{ "name": "role", "type": 8, "description": "Leave out for only the people who manage this server", "required": false }] }),
+        json!({ "name": "history", "type": 1, "description": "Read this channel and its threads back to their start (imp's maintainer only)" }),
+    ];
     if imprints {
         let word = |name: &str, description: &str, required: bool| {
             json!({
@@ -377,6 +380,21 @@ fn about(rest: &str) -> Option<(Made, Id, Id)> {
     Some((made, what.get(1..)?.parse().ok()?, asker.parse().ok()?))
 }
 
+/// Archives all of a channel, which can take longer than Discord lets an answer change, so the end comes as a direct message.
+async fn history(used: &Used<'_>) {
+    let channel = used.channel;
+    used.say("Reading this channel back to its start. I'll message you when it's done.").await;
+    let read = crate::archive::read_all(used.app, used.guild, channel).await;
+    crate::log(json!({ "event": "history.done", "channel": channel, "saved": read.as_ref().ok(), "error": read.as_ref().err() }));
+    let said = match read {
+        Ok(saved) => format!("I read <#{channel}> back to its start and saved {saved} more messages."),
+        Err(_) => format!("I couldn't read all of <#{channel}>. What I got is saved. Use `/imp history` there to try again."),
+    };
+    if let Err(error) = used.app.rest.send_private(used.user, &json!({ "allowed_mentions": { "parse": [] }, "content": said })).await {
+        crate::log(json!({ "event": "action.untold", "channel": channel, "error": error.to_string() }));
+    }
+}
+
 async fn manage(used: &Used<'_>, command: &CommandData) {
     let Some(action) = command.options.first() else { return };
     let CommandOptionValue::SubCommand(options) = &action.value else { return };
@@ -389,7 +407,7 @@ async fn manage(used: &Used<'_>, command: &CommandData) {
     };
     let global = action.name == "delete" && options.iter().any(|option| option.name == "server");
     let (allowed, refused) = match action.name.as_str() {
-        "reset" => (used.app.config.maintainer == used.user, "Only imp's maintainer can do that."),
+        "reset" | "history" => (used.app.config.maintainer == used.user, "Only imp's maintainer can do that."),
         _ if global => (used.app.config.maintainer == used.user, "Only imp's maintainer can do that."),
         "admins" => (used.app.runs(used.guild, used.user), "Only someone who can manage this server can do that."),
         _ => (used.app.admin(used.guild, used.user).await, "Only an admin can do that."),
@@ -397,8 +415,11 @@ async fn manage(used: &Used<'_>, command: &CommandData) {
     if !allowed {
         return used.say(refused).await;
     }
-    if action.name != "admins" && used.app.imprints.get().is_none() {
+    if !matches!(action.name.as_str(), "admins" | "history") && used.app.imprints.get().is_none() {
         return used.say("Imprints are off.").await;
+    }
+    if action.name == "history" {
+        return history(used).await;
     }
     let guild = used.guild.to_string();
     let said = match action.name.as_str() {

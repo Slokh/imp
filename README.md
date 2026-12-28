@@ -63,7 +63,7 @@ The maintainer is `IMP_MAINTAINER` (a Discord user ID), in every server. A serve
 | Who | What |
 | --- | --- |
 | Server admins | `/imp address` and `/imp delete`, imp's nickname, turning `ambient` off, other people's boundaries and sensitive memories, and Change and Cancel on anyone's event or schedule (moderators too) |
-| The maintainer only | Approving servers, `switch_model`, turning `ambient` on, imp's picture, banner, About Me, status and emoji (they show in every server), `/imp reset`, deleting another server's Imprints and closing feedback |
+| The maintainer only | Approving servers, `switch_model`, turning `ambient` on, imp's picture, banner, About Me, status and emoji (they show in every server), `/imp reset`, `/imp history`, deleting another server's Imprints and closing feedback |
 
 ## Setup
 
@@ -82,7 +82,7 @@ The maintainer is `IMP_MAINTAINER` (a Discord user ID), in every server. A serve
 cargo run --release
 ```
 
-New messages are archived while imp runs, and each start catches up on messages it missed, up to 90 days back.
+New messages are archived while imp runs, and each start catches up on messages it missed, up to 90 days back. `/imp history`, which only the maintainer can use, reads the channel it's used in, with its threads, back to the start.
 
 With Docker on any Linux machine:
 
