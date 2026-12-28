@@ -1,5 +1,5 @@
-:root { --table: #111214; --chalk: #f2f2f0; --dust: #a3a5aa; --chip: #26282c; color-scheme: dark; }
-body.imp-ui { margin: 0; background: var(--table); color: var(--chalk); font-weight: 500; line-height: 1.4; }
+:root { color-scheme: dark; }
+body { margin: 0; }
 [hidden] { display: none !important; }
 
 [data-voice] { --voice: 'Imp Inter', system-ui, sans-serif; --weight: 400; --scale: 1; }
@@ -16,8 +16,8 @@ body.imp-ui { margin: 0; background: var(--table); color: var(--chalk); font-wei
   block-size: 100dvh;
   box-sizing: border-box;
   padding-block-start: var(--top);
-  background: var(--paper, var(--table));
-  color: var(--ink, var(--chalk));
+  background: var(--paper, var(--imp-color-canvas));
+  color: var(--ink, var(--imp-color-ink));
 }
 #activity > :not(#dock) { grid-area: 1 / 1; min-inline-size: 0; }
 
@@ -26,7 +26,7 @@ body.imp-ui { margin: 0; background: var(--table); color: var(--chalk); font-wei
   .discord-activity #activity { --top: max(64px, env(safe-area-inset-top, 0px)); }
 }
 
-#launcher { display: grid; place-content: center; justify-items: center; gap: 14px; padding: 20px; text-align: center; overflow: auto; background: var(--paper, var(--table)); }
+#launcher { display: grid; place-content: center; justify-items: center; gap: 14px; padding: 20px; text-align: center; overflow: auto; background: var(--paper, var(--imp-color-canvas)); }
 #launcher-title { font: var(--weight, 700) calc(clamp(2rem, 9vmin, 4rem) * var(--scale, 1)) / 1 var(--voice, inherit); text-wrap: balance; overflow-wrap: anywhere; }
 #launcher-title:empty { display: none; }
 #status { margin: 0; }
@@ -43,14 +43,14 @@ body.imp-ui { margin: 0; background: var(--table); color: var(--chalk); font-wei
 #home header { display: flex; align-items: center; gap: 12px; margin-block-end: 12px; }
 #home header > div { flex: 1; min-inline-size: 0; }
 #server-name { margin: 0; font-size: 1.1rem; font-weight: 750; line-height: 1.25; overflow-wrap: anywhere; }
-#here { margin: 0; color: var(--dust); font-size: .85rem; font-weight: 550; overflow-wrap: anywhere; }
+#here { margin: 0; color: var(--imp-color-muted); font-size: .85rem; font-weight: 550; overflow-wrap: anywhere; }
 #home-error, #home-empty { margin-block: 0 14px; padding-inline: 6px; font-weight: 600; }
 #table, #shelf { list-style: none; margin-block: 0; padding: 0; }
 #table { display: grid; gap: 10px; grid-template-columns: repeat(2, minmax(0, 1fr)); }
 #table li { display: grid; min-inline-size: 0; }
 #table :is(.big, .wide, .last-one) { grid-column: 1 / -1; }
 
-.tile { display: flex; flex-direction: column; box-sizing: border-box; min-block-size: 178px; overflow: hidden; padding: 0; border: 0; border-radius: 26px;
+.tile { display: flex; flex-direction: column; box-sizing: border-box; min-block-size: 178px; overflow: hidden; padding: 0; border: 0; border-radius: var(--imp-radius-panel);
   background: var(--paper); color: var(--ink); font: inherit; text-align: start; text-decoration: none; cursor: pointer; touch-action: manipulation; }
 .tile:active { transform: scale(.985); }
 .art { position: relative; flex: 1 1 104px; min-block-size: 0; overflow: hidden; }
@@ -60,7 +60,7 @@ body.imp-ui { margin: 0; background: var(--table); color: var(--chalk); font-wei
 .say { font: var(--weight) calc(var(--size, 1.15rem) * var(--scale)) / 1.08 var(--voice); text-wrap: balance; overflow-wrap: anywhere; }
 .who { display: flex; align-items: center; gap: 8px; font-size: .82rem; font-weight: 650; overflow-wrap: anywhere; }
 .about { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; font-size: .82rem; font-weight: 550; line-height: 1.35; }
-.big .tile { --size: 1.85rem; border-radius: 32px; }
+.big .tile { --size: 1.85rem; border-radius: var(--imp-radius-feature); }
 .big .art { flex-basis: 220px; }
 .big .words { padding: 16px 20px 20px; gap: 10px; }
 :is(.wide, .last-one) .tile { --size: 1.4rem; flex-direction: row-reverse; min-block-size: 148px; }
@@ -85,26 +85,26 @@ body.imp-ui { margin: 0; background: var(--table); color: var(--chalk); font-wei
 }
 
 #shelf { display: grid; grid-template-columns: repeat(auto-fill, minmax(76px, 1fr)); gap: 18px 10px; padding: 24px 6px 0; }
-.small { display: grid; justify-items: center; align-content: start; gap: 7px; inline-size: 100%; padding: 0; border: 0; background: none; color: var(--dust);
+.small { display: grid; justify-items: center; align-content: start; gap: 7px; inline-size: 100%; padding: 0; border: 0; background: none; color: var(--imp-color-muted);
   font: 600 .8rem/1.25 var(--imp-font-body); text-align: center; text-decoration: none; overflow-wrap: anywhere; cursor: pointer; touch-action: manipulation; }
 .small .art { inline-size: 72px; block-size: 72px; border-radius: 20px; background: var(--paper); }
 
-.face { position: relative; display: grid; place-items: center; flex: none; inline-size: 28px; block-size: 28px; overflow: hidden; border-radius: 50%; background: var(--chip); color: var(--chalk); font: 700 .8rem/1 var(--imp-font-body); }
+.face { position: relative; display: grid; place-items: center; flex: none; inline-size: 28px; block-size: 28px; overflow: hidden; border-radius: 50%; background: var(--imp-color-raised); color: var(--imp-color-ink); font: 700 .8rem/1 var(--imp-font-body); }
 .face img { position: absolute; inset: 0; inline-size: 100%; block-size: 100%; object-fit: cover; }
-#server-icon .face, #dock .face { inline-size: 44px; block-size: 44px; border-radius: 14px; font-size: 1.1rem; }
+#server-icon .face, #dock .face { inline-size: 44px; block-size: 44px; border-radius: var(--imp-radius-control); font-size: 1.1rem; }
 #faces { display: flex; padding-inline-end: 4px; }
-#faces .face { box-shadow: 0 0 0 2px var(--table); }
+#faces .face { box-shadow: 0 0 0 2px var(--imp-color-canvas); }
 #faces .face + .face { margin-inline-start: -8px; }
 
 /* The way home stays in the same corner in every layout. */
 #dock { grid-area: 2 / 1; justify-self: start; display: flex; gap: 2px; box-sizing: border-box; max-inline-size: calc(100% - 24px); padding: 6px; border-radius: 20px; z-index: 1;
-  margin: 10px 12px calc(12px + env(safe-area-inset-bottom)) max(12px, env(safe-area-inset-left)); background: var(--ink, var(--chip)); color: var(--paper, var(--chalk)); view-transition-name: bar; }
-#dock button { display: flex; align-items: center; justify-content: center; gap: 10px; min-inline-size: 44px; block-size: 44px; padding: 0 clamp(8px, 3.2vw, 16px); border: 0; border-radius: 14px; background: none; color: inherit;
+  margin: 10px 12px calc(12px + env(safe-area-inset-bottom)) max(12px, env(safe-area-inset-left)); background: var(--ink, var(--imp-color-raised)); color: var(--paper, var(--imp-color-ink)); view-transition-name: bar; }
+#dock button { display: flex; align-items: center; justify-content: center; gap: 10px; min-inline-size: 44px; block-size: 44px; padding: 0 clamp(8px, 3.2vw, 16px); border: 0; border-radius: var(--imp-radius-control); background: none; color: inherit;
   font: 700 .92rem/1.1 var(--imp-font-body); cursor: pointer; touch-action: manipulation; }
 #dock button:not([data-nav='/']) { min-inline-size: 0; }
 #dock button > span:not(.face) { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 #dock [data-nav='/'] { flex: none; padding: 0; }
-#dock [aria-current] { background: var(--paper, var(--chalk)); color: var(--ink, var(--table)); }
+#dock [aria-current] { background: var(--paper, var(--imp-color-ink)); color: var(--ink, var(--imp-color-canvas)); }
 
 @media (min-aspect-ratio: 1 / 1) and (min-width: 560px) {
   #activity { grid-template: minmax(0, 1fr) / auto minmax(0, 1fr); }
@@ -116,7 +116,7 @@ body.imp-ui { margin: 0; background: var(--table); color: var(--chalk); font-wei
 /* Discord can shrink an Activity to a thumbnail; there the Imprint gets all of it. */
 @media (max-height: 240px), (max-width: 240px) { #dock { display: none; } }
 
-:is(.tile, .small, #dock button):focus-visible { outline: 3px solid var(--chalk); outline-offset: 3px; }
+:is(.tile, .small, #dock button):focus-visible { outline: 3px solid var(--imp-color-focus); outline-offset: 3px; }
 #dock button:focus-visible { outline-color: currentColor; outline-offset: -3px; }
 
 .sheet { view-transition-name: sheet; }
@@ -128,7 +128,7 @@ body.imp-ui { margin: 0; background: var(--table); color: var(--chalk); font-wei
 @media (forced-colors: active) { .tile, #dock { border: 1px solid; } #dock [aria-current] { outline: 2px solid; } }
 
 /* The share card is the Imprint's tile, with the words that will be posted. */
-#share-preview { box-sizing: border-box; inline-size: min(25rem, calc(100% - 2rem)); max-block-size: calc(100% - 6rem); overflow: auto; padding: 0; border: 0; border-radius: 26px; background: var(--paper); color: var(--ink); }
+#share-preview { box-sizing: border-box; inline-size: min(25rem, calc(100% - 2rem)); max-block-size: calc(100% - 6rem); overflow: auto; padding: 0; border: 0; border-radius: var(--imp-radius-panel); background: var(--paper); color: var(--ink); }
 #share-preview::backdrop { background: rgb(0 0 0 / 55%); }
 #share-image { display: block; inline-size: 100%; max-block-size: 30dvh; object-fit: contain; }
 #share-preview > div { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; padding: 16px 20px 20px; }
@@ -136,7 +136,7 @@ body.imp-ui { margin: 0; background: var(--table); color: var(--chalk); font-wei
 #share-title:has(+ [hidden]), #share-headline { font: var(--weight) calc(1.85rem * var(--scale)) / 1.08 var(--voice); text-wrap: balance; }
 #share-message { white-space: pre-wrap; }
 #share-channel { font-size: .82rem; font-weight: 650; }
-#share-preview button { min-block-size: 48px; border: 2px solid var(--ink); border-radius: 14px; background: none; color: inherit; font: 700 .92rem/1.1 var(--imp-font-body); cursor: pointer; touch-action: manipulation; }
+#share-preview button { min-block-size: 48px; border: 2px solid var(--ink); border-radius: var(--imp-radius-control); background: none; color: inherit; font: 700 .92rem/1.1 var(--imp-font-body); cursor: pointer; touch-action: manipulation; }
 #share-preview #share-post { background: var(--ink); color: var(--paper); }
 #share-preview button:focus-visible { outline: 3px solid var(--ink); outline-offset: 3px; }
 @media (max-height: 480px) and (min-width: 560px) {

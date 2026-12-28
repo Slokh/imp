@@ -1,7 +1,7 @@
 const rounds = [
-  { target: 'lilac', choices: ['amber', 'lilac', 'mint'] },
-  { target: 'sky', choices: ['sky', 'mint', 'rose'] },
-  { target: 'amber', choices: ['rose', 'lilac', 'amber'] },
+  { target: 'sky', choices: ['lime', 'sky', 'orange'] },
+  { target: 'yellow', choices: ['yellow', 'orange', 'pink'] },
+  { target: 'lime', choices: ['pink', 'sky', 'lime'] },
 ];
 
 const target = document.getElementById('target');
@@ -17,7 +17,7 @@ function render() {
   const current = rounds[stage];
   target.dataset.color = current.target;
   target.setAttribute('aria-label', 'Target color: ' + current.target);
-  round.textContent = String(stage + 1).padStart(2, '0') + ' / 03';
+  round.textContent = (stage + 1) + ' of 3';
   buttons.forEach((button, index) => {
     const color = current.choices[index];
     button.dataset.color = color;
