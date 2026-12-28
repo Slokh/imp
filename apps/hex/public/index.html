@@ -95,11 +95,21 @@
         <button class="swatch" data-token="raised" type="button"><span class="swatch-color"></span><strong>Raised</strong><code></code></button>
         <button class="swatch" data-token="ink" type="button"><span class="swatch-color"></span><strong>Ink</strong><code></code></button>
         <button class="swatch" data-token="muted" type="button"><span class="swatch-color"></span><strong>Muted</strong><code></code></button>
-        <button class="swatch" data-token="viz-1" type="button"><span class="swatch-color"></span><strong>Sky</strong><code></code></button>
-        <button class="swatch" data-token="viz-2" type="button"><span class="swatch-color"></span><strong>Orange</strong><code></code></button>
-        <button class="swatch" data-token="viz-3" type="button"><span class="swatch-color"></span><strong>Lime</strong><code></code></button>
-        <button class="swatch" data-token="viz-4" type="button"><span class="swatch-color"></span><strong>Pink</strong><code></code></button>
-        <button class="swatch" data-token="viz-5" type="button"><span class="swatch-color"></span><strong>Yellow</strong><code></code></button>
+        <button class="swatch" data-token="accent" type="button"><span class="swatch-color"></span><strong>Accent</strong><code></code></button>
+        <button class="swatch" data-token="on-accent" type="button"><span class="swatch-color"></span><strong>On accent</strong><code></code></button>
+        <button class="swatch" data-token="link" type="button"><span class="swatch-color"></span><strong>Link</strong><code></code></button>
+        <button class="swatch" data-token="focus" type="button"><span class="swatch-color"></span><strong>Focus</strong><code></code></button>
+        <button class="swatch" data-token="control" type="button"><span class="swatch-color"></span><strong>Control</strong><code></code></button>
+        <button class="swatch" data-token="line" type="button"><span class="swatch-color"></span><strong>Line</strong><code></code></button>
+        <button class="swatch" data-token="success" type="button"><span class="swatch-color"></span><strong>Success</strong><code></code></button>
+        <button class="swatch" data-token="success-bg" type="button"><span class="swatch-color"></span><strong>Success bg</strong><code></code></button>
+        <button class="swatch" data-token="danger" type="button"><span class="swatch-color"></span><strong>Danger</strong><code></code></button>
+        <button class="swatch" data-token="danger-bg" type="button"><span class="swatch-color"></span><strong>Danger bg</strong><code></code></button>
+        <button class="swatch" data-token="viz-1" type="button"><span class="swatch-color"></span><strong>Viz 1</strong><code></code></button>
+        <button class="swatch" data-token="viz-2" type="button"><span class="swatch-color"></span><strong>Viz 2</strong><code></code></button>
+        <button class="swatch" data-token="viz-3" type="button"><span class="swatch-color"></span><strong>Viz 3</strong><code></code></button>
+        <button class="swatch" data-token="viz-4" type="button"><span class="swatch-color"></span><strong>Viz 4</strong><code></code></button>
+        <button class="swatch" data-token="viz-5" type="button"><span class="swatch-color"></span><strong>Viz 5</strong><code></code></button>
       </div>
       <div class="foundations-meta">
         <div class="imp-card imp-stack">
@@ -114,6 +124,13 @@
             <span data-step="2">8</span><span data-step="3">12</span><span data-step="4">16</span><span data-step="5">24</span><span data-step="6">32</span>
           </div>
           <p class="imp-copy">Keep controls at least 44 pixels tall, and never rely on hover to show what to do.</p>
+        </div>
+        <div class="imp-card imp-stack">
+          <p class="imp-label">Corners</p>
+          <div class="corners">
+            <span data-radius="control">Control</span><span data-radius="panel">Panel</span><span data-radius="feature">Feature</span><span data-radius="pill">Pill</span>
+          </div>
+          <p class="imp-copy">Separate things by fill and round them. Cards and buttons have no border or shadow.</p>
         </div>
         <div class="imp-card imp-stack">
           <p class="imp-label">Voices · one per Imprint</p>
@@ -177,6 +194,27 @@
             <label for="volume">Volume <output for="volume" id="amount">35%</output></label>
             <input type="range" min="0" max="100" value="35" class="imp-range" id="volume">
           </div>
+        </article>
+        <article class="imp-card imp-stack component">
+          <div><p class="imp-label">Scoreboard</p><h3 class="imp-title">Rank and score</h3></div>
+          <ol class="imp-scoreboard">
+            <li><span data-rank>1</span><span>Jules</span><span data-score>240</span></li>
+            <li><span data-rank>2</span><span>Rae</span><span data-score>185</span></li>
+            <li><span data-rank>3</span><span>Alex</span><span data-score>160</span></li>
+          </ol>
+          <details class="snippet"><summary>View markup</summary><pre><code>&lt;ol class="imp-scoreboard"&gt;
+  &lt;li&gt;&lt;span data-rank&gt;1&lt;/span&gt;&lt;span&gt;Jules&lt;/span&gt;&lt;span data-score&gt;240&lt;/span&gt;&lt;/li&gt;
+&lt;/ol&gt;</code></pre></details>
+        </article>
+        <article class="imp-card imp-stack component">
+          <div><p class="imp-label">Empty state</p><h3 class="imp-title">Nothing here yet</h3></div>
+          <div class="imp-empty imp-stack">
+            <p><strong>No scores yet</strong></p>
+            <p class="imp-copy">Play a round to put the first one up.</p>
+          </div>
+          <details class="snippet"><summary>View markup</summary><pre><code>&lt;div class="imp-empty"&gt;
+  &lt;p&gt;No scores yet&lt;/p&gt;
+&lt;/div&gt;</code></pre></details>
         </article>
         <article class="imp-card imp-stack component component-wide">
           <div><p class="imp-label">List rows</p><h3 class="imp-title">People in the room</h3></div>
