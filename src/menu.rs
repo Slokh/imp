@@ -119,7 +119,7 @@ pub async fn on_pick(agents: &Arc<Agents>, used: &Used<'_>, reply: Id, custom_id
     let asker = app.db().author(guild, &request.to_string()).await.ok().flatten().and_then(|author| author.author_id.parse::<Id>().ok());
     match pick {
         Pick::Delete => {
-            if asker != Some(used.user) && !used.moderates() {
+            if asker != Some(used.user) && !used.moderates().await {
                 return used.say("Only whoever asked, or a moderator, can delete this reply.").await;
             }
             used.accept().await;

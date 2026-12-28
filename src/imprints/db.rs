@@ -208,6 +208,11 @@ impl Db {
         rows.first().map(|_| ()).ok_or_else(|| "That subdomain is already in use".into())
     }
 
+    /// Starts a server's daily publish count over. Its other limits stay.
+    pub async fn reset_published(&self, guild: &str) -> Result<(), String> {
+        self.query(SqlAccess::Write, "imprints.reset_published", "UPDATE imprint_servers SET published = 0 WHERE guild=$1", &[guild]).await.map(drop)
+    }
+
     pub async fn imprint_delete(&self, label: Option<&str>, guild: &str, slug: &str) -> Result<bool, String> {
         self.query(
             SqlAccess::Write,
@@ -472,6 +477,11 @@ pub async fn verify_quota(db: &Db) {
     assert!(db.imprint_delete(None, &guild, "toy").await.unwrap());
     let request = format!("{guild}.over-quota");
     assert!(db.publish_imprint(draft(&guild, &request, 1), &other, &hostname).await.unwrap().is_none());
+
+    db.reset_published(&other).await.unwrap();
+    assert!(db.publish_imprint(draft(&guild, &request, 1), &other, &hostname).await.unwrap().is_none());
+    db.reset_published(&guild).await.unwrap();
+    assert!(db.publish_imprint(draft(&guild, &request, 1), &other, &hostname).await.unwrap().is_some());
 
     // A separate server can hit the Imprint-count bound before its daily bound.
     let count_guild = super::random::<12>().unwrap();

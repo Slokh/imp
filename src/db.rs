@@ -157,6 +157,8 @@ const SCHEMA: &[&str] = &[
     "ALTER TABLE servers ALTER COLUMN approved SET DEFAULT false",
     // When imp was removed from it, until its data is deleted or imp is back.
     "ALTER TABLE servers ADD COLUMN IF NOT EXISTS removed_at BIGINT",
+    // The role whose members are imp's admins there, besides whoever runs the server (App::admin).
+    "ALTER TABLE servers ADD COLUMN IF NOT EXISTS admin_role TEXT NOT NULL DEFAULT ''",
     // discord.messages exposes sent_at as this expression, so discord_sql's time filters need indexes on it.
     "CREATE INDEX IF NOT EXISTS messages_author_sent ON messages (author_id, (to_timestamp(created_at / 1000.0)))",
     "CREATE INDEX IF NOT EXISTS messages_sent ON messages ((to_timestamp(created_at / 1000.0)))",
@@ -754,6 +756,16 @@ impl Db {
     pub async fn save_ambient(&self, guild: &str, modes: &str, pauses: &str) -> Result<()> {
         let sql = "UPDATE servers SET ambient = $2, ambient_paused = $3 WHERE guild_id = $1";
         self.query(SqlAccess::Write, "imp.save_ambient", sql, &[guild, modes, pauses]).await.map(drop)
+    }
+
+    /// The role whose members are imp's admins in a server; empty when it has none.
+    pub async fn admin_role(&self, guild: &str) -> Result<String> {
+        let rows = self.query(SqlAccess::Read, "imp.admin_role", "SELECT admin_role FROM servers WHERE guild_id = $1", &[guild]).await?;
+        Ok(rows.first().map(|row| text(row, 0)).unwrap_or_default())
+    }
+
+    pub async fn save_admin_role(&self, guild: &str, role: &str) -> Result<()> {
+        self.query(SqlAccess::Write, "imp.save_admin_role", "UPDATE servers SET admin_role = $2 WHERE guild_id = $1", &[guild, role]).await.map(drop)
     }
 
     /// Notes that imp is in a server, and gives whether it is approved. None when imp doesn't know it.
@@ -2329,6 +2341,8 @@ mod tests {
             db.save_ambient("g1", one.0, one.1).await.unwrap();
             db.save_ambient("g2", two.0, two.1).await.unwrap();
             db.save_ambient("g1", "*:off", "").await.unwrap();
+            db.save_admin_role("g1", "7").await.unwrap();
+            assert_eq!((db.admin_role("g1").await.unwrap().as_str(), db.admin_role("g2").await.unwrap().as_str()), ("7", ""));
             let mut kept = db.servers().await.unwrap();
             // The quota checks use a server of their own.
             kept.retain(|(guild, _, _)| guild.len() == 2);
