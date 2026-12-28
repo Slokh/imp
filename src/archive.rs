@@ -1,5 +1,5 @@
 //! What people said before imp was there, or while it was away: each channel is read back to where the last read got, and
-//! never further than HISTORY.
+//! never further than HISTORY unless the maintainer asks for all of a channel.
 
 use serde_json::json;
 use twilight_model::channel::Channel;
@@ -74,6 +74,20 @@ async fn crawl(app: &App, guild: Id) -> usize {
         }
     }
     total
+}
+
+/// Archives all of a channel and its threads, and gives how many messages were new.
+pub async fn read_all(app: &App, guild: Id, channel: Id) -> Result<usize, String> {
+    let mut threads = app.rest.active_threads(guild).await.map_err(|error| error.to_string())?;
+    threads.retain(|thread| thread.parent_id.is_some_and(|parent| parent.get() == channel));
+    threads.extend(app.rest.archived_threads(channel, 0).await.map_err(|error| error.to_string())?);
+    let mut saved = read(app, guild, channel, 0).await?;
+    for thread in &threads {
+        app.cache().put_any(thread);
+        save_thread(app, &guild.to_string(), thread).await;
+        saved += read(app, guild, thread.id.get(), 0).await?;
+    }
+    Ok(saved)
 }
 
 async fn save_thread(app: &App, guild: &str, thread: &Channel) {

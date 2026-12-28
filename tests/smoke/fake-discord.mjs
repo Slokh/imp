@@ -1180,7 +1180,7 @@ async function gate(dispatch) {
   }
   for (let index = 0; index < 150; index++) say('20', day + index * day / 2, 'recent ' + index)
   for (let index = 0; index < 10; index++) say('20', (100 + index) * day, 'ancient ' + index)
-  for (const [id, ago, content] of [['26', 5 * day, 'recent thread'], ['27', 200 * day, 'ancient thread']]) {
+  for (const [id, ago, content] of [['26', 5.2 * day, 'recent thread'], ['27', 200 * day, 'ancient thread']]) {
     archived.push({ id, type: 11, guild_id: '2', parent_id: '20', owner_id: '102', name: content, last_message_id: say(id, ago, content).id, message_count: 1, member_count: 1, rate_limit_per_user: 0,
       thread_metadata: { archived: true, auto_archive_duration: 60, archive_timestamp: new Date(Date.now() - ago).toISOString().replace('Z', '000+00:00'), locked: false } })
   }
@@ -1202,6 +1202,13 @@ async function gate(dispatch) {
   check('approving takes the button away', approved.type === 7 && approved.data.content.includes('Approved') && !approved.data.components.length)
   await until(() => sql("SELECT count(*) FROM imp.channels WHERE guild_id = '2' AND read_to IS NOT NULL") >= 3, 15_000)
   check('then the last 90 days are read', count('messages') === 151 && sql("SELECT count(*) FROM imp.messages WHERE content LIKE 'ancient%'") === '0')
+
+  check('only the maintainer reads a channel back to its start', (await slashIn('2', '20')(dispatch, kim, 'history')).includes('maintainer'))
+  await slashIn('2', '20')(dispatch, owner, 'history')
+  await until(() => direct().length === 2, 15_000)
+  const [told] = sent.splice(sent.indexOf(direct()[1]), 1)
+  check('and then it has everything, threads too', told.content.includes('saved 11 more') && count('messages') === 162)
+
   canary = 'walrus'
   const url = (await use('20', 'publish', { folder: 'toy', name: 'toy' })).posts.at(-1).components[0].components[0].url
   await use('20', 'server_store', { action: 'set', key: 'scores', value: 'walrus' })
