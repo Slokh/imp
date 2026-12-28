@@ -4,7 +4,8 @@
 # MODE=buttons checks the Apps menu, buttons, polls and events with canned model replies
 # instead, which need no key and cost nothing.
 # MODE=imprints checks publishing and serving, MODE=activity launching, sharing and shared state, and MODE=isolation that two servers
-# keep their data, Imprints and settings to themselves. MODE=gate approves a server, restarts imp while it reads it, and leaves it. These use canned replies too.
+# keep their data, Imprints and settings to themselves. MODE=gate approves a server, restarts imp while it reads it, and leaves it.
+# MODE=turns has two people talk at once, searches come back blank and a model without tools chosen. These use canned replies too.
 set -euo pipefail
 mode=${MODE:-}
 cd "$(dirname "$0")"
@@ -22,8 +23,11 @@ export IMP_PID=$data/imp.pid
 PORT=$port node fake-discord.mjs > "$data/discord.log" &
 fake=$!
 sleep 1
-if [ "$mode" = buttons ] || [ "$mode" = imprints ] || [ "$mode" = activity ] || [ "$mode" = isolation ] || [ "$mode" = gate ]; then
+if [ "$mode" = buttons ] || [ "$mode" = imprints ] || [ "$mode" = activity ] || [ "$mode" = isolation ] || [ "$mode" = gate ] || [ "$mode" = turns ]; then
   export ANTHROPIC_API_KEY=none IMP_ANTHROPIC_URL="http://127.0.0.1:$port/v1/messages"
+fi
+if [ "$mode" = turns ]; then
+  export OPENROUTER_API_KEY=none IMP_OPENROUTER_MODELS_URL="http://127.0.0.1:$port/openrouter/models"
 fi
 export IMP_MAINTAINER=999
 # The fake servers are approved already, except the one MODE=gate adds.

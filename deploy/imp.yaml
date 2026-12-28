@@ -39,7 +39,7 @@ spec:
                 optional: true
           resources:
             limits:
-              memory: 256Mi
+              memory: 768Mi
             requests:
               cpu: 50m
               memory: 64Mi
