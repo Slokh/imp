@@ -44,8 +44,6 @@ pub struct App {
     scheduled: Mutex<HashMap<String, Scheduled>>,
     /// Each reply chain's session generation ("channel:thread"), loaded on start.
     generations: Mutex<HashMap<String, u32>>,
-    /// Each server's ambient: where the maintainer turned it on and where someone paused it, loaded on start.
-    ambient: Mutex<HashMap<Id, crate::ambient::Ambient>>,
     /// The servers imp is on in.
     active: Mutex<HashSet<Id>>,
     /// Each server's roster and when it was made, so a busy channel doesn't rebuild it every turn.
@@ -53,14 +51,7 @@ pub struct App {
     /// Who posted the images imp saved, by a hash of their bytes, so a copy or crop of a protected
     /// image is still known as theirs (see memory::Kind::ProtectArt).
     posted: Mutex<HashMap<u64, String>>,
-    /// What imp is doing on its own in each channel (hangout.rs).
-    pub hangouts: Mutex<HashMap<Id, crate::hangout::Place>>,
-    /// Each server's memories and when they were read, for matching every message against them.
-    pub memories: Mutex<HashMap<String, KeptMemories>>,
 }
-
-/// A server's memories and when they were read.
-pub type KeptMemories = (i64, Arc<Vec<crate::memory::Memory>>);
 
 /// The most image hashes App::posted keeps before it starts over.
 const POSTED: usize = 20_000;
@@ -89,8 +80,6 @@ pub struct Turn {
     /// The events and schedules made this turn.
     pub made: Mutex<Vec<Offer>>,
     pub library: Mutex<bool>,
-    /// Nobody asked for it, so it only looks things up and talks (tools::call).
-    pub unprompted: bool,
     /// The server the request came from: everything a tool reads or changes is its.
     pub guild: Id,
     pub channel: Id,
@@ -138,12 +127,9 @@ impl App {
             places: Mutex::new(HashMap::new()),
             scheduled: Mutex::new(HashMap::new()),
             generations: Mutex::new(HashMap::new()),
-            ambient: Mutex::default(),
             active: Mutex::default(),
             rosters: Mutex::default(),
             posted: Mutex::default(),
-            hangouts: Mutex::default(),
-            memories: Mutex::default(),
             restart: std::sync::atomic::AtomicBool::new(false),
         }
     }
@@ -241,47 +227,7 @@ impl App {
 
     /// Forgets what is kept in memory of a server whose data was deleted.
     pub fn forget_server(&self, guild: Id) {
-        self.ambient.lock().expect("ambient lock").remove(&guild);
         self.rosters.lock().expect("rosters lock").remove(&guild);
-        self.memories_changed(&guild.to_string());
-    }
-
-    /// Each server's saved modes and pauses.
-    pub fn load_ambient(&self, saved: Vec<(String, String, String)>) {
-        let read = |(guild, modes, pauses): (String, String, String)| Some((guild.parse().ok()?, crate::ambient::Ambient::parse(&modes, &pauses)));
-        self.ambient.lock().expect("ambient lock").extend(saved.into_iter().filter_map(read));
-    }
-
-    /// Where ambient is on and paused in a server.
-    pub fn ambient(&self, guild: Id) -> crate::ambient::Ambient {
-        self.ambient.lock().expect("ambient lock").get(&guild).cloned().unwrap_or_default()
-    }
-
-    /// Changes a server's ambient and saves it, returning what it is now.
-    pub async fn change_ambient(&self, guild: Id, change: impl FnOnce(&mut crate::ambient::Ambient)) -> Result<crate::ambient::Ambient, String> {
-        let changed = {
-            let mut servers = self.ambient.lock().expect("ambient lock");
-            let ambient = servers.entry(guild).or_default();
-            change(ambient);
-            ambient.clone()
-        };
-        self.db.save_ambient(&guild.to_string(), &changed.modes.saved(), &changed.pauses.saved()).await?;
-        Ok(changed)
-    }
-
-    pub fn ambient_mode(&self, channel: Id) -> crate::ambient::Mode {
-        let place = self.cache().guild_of(channel).map(|guild| (guild.id, guild.thread_parent(channel)));
-        place.map(|(guild, parent)| self.ambient(guild).modes.get(channel, parent)).unwrap_or_default()
-    }
-
-    /// Forgets a server's memories read for matching, after one changed.
-    pub fn memories_changed(&self, guild: &str) {
-        self.memories.lock().expect("memories lock").remove(guild);
-    }
-
-    pub fn ambient_paused(&self, channel: Id, now: i64) -> bool {
-        let guild = self.cache().guild_of(channel).map(|guild| guild.id);
-        guild.is_some_and(|guild| self.ambient(guild).pauses.paused(channel, now))
     }
 
     /// Notes who posted an image imp saved.
@@ -340,7 +286,6 @@ impl App {
         (guild, channel): (Id, Id),
         request: Id,
         asker: Option<Id>,
-        unprompted: bool,
         web_budget: Arc<crate::web::Budget>,
     ) -> std::io::Result<Arc<Turn>> {
         let (root, workspace) = self.workspace(session)?;
@@ -348,7 +293,6 @@ impl App {
             asker,
             made: Mutex::default(),
             library: Mutex::default(),
-            unprompted,
             guild,
             channel,
             files: Mutex::new(Vec::new()),

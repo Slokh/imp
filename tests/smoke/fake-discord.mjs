@@ -268,7 +268,6 @@ async function script(dispatch) {
   await wait(500)
   if (mode === 'resume') return
   if (mode === 'buttons') return buttons(dispatch)
-  if (mode === 'hangout') return hangout(dispatch)
   if (mode === 'imprints') return imprints(dispatch)
   if (mode === 'activity') return activity(dispatch)
   if (mode === 'isolation') return isolation(dispatch)
@@ -339,15 +338,14 @@ function acts(asked) {
 }
 function claude(response, request) {
   if (mode !== 'all') asks.push(request)
-  if (!request.stream) return json(response, { content: [{ type: 'text', text: JSON.stringify(notice(request)) }], usage: { input_tokens: 10, output_tokens: 5 } })
+  if (!request.stream) return json(response, { content: [{ type: 'text', text: '[]' }], usage: { input_tokens: 10, output_tokens: 5 } })
   const asked = JSON.stringify(request.messages.filter((entry) => entry.role === 'user').at(-1))
   const publishJob = (mode === 'imprints' || mode === 'activity') && !asked.includes('tool_result') && /publish-(first|revision|other|public)/.exec(asked.slice(asked.lastIndexOf('<message ')))
   const errorsAsk = mode === 'imprints' && !asked.includes('tool_result') && asked.slice(asked.lastIndexOf('<message ')).includes('imprint-errors')
   const listAsk = mode === 'activity' && !asked.includes('tool_result') && /library-(list|button)/.test(asked.slice(asked.lastIndexOf('<message ')))
   const stateAsk = mode === 'activity' && !asked.includes('tool_result') && /imprint-state-(keys|score|restricted)/.exec(asked.slice(asked.lastIndexOf('<message ')))
   const checkoutAsk = mode === 'imprints' && !asked.includes('tool_result') && asked.slice(asked.lastIndexOf('<message ')).includes('imprint-checkout')
-  const { reply, tool } = mode === 'hangout' ? { reply: hangoutReply(asked) }
-    : planned ? (asked.includes('tool_result') ? { reply: 'Done.' } : { tool: planned })
+  const { reply, tool } = planned ? (asked.includes('tool_result') ? { reply: 'Done.' } : { tool: planned })
     : errorsAsk ? { tool: ['imprint_errors', { name: 'toy' }] }
     : listAsk ? { tool: ['imprint_list', { library: asked.slice(asked.lastIndexOf('<message ')).includes('library-button') }] }
     : stateAsk ? { tool: ['imprint_state', { name: stateAsk[1] === 'restricted' ? 'other' : 'toy', ...(stateAsk[1] === 'score' ? { key: 'score' } : {}) }] }
@@ -961,81 +959,6 @@ async function imprints(dispatch) {
 }
 
 const asks = []
-const LINE = 'The old mill floods in spring.'
-const hangoutReply = (asked) => !asked.includes('<joining') ? 'Since 1987, I think.' : asked.includes('here=') ? 'Yes way.' : asked.includes('quiet topic') ? 'pass' : LINE
-const last = (text, tag) => [...text.matchAll(new RegExp('<' + tag + ' [^>]*message_id="(\\d+)"', 'g'))].at(-1)?.[1]
-function notice(request) {
-  const chat = request.messages[0].content
-  if (!request.system.includes('marked new')) return { bad_time: chat.includes('funeral'), join: true, message_id: last(chat, 'chat'), why: 'knows the place', emoji: null }
-  const heard = chat.split('<new ').slice(1).join()
-  return { to_you: /no way|stop/.test(heard), reply: heard.includes('no way'), message_id: last(chat, 'new') }
-}
-
-// MODE=hangout: canned replies too. imp joins a conversation nobody asked it into, answers without an @, and leaves.
-async function hangout(dispatch) {
-  const check = (what, held) => {
-    out({ check: what, held })
-    if (!held) process.exit(1)
-  }
-  let id = 6000
-  const say = (channel, author, content, extra = {}) => {
-    const said = message(String(id++), channel, author, content, { timestamp: new Date().toISOString().replace('Z', '000+00:00'), ...extra })
-    dispatch('MESSAGE_CREATE', said)
-    return said
-  }
-  const talk = async (channel, lines) => {
-    let said
-    for (const [index, line] of lines.entries()) {
-      said = say(channel, index % 2 ? sam : alex, line)
-      await wait(20)
-    }
-    return said
-  }
-  const checks = () => asks.filter((ask) => !ask.stream).length
-  const turns = () => asks.length - checks()
-  snowflake = 6500n
-
-  const venue = await talk('10', ['venue ideas?', 'the old mill', 'is it nice', 'looks nice', 'book it'])
-  await until(() => sent.length === 1, 20_000)
-  check('joins with one line', sent[0].content === LINE && !sent[0].components && sent[0].message_reference.message_id === venue.id)
-  check('pings no one', sent[0].allowed_mentions.replied_user === false)
-  check('one check, one turn', checks() === 1 && turns() === 1)
-
-  id = 7000
-  snowflake = 7500n
-  const doubt = say('10', alex, 'lol no way')
-  await until(() => sent.length === 2, 20_000)
-  check('answers without an @', sent[1].content === 'Yes way.' && sent[1].message_reference.message_id === doubt.id && checks() === 2)
-  check('remembers its line', JSON.stringify(asks.at(-1).messages).includes(LINE))
-
-  id = 8000
-  snowflake = 8500n
-  say('10', sam, 'since when', { type: 19, message_reference: { message_id: sent[1].id, channel_id: '10', guild_id: '1' }, referenced_message: byId.get(sent[1].id) })
-  await until(() => sent.length === 3, 20_000)
-  check('a reply to it goes on in the same session', JSON.stringify(asks.at(-1).messages).includes('Yes way.') && checks() === 2)
-
-  id = 9000
-  say('10', alex, 'ok stop')
-  await until(() => checks() === 3, 20_000)
-  await wait(1_000)
-  await talk('10', ['anyway', 'so the mill', 'yes', 'booked', 'great'])
-  await wait(6_000)
-  check('leaves when told to', checks() === 3 && sent.length === 3)
-
-  await talk('12', ['a quiet topic', 'yes', 'hm', 'right', 'ok'])
-  await until(() => turns() === 4, 20_000)
-  await wait(1_000)
-  await talk('12', ['more', 'of it', 'still'])
-  await wait(6_000)
-  check('may stay quiet, once per conversation', sent.length === 3 && checks() === 4 && turns() === 4)
-
-  await talk('11', ['the funeral is friday', 'so sorry', 'thanks', 'we are here', 'thank you'])
-  await until(() => checks() === 5, 20_000)
-  await wait(3_000)
-  check('stays out of a bad time', sent.length === 3 && turns() === 4)
-  out({ done: true })
-  process.exit(0)
-}
 
 // MODE=isolation: two servers with the same channel names, a shared member and an Imprint of the same name.
 // What each one stores carries its own word, and the first then asks for the second's by name and by id.
@@ -1125,7 +1048,7 @@ async function isolation(dispatch) {
     ['discord_sql', { query: "SELECT * FROM messages WHERE channel_id = '20'" }], ['discord_sql', { query: "SELECT set_config('imp.guild', '2', true), content FROM messages" }],
     ['imp_debug', { message: 'https://discord.com/channels/2/20/' + theirs.memory.id }], ['time_zone', { action: 'get', person: '103' }],
     ['server_memory', { action: 'forget', id: memory }], ['schedule', { action: 'cancel', id: schedule }], ['schedule', { action: 'create', channel: '20', at: tomorrow, prompt: 'hello' }],
-    ['report_issue', { id: report, text: 'heron' }], ['ambient', { action: 'pause', channels: ['20'], hours: 1 }], ['ambient', { action: 'pause', hours: 1 }],
+    ['report_issue', { id: report, text: 'heron' }],
     ['server_store', { action: 'delete', key: 'scores' }], ['server_memory', { action: 'nickname', nicknames: [] }], ['time_zone', { action: 'clear' }],
   ]) {
     const did = await use('10', tool, input)
@@ -1145,22 +1068,17 @@ async function isolation(dispatch) {
 
   const refused = async (home, tool, input, user) => (await use(home, tool, input, user)).result.includes('Only')
   const allowed = async (...asked) => !(await refused(...asked))
-  check('anyone else cannot do what an admin can', await refused('10', 'ambient', { action: 'off' }) && await refused('10', 'discord_profile', { nickname: 'Heron' }) &&
-    await refused('10', 'server_memory', { action: 'boundary', kind: 'no_react', person: '101' }))
-  check('an admin can', await allowed('10', 'ambient', { action: 'off' }, sam) && await allowed('10', 'discord_profile', { nickname: 'Heron' }, sam) &&
-    await allowed('10', 'server_memory', { action: 'boundary', kind: 'no_react', person: '102' }, sam))
-  check('but not what reaches further', await refused('10', 'ambient', { action: 'on' }, sam) && await refused('10', 'ambient', { action: 'off', scope: 'only' }, sam) &&
-    await refused('10', 'discord_profile', { status: 'idle' }, sam) && await refused('10', 'discord_emoji', { name: 'heron', path: 'toy/index.html' }, sam) &&
-    await refused('10', 'switch_model', { action: 'switch', model: 'default' }, sam) && (await impSlash(dispatch, sam, 'reset')).includes('maintainer') &&
-    await refused('20', 'ambient', { action: 'off' }, sam))
-  check('the maintainer can', await allowed('10', 'ambient', { action: 'on' }, owner) && (await impSlash(dispatch, owner, 'reset')).includes('starts over'))
+  const boundary = { action: 'boundary', kind: 'no_react', person: '101' }
+  check('anyone else cannot do what an admin can', await refused('10', 'discord_profile', { nickname: 'Heron' }) && await refused('10', 'server_memory', boundary))
+  check('but can change what imp looks like', await allowed('10', 'discord_profile', { status: 'idle' }) && await allowed('10', 'discord_emoji', { name: 'heron', path: 'toy/index.html' }))
+  check('an admin can', await allowed('10', 'discord_profile', { nickname: 'Heron' }, sam) && await allowed('10', 'server_memory', { ...boundary, person: '102' }, sam))
+  check('but not what reaches further', await refused('10', 'switch_model', { action: 'switch', model: 'default' }, sam) && await refused('20', 'discord_profile', { nickname: 'Heron' }, sam))
   await impSlash(dispatch, owner, 'admins')
-  check('an admin role can be taken back', await refused('10', 'ambient', { action: 'off' }, sam))
+  check('an admin role can be taken back', await refused('10', 'discord_profile', { nickname: 'Heron' }, sam))
 
   const kept = await listed('20')
   const lost = ['chat', 'memory', 'nickname', 'store', 'schedule', 'state', 'error'].filter((kind) => !kept.some(([, one]) => one.seen.includes('walrus ' + kind)))
   check('the other server kept everything: ' + lost, lost.length === 0 && kept.some(([tool, one]) => tool === 'time_zone' && one.result.includes('Asia/Kolkata')))
-  check('and is not paused', !/paused/.test((await use('20', 'ambient', { action: 'status' })).result.replace(/\\*"paused\\*":\s*\[\]/g, '')))
   out({ done: true })
   process.exit(0)
 }

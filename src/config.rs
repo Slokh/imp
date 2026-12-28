@@ -36,7 +36,6 @@ impl Model {
 }
 
 const DEFAULT_FALLBACK: &str = "openai/gpt-6.3-astra";
-const DEFAULT_NOTICER: &str = "claude-haiku-5-5";
 
 #[derive(Clone)]
 pub struct Config {
@@ -65,8 +64,6 @@ pub struct Config {
     /// The model a refused turn is retried on (another family), such as openai/gpt-6.3-astra.
     pub fallback_model: Option<Model>,
     pub thinking: Thinking,
-    /// The cheap model that says when to join a conversation, whatever the main model is (noticer.rs); None turns ambient off.
-    pub noticer_model: Option<Model>,
     /// The zone for people who have none set or guessed, such as America/New_York.
     pub time_zone: String,
     pub web_port: Option<u16>,
@@ -130,12 +127,6 @@ impl Config {
                 None if env("OPENROUTER_API_KEY").is_some_and(|key| !key.is_empty()) => Some(Model::OpenRouter(DEFAULT_FALLBACK.to_owned())),
                 None => None,
             },
-            // Pinned to a cheap model; "off" turns it off.
-            noticer_model: match env("IMP_NOTICER_MODEL").filter(|model| !model.is_empty()) {
-                Some(model) if model == "off" => None,
-                Some(model) => Some(Model::parse(&model).map_err(|error| format!("IMP_NOTICER_MODEL: {error}"))?),
-                None => Some(Model::parse(DEFAULT_NOTICER)?),
-            },
             maintainer: required("IMP_MAINTAINER")?.parse().ok().filter(|user| *user > 0).ok_or("IMP_MAINTAINER must be a Discord user id")?,
             mercator_oauth: env("MERCATOR_OAUTH").filter(|value| !value.is_empty()),
             mercator_run_usd: dollars("IMP_MERCATOR_RUN_USD", 0.50)?,
@@ -157,10 +148,6 @@ impl Config {
         let (gemini, openai) = (config.gemini_key.is_some(), config.openai_key.is_some());
         config.model = crate::llm::route(config.model, gemini, openai);
         config.fallback_model = config.fallback_model.map(|model| crate::llm::route(model, gemini, openai));
-        config.noticer_model = config.noticer_model.map(|model| crate::llm::route(model, gemini, openai));
-        if let (Some(Model::OpenRouter(model)), None) = (&config.noticer_model, &config.openrouter_key) {
-            return Err(format!("IMP_NOTICER_MODEL {model} needs OPENROUTER_API_KEY"));
-        }
         if matches!(config.fallback_model, Some(Model::OpenRouter(_))) && config.openrouter_key.is_none() {
             return Err("IMP_FALLBACK_MODEL needs OPENROUTER_API_KEY".to_owned());
         }
@@ -191,8 +178,6 @@ mod tests {
         assert_eq!(config.gemini_key.as_deref(), Some("key"));
         assert_eq!((config.discord_token.as_str(), config.maintainer), ("t", 42));
         assert_eq!(config.model, Model::Gemini("gemini-helium".into()));
-        // The noticer is pinned to a cheap model of its own.
-        assert_eq!(config.noticer_model, Some(Model::parse(DEFAULT_NOTICER).unwrap()));
     }
 
     #[test]
@@ -205,15 +190,8 @@ mod tests {
                 _ => extra.iter().find(|(key, _)| *key == name).map(|(_, value)| (*value).to_owned()).or((name == "IMP_MAINTAINER").then(|| "42".into())),
             })
         };
-        assert_eq!(load(&[]).unwrap().noticer_model, Some(Model::parse(DEFAULT_NOTICER).unwrap()));
-        assert_eq!(load(&[("IMP_NOTICER_MODEL", "off")]).unwrap().noticer_model, None);
-        assert!(load(&[("IMP_NOTICER_MODEL", "x-ai/grok-mini")]).is_err());
         assert!(load(&[("IMP_MAINTAINER", "")]).is_err());
         assert!(load(&[("IMP_MAINTAINER", "0")]).is_err());
         assert!(load(&[("IMP_MAINTAINER", "someone")]).is_err());
-        assert_eq!(
-            load(&[("OPENROUTER_API_KEY", "o"), ("IMP_NOTICER_MODEL", "x-ai/grok-mini")]).unwrap().noticer_model,
-            Some(Model::OpenRouter("x-ai/grok-mini".into()))
-        );
     }
 }

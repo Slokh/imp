@@ -149,9 +149,9 @@ const SCHEMA: &[&str] = &[
        FROM channels
        WHERE guild_id = current_setting('imp.guild', true) AND id IN (SELECT unnest(string_to_array(current_setting('imp.channels', true), ',')))",
     "GRANT SELECT ON discord.messages, discord.channels TO imp_reader",
-    // The whole bot's settings, then each server's own (ambient.rs reads both columns).
+    // The whole bot's settings, then the servers it knows.
     "CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)",
-    "CREATE TABLE IF NOT EXISTS servers (guild_id TEXT PRIMARY KEY, ambient TEXT NOT NULL DEFAULT '', ambient_paused TEXT NOT NULL DEFAULT '')",
+    "CREATE TABLE IF NOT EXISTS servers (guild_id TEXT PRIMARY KEY)",
     // A server from before approval was needed keeps going; a new one waits for it (servers.rs).
     "ALTER TABLE servers ADD COLUMN IF NOT EXISTS approved BOOLEAN NOT NULL DEFAULT true",
     "ALTER TABLE servers ALTER COLUMN approved SET DEFAULT false",
@@ -259,18 +259,6 @@ const SCHEMA: &[&str] = &[
        updated_by TEXT NOT NULL,
        PRIMARY KEY (guild_id, key)
      )",
-    // What imp did unprompted, for its manners and budget (ambient.rs); each start drops those over two days old.
-    "CREATE TABLE IF NOT EXISTS chimes (
-       guild_id TEXT NOT NULL,
-       channel_id TEXT NOT NULL,
-       at BIGINT NOT NULL,
-       -- What it was (ambient::Kind), on whose message, with which emoji, and what the noticer's call cost.
-       kind TEXT NOT NULL,
-       user_id TEXT NOT NULL,
-       emoji TEXT NOT NULL,
-       cost_usd DOUBLE PRECISION NOT NULL
-     )",
-    "DELETE FROM chimes WHERE at < (extract(epoch FROM now() - interval '2 days') * 1000)::bigint",
     // Server memory (memory.rs): what people asked imp to remember, seen from channels that can read the one it was
     // made in. aliases is a JSON array; about holds user ids separated by spaces.
     "CREATE TABLE IF NOT EXISTS memories (
@@ -298,12 +286,15 @@ const SCHEMA: &[&str] = &[
        PRIMARY KEY (guild_id, user_id, kind)
      )",
     "DELETE FROM boundaries WHERE until < (extract(epoch FROM now()) * 1000)::bigint",
-    // imp's own uses of memories (how: message or reaction), so "again?" in reply to one is about that memory; kept 30 days.
-    "CREATE TABLE IF NOT EXISTS memory_uses (memory_id BIGINT NOT NULL, guild_id TEXT NOT NULL, channel_id TEXT NOT NULL, message_id TEXT NOT NULL, how TEXT NOT NULL, at BIGINT NOT NULL, PRIMARY KEY (memory_id, message_id))",
-    "CREATE INDEX IF NOT EXISTS memory_uses_message ON memory_uses (message_id)",
-    "DELETE FROM memory_uses WHERE at < (extract(epoch FROM now() - interval '30 days') * 1000)::bigint",
     // imp's own polls and events, until one closes or starts (awaited.rs).
     "CREATE TABLE IF NOT EXISTS awaited (id TEXT PRIMARY KEY, poll BOOLEAN NOT NULL, guild_id TEXT NOT NULL, channel_id TEXT NOT NULL, author_id TEXT NOT NULL, due_at BIGINT NOT NULL, plan BOOLEAN NOT NULL)",
+    // What earlier versions kept and nothing reads now.
+    "DROP TABLE IF EXISTS chimes",
+    "DROP TABLE IF EXISTS memory_uses",
+    "ALTER TABLE servers DROP COLUMN IF EXISTS ambient, DROP COLUMN IF EXISTS ambient_paused",
+    "ALTER TABLE channels DROP COLUMN IF EXISTS read_to",
+    "DELETE FROM boundaries WHERE kind = 'no_unprompted'",
+    "DELETE FROM turns WHERE status = 'pending' AND request_id LIKE 'a%'",
 ];
 
 /// A poll or event of imp's that it comes back to when it closes or starts.
@@ -321,9 +312,6 @@ pub struct Awaited {
     /// A poll about something people will do together, so its winner can become an event.
     pub plan: bool,
 }
-
-/// Schedules one server may keep at once.
-pub const SCHEDULES: usize = 25;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Schedule {
@@ -378,9 +366,6 @@ pub struct NewSchedule<'a> {
     pub on_message: Option<&'a OnMessage>,
 }
 
-/// Memories one server may keep.
-pub const MEMORIES: usize = 300;
-
 /// A memory to keep (see memory::Memory).
 pub struct NewMemory<'a> {
     pub text: &'a str,
@@ -391,8 +376,7 @@ pub struct NewMemory<'a> {
     pub created_by: &'a str,
 }
 
-/// The server store's limits: keys per server, a key's length and a value's size (as JSON).
-pub const STORE_KEYS: usize = 1000;
+/// The server store's limits: a key's length and a value's size (as JSON).
 pub const STORE_KEY_CHARS: usize = 100;
 pub const STORE_VALUE_BYTES: usize = 8 << 10;
 /// Keys one list returns.
@@ -405,13 +389,6 @@ pub struct Stored {
     pub value: String,
     pub updated_at: i64,
     pub updated_by: String,
-}
-
-/// Why a store set didn't happen.
-#[derive(Debug, PartialEq)]
-pub enum Unset {
-    Full,
-    Hidden,
 }
 
 /// Checks a store key and value against the limits; the value as the JSON text to keep.
@@ -461,11 +438,9 @@ const DELETE_SERVER: &[&str] = &[
     "DELETE FROM generations WHERE guild_id = $1",
     "DELETE FROM mercator_runs WHERE guild_id = $1",
     "DELETE FROM store WHERE guild_id = $1",
-    "DELETE FROM chimes WHERE guild_id = $1",
     "DELETE FROM memories WHERE guild_id = $1",
     "DELETE FROM nicknames WHERE guild_id = $1",
     "DELETE FROM boundaries WHERE guild_id = $1",
-    "DELETE FROM memory_uses WHERE guild_id = $1",
     "DELETE FROM awaited WHERE guild_id = $1",
     "DELETE FROM imprints WHERE guild = $1",
     "DELETE FROM imprint_servers WHERE guild = $1",
@@ -747,15 +722,10 @@ impl Db {
         .map(drop)
     }
 
-    /// Each server's saved ambient modes and pauses.
-    pub async fn servers(&self) -> Result<Vec<(String, String, String)>> {
-        let rows = self.query(SqlAccess::Read, "imp.servers", "SELECT guild_id, ambient, ambient_paused FROM servers", &[]).await?;
-        Ok(rows.iter().map(|row| (text(row, 0), text(row, 1), text(row, 2))).collect())
-    }
-
-    pub async fn save_ambient(&self, guild: &str, modes: &str, pauses: &str) -> Result<()> {
-        let sql = "UPDATE servers SET ambient = $2, ambient_paused = $3 WHERE guild_id = $1";
-        self.query(SqlAccess::Write, "imp.save_ambient", sql, &[guild, modes, pauses]).await.map(drop)
+    /// Every server imp knows.
+    pub async fn servers(&self) -> Result<Vec<String>> {
+        let rows = self.query(SqlAccess::Read, "imp.servers", "SELECT guild_id FROM servers", &[]).await?;
+        Ok(rows.iter().map(|row| text(row, 0)).collect())
     }
 
     /// The role whose members are imp's admins in a server; empty when it has none.
@@ -854,8 +824,8 @@ impl Db {
         .map(drop)
     }
 
-    /// Keeps a memory unless the server already has MEMORIES of them; its id, or None when full.
-    pub async fn remember(&self, guild: &str, channel: &str, memory: &NewMemory<'_>, now: i64) -> Result<Option<String>> {
+    /// Keeps a memory and gives its id.
+    pub async fn remember(&self, guild: &str, channel: &str, memory: &NewMemory<'_>, now: i64) -> Result<String> {
         let text_kept: String = memory.text.chars().take(crate::memory::MEMORY_CHARS).collect();
         let aliases = serde_json::to_string(memory.aliases).unwrap_or_else(|_| "[]".to_owned());
         let rows = self
@@ -863,7 +833,7 @@ impl Db {
                 SqlAccess::Write,
                 "imp.remember",
                 "INSERT INTO memories (guild_id, channel_id, text, aliases, about, join_only, sensitive, created_by, created_at)
-                 SELECT $1, $2, $3, $4, $5, $6::boolean, $7::boolean, $8, $9::bigint WHERE (SELECT count(*) FROM memories WHERE guild_id = $1) < $10::bigint
+                 VALUES ($1, $2, $3, $4, $5, $6::boolean, $7::boolean, $8, $9::bigint)
                  RETURNING id::text",
                 &[
                     guild,
@@ -875,11 +845,10 @@ impl Db {
                     &memory.sensitive.to_string(),
                     memory.created_by,
                     &now.to_string(),
-                    &MEMORIES.to_string(),
                 ],
             )
             .await?;
-        Ok(rows.first().map(|row| text(row, 0)))
+        rows.first().map(|row| text(row, 0)).ok_or_else(|| "the memory has no id".into())
     }
 
     /// Drops a memory made in one of these channels; false when there is none.
@@ -901,58 +870,11 @@ impl Db {
             .query(
                 SqlAccess::Read,
                 "imp.memories",
-                select_memory!("WHERE guild_id = $1 AND channel_id = ANY($2::text[]) ORDER BY memories.id LIMIT $3::bigint"),
-                &[channels.guild(), &array(channels.ids()), &MEMORIES.to_string()],
+                select_memory!("WHERE guild_id = $1 AND channel_id = ANY($2::text[]) ORDER BY memories.id"),
+                &[channels.guild(), &array(channels.ids())],
             )
             .await?;
         Ok(rows.iter().map(to_memory).collect())
-    }
-
-    /// Every memory a server keeps, for matching what people and imp say against them.
-    pub async fn guild_memories(&self, guild: &str) -> Result<Vec<Memory>> {
-        let rows = self
-            .query(
-                SqlAccess::Read,
-                "imp.guild_memories",
-                select_memory!("WHERE guild_id = $1 ORDER BY memories.id LIMIT $2::bigint"),
-                &[guild, &MEMORIES.to_string()],
-            )
-            .await?;
-        Ok(rows.iter().map(to_memory).collect())
-    }
-
-    /// Marks a memory join_only (people tired of imp starting it); false when there is none.
-    pub async fn set_join_only(&self, guild: &str, id: &str) -> Result<bool> {
-        const SQL: &str = "UPDATE memories SET join_only = true WHERE guild_id = $1 AND id::text = $2 RETURNING id::text";
-        let rows = self.query(SqlAccess::Write, "imp.set_join_only", SQL, &[guild, id]).await?;
-        Ok(!rows.is_empty())
-    }
-
-    /// Notes imp using a memory in a message (its own, or one it reacted to); true when it was new.
-    pub async fn save_use(&self, guild: &str, memory: &str, channel: &str, message: &str, how: &str, at: i64) -> Result<bool> {
-        let rows = self
-            .query(
-                SqlAccess::Write,
-                "imp.save_use",
-                "INSERT INTO memory_uses (guild_id, memory_id, channel_id, message_id, how, at) VALUES ($1, $2::bigint, $3, $4, $5, $6::bigint)
-                 ON CONFLICT DO NOTHING RETURNING memory_id::text",
-                &[guild, memory, channel, message, how, &at.to_string()],
-            )
-            .await?;
-        Ok(!rows.is_empty())
-    }
-
-    /// The memories imp used in one of its own messages (not in reactions on others').
-    pub async fn uses_in(&self, guild: &str, message: &str) -> Result<Vec<String>> {
-        let rows = self
-            .query(
-                SqlAccess::Read,
-                "imp.uses_in",
-                "SELECT memory_id::text FROM memory_uses WHERE guild_id = $1 AND message_id = $2 AND how <> 'reaction' ORDER BY memory_uses.memory_id",
-                &[guild, message],
-            )
-            .await?;
-        Ok(rows.iter().map(|row| text(row, 0)).collect())
     }
 
     /// Keeps the nicknames someone gave themselves; none clears them.
@@ -1073,28 +995,23 @@ impl Db {
         Ok(rows.first().map(to_stored))
     }
 
-    /// Keeps a value under a key (value already checked by store_entry), made in channel. A new key needs
-    /// room under STORE_KEYS; an existing one must have been made in one of these channels, and stays in its channel.
-    pub async fn store_set(&self, guild: &str, channel: &str, entry: &Stored, channels: &Readable) -> Result<std::result::Result<(), Unset>> {
+    /// Keeps a value under a key (value already checked by store_entry), made in channel. An existing key must have
+    /// been made in one of these channels, and stays in its channel; false when it wasn't.
+    pub async fn store_set(&self, guild: &str, channel: &str, entry: &Stored, channels: &Readable) -> Result<bool> {
         let Stored { key, value, updated_at: now, updated_by: by } = entry;
         let rows = self
             .query(
                 SqlAccess::Write,
                 "imp.store_set",
                 "INSERT INTO store (guild_id, key, value, channel_id, updated_at, updated_by)
-                 SELECT $1, $2, $3, $4, $5::bigint, $6
-                 WHERE EXISTS (SELECT 1 FROM store WHERE guild_id = $1 AND key = $2) OR (SELECT count(*) FROM store WHERE guild_id = $1) < $7::bigint
+                 VALUES ($1, $2, $3, $4, $5::bigint, $6)
                  ON CONFLICT (guild_id, key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at, updated_by = excluded.updated_by
-                   WHERE store.channel_id = ANY($8::text[])
+                   WHERE store.channel_id = ANY($7::text[])
                  RETURNING key",
-                &[guild, key, value, channel, &now.to_string(), by, &STORE_KEYS.to_string(), &array(channels.ids())],
+                &[guild, key, value, channel, &now.to_string(), by, &array(channels.ids())],
             )
             .await?;
-        if !rows.is_empty() {
-            return Ok(Ok(()));
-        }
-        let exists = self.query(SqlAccess::Read, "imp.store_exists", "SELECT key FROM store WHERE guild_id = $1 AND key = $2", &[guild, key.as_str()]).await?;
-        Ok(Err(if exists.is_empty() { Unset::Full } else { Unset::Hidden }))
+        Ok(!rows.is_empty())
     }
 
     /// Drops a key made in one of these channels; false when there is none.
@@ -1122,55 +1039,6 @@ impl Db {
             )
             .await?;
         Ok(rows.iter().map(to_stored).collect())
-    }
-
-    /// Keeps an unprompted act and what the noticer cost, for the manners the next one keeps (ambient.rs).
-    pub async fn save_chime(&self, guild: &str, act: &crate::ambient::Initiative, cost: f64) -> Result<()> {
-        self.query(
-            SqlAccess::Write,
-            "imp.save_chime",
-            "INSERT INTO chimes (guild_id, channel_id, at, kind, user_id, emoji, cost_usd) VALUES ($1, $2, $3::bigint, $4, $5, $6, $7::double precision)",
-            &[guild, &act.channel, &act.at.to_string(), act.kind.as_str(), &act.user, &act.emoji, &cost.to_string()],
-        )
-        .await
-        .map(drop)
-    }
-
-    /// A server's unprompted acts since a time.
-    pub async fn chimes_since(&self, guild: &str, after: i64) -> Result<Vec<crate::ambient::Initiative>> {
-        let rows = self
-            .query(
-                SqlAccess::Read,
-                "imp.chimes",
-                "SELECT channel_id, at::text, kind, user_id, emoji FROM chimes WHERE guild_id = $1 AND at > $2::bigint ORDER BY chimes.at",
-                &[guild, &after.to_string()],
-            )
-            .await?;
-        Ok(rows
-            .iter()
-            .map(|row| crate::ambient::Initiative {
-                channel: text(row, 0),
-                at: number(row, 1).unwrap_or_default(),
-                kind: crate::ambient::Kind::parse(&text(row, 2)),
-                user: text(row, 3),
-                emoji: text(row, 4),
-            })
-            .collect())
-    }
-
-    /// What a server's ambient cost since a time: the noticer's calls and imp's own turns (a<message id>).
-    pub async fn ambient_spent(&self, guild: &str, after: i64) -> Result<f64> {
-        let rows = self
-            .query(
-                SqlAccess::Read,
-                "imp.ambient_spent",
-                "SELECT ((SELECT coalesce(sum(cost_usd), 0) FROM chimes WHERE guild_id = $1 AND at > $2::bigint)
-                       + (SELECT coalesce(sum(coalesce(t.cost_usd, 0) + coalesce(t.tool_cost_usd, 0)), 0) FROM turns t
-                          WHERE t.guild_id = $1 AND t.request_id LIKE 'a%' AND t.created_at > $2::bigint))::text",
-                &[guild, &after.to_string()],
-            )
-            .await?;
-        text(rows.first().ok_or("no sum")?, 0).parse().map_err(|_| "the sum is no number".into())
     }
 
     /// A person's zone in a server and where it came from (set or guess), when known.
@@ -1351,8 +1219,8 @@ impl Db {
         Ok(!rows.is_empty())
     }
 
-    /// Saves a schedule unless the server already has SCHEDULES; its id, or None when full.
-    pub async fn add_schedule(&self, new: &NewSchedule<'_>, now: i64) -> Result<Option<String>> {
+    /// Saves a schedule and gives its id.
+    pub async fn add_schedule(&self, new: &NewSchedule<'_>, now: i64) -> Result<String> {
         let every = new.every_ms.map(|every| every.to_string()).unwrap_or_default();
         let watch = new.watch.and_then(|watch| serde_json::to_string(watch).ok()).unwrap_or_default();
         let expires = new.expires_at.map(|at| at.to_string()).unwrap_or_default();
@@ -1362,13 +1230,12 @@ impl Db {
                 SqlAccess::Write,
                 "imp.add_schedule",
                 "INSERT INTO schedules (guild_id, channel_id, author_id, author_name, due_at, every_ms, prompt, created_at, watch, expires_at, pings, follow_up, post, on_message)
-                 SELECT $1, $2, $3, $4, $5::bigint, NULLIF($6, '')::bigint, $7, $8::bigint, NULLIF($10, ''), NULLIF($11, '')::bigint, $12, $13::boolean, $14::boolean, NULLIF($15, '')
-                 WHERE (SELECT count(*) FROM schedules WHERE guild_id = $1) < $9::bigint
+                 VALUES ($1, $2, $3, $4, $5::bigint, NULLIF($6, '')::bigint, $7, $8::bigint, NULLIF($9, ''), NULLIF($10, '')::bigint, $11, $12::boolean, $13::boolean, NULLIF($14, ''))
                  RETURNING id::text",
-                &[new.guild, new.channel, new.author_id, new.author_name, &new.due_at.to_string(), &every, new.prompt, &now.to_string(), &SCHEDULES.to_string(), &watch, &expires, new.pings, &new.follow_up.to_string(), &new.post.to_string(), &on_message],
+                &[new.guild, new.channel, new.author_id, new.author_name, &new.due_at.to_string(), &every, new.prompt, &now.to_string(), &watch, &expires, new.pings, &new.follow_up.to_string(), &new.post.to_string(), &on_message],
             )
             .await?;
-        Ok(rows.first().map(|row| text(row, 0)))
+        rows.first().map(|row| text(row, 0)).ok_or_else(|| "the schedule has no id".into())
     }
 
     /// The schedules in these channels, soonest first.
@@ -1641,20 +1508,6 @@ impl Db {
     pub async fn turn_thread(&self, guild: &str, request_id: &str) -> Result<Option<String>> {
         let rows =
             self.query(SqlAccess::Read, "imp.turn_thread", "SELECT thread_id FROM turns WHERE guild_id = $1 AND request_id = $2", &[guild, request_id]).await?;
-        Ok(rows.first().and_then(|row| row.first().cloned().flatten()))
-    }
-
-    /// The thread of the latest turn nobody asked for (a<message id>) about any of these messages.
-    pub async fn joined_thread(&self, guild: &str, messages: &[String]) -> Result<Option<String>> {
-        let requests: Vec<String> = messages.iter().map(|id| format!("a{id}")).collect();
-        let rows = self
-            .query(
-                SqlAccess::Read,
-                "imp.joined_thread",
-                "SELECT thread_id FROM turns WHERE guild_id = $1 AND request_id = ANY($2::text[]) ORDER BY turns.created_at DESC LIMIT 1",
-                &[guild, &array(&requests)],
-            )
-            .await?;
         Ok(rows.first().and_then(|row| row.first().cloned().flatten()))
     }
 
@@ -1975,7 +1828,7 @@ mod tests {
                 eprintln!("IMP_TEST_DATABASE_URL is not set; skipping the database test");
                 return;
             };
-            crate::imprints::db::verify_quota(&db).await;
+            crate::imprints::db::verify_publishing(&db).await;
             assert!(db.save_message(&message("1", "general", "board game night is on thursday", 1)).await.unwrap());
             crate::imprints::db::verify_revisions(&db).await;
             db.save_message(&message("2", "general", "lunch is at noon", 2)).await.unwrap();
@@ -2090,14 +1943,14 @@ mod tests {
             assert!(db.read_only(&allowed, "SELECT count(*) FROM imp.events").await.is_err());
 
             let plain = |text| NewMemory { text, aliases: &[], about: &[], join_only: false, sensitive: false, created_by: "u1" };
-            let kept = db.remember("g1", "1001", &plain("pizza friday"), 1).await.unwrap().unwrap();
-            db.remember("g1", "1002", &plain("mods only"), 2).await.unwrap().unwrap();
+            let kept = db.remember("g1", "1001", &plain("pizza friday"), 1).await.unwrap();
+            db.remember("g1", "1002", &plain("mods only"), 2).await.unwrap();
             let memories = db.memories(&allowed).await.unwrap();
             assert_eq!((memories.len(), memories[0].id.as_str(), memories[0].text.as_str()), (1, kept.as_str(), "pizza friday"));
             let aliases = ["the couch".to_owned(), "<:couch:42>".to_owned()];
             let about = ["7".to_owned()];
             let joke = NewMemory { text: "the couch saga", aliases: &aliases, about: &about, join_only: true, sensitive: true, created_by: "u2" };
-            let joke = db.remember("g1", "1001", &joke, 3).await.unwrap().unwrap();
+            let joke = db.remember("g1", "1001", &joke, 3).await.unwrap();
             let memories = db.memories(&allowed).await.unwrap();
             let saved = &memories[1];
             assert_eq!(
@@ -2138,57 +1991,20 @@ mod tests {
             let here = Readable::of(&["1001"]);
             let both = Readable::of(&["1001", "1002"]);
             let entry = |key: &str, value: &str, by: &str, at| Stored { key: key.into(), value: value.into(), updated_at: at, updated_by: by.into() };
-            assert_eq!(db.store_set("g1", "1001", &entry("bets/game", r#"{"sam":5}"#, "u1", 10), &here).await.unwrap(), Ok(()));
-            assert_eq!(db.store_set("g1", "1001", &entry("bets/game", r#"{"sam":6}"#, "u2", 11), &here).await.unwrap(), Ok(()));
-            db.store_set("g1", "1002", &entry("bets/mods", "1", "u1", 12), &both).await.unwrap().unwrap();
-            db.store_set("g1", "1001", &entry("queue", "[]", "u1", 13), &here).await.unwrap().unwrap();
+            assert!(db.store_set("g1", "1001", &entry("bets/game", r#"{"sam":5}"#, "u1", 10), &here).await.unwrap());
+            assert!(db.store_set("g1", "1001", &entry("bets/game", r#"{"sam":6}"#, "u2", 11), &here).await.unwrap());
+            assert!(db.store_set("g1", "1002", &entry("bets/mods", "1", "u1", 12), &both).await.unwrap());
+            assert!(db.store_set("g1", "1001", &entry("queue", "[]", "u1", 13), &here).await.unwrap());
             let got = db.store_get("g1", "bets/game", &here).await.unwrap().unwrap();
             assert_eq!((got.value.as_str(), got.updated_at, got.updated_by.as_str()), (r#"{"sam":6}"#, 11, "u2"));
             assert_eq!(db.store_get("g1", "bets/mods", &here).await.unwrap(), None);
-            assert_eq!(db.store_set("g1", "1001", &entry("bets/mods", "2", "u1", 14), &here).await.unwrap(), Err(Unset::Hidden));
+            assert!(!db.store_set("g1", "1001", &entry("bets/mods", "2", "u1", 14), &here).await.unwrap());
             let listed: Vec<String> = db.store_list("g1", "bets/", &here).await.unwrap().into_iter().map(|kept| kept.key).collect();
             assert_eq!(listed, ["bets/game"]);
             assert_eq!(db.store_list("g1", "", &both).await.unwrap().len(), 3);
             assert!(!db.store_delete("g1", "bets/mods", &here).await.unwrap());
             assert!(db.store_delete("g1", "queue", &here).await.unwrap());
             assert!(db.read_only(&allowed, "SELECT count(*) FROM imp.store").await.is_err());
-            db.query(
-                SqlAccess::Write,
-                "imp.test_fill",
-                "INSERT INTO store SELECT 'g2', 'k' || i, '1', '1001', 0, 'u1' FROM generate_series(1, $1::int) i",
-                &[&STORE_KEYS.to_string()],
-            )
-            .await
-            .unwrap();
-            assert_eq!(db.store_set("g2", "1001", &entry("one-more", "1", "u1", 1), &here).await.unwrap(), Err(Unset::Full));
-            assert_eq!(db.store_set("g2", "1001", &entry("k1", "2", "u1", 1), &here).await.unwrap(), Ok(()));
-            let reacted =
-                crate::ambient::Initiative { channel: "1001".into(), kind: crate::ambient::Kind::React, user: "u1".into(), emoji: "😂".into(), at: 50 };
-            db.save_chime("g1", &reacted, 0.25).await.unwrap();
-            db.save_chime("g2", &crate::ambient::Initiative { at: 60, ..reacted.clone() }, 4.0).await.unwrap();
-            assert_eq!(db.chimes_since("g1", 0).await.unwrap(), [reacted]);
-            assert!(db.chimes_since("g1", 50).await.unwrap().is_empty());
-            let mut robot = message("13", "1001", "beep", 13);
-            robot.bot = true;
-            db.save_message(&robot).await.unwrap();
-            // The day's ambient cost is the noticer's calls and imp's unprompted turns, not the ones people asked for.
-            for (request, cost) in [("a13", 0.5), ("13", 8.0)] {
-                let turn = PendingTurn {
-                    channel_id: "1001".into(),
-                    guild_id: "g1".into(),
-                    images: Vec::new(),
-                    prompt: "p".into(),
-                    request_id: request.into(),
-                    thread_id: "13".into(),
-                };
-                assert!(db.start_turn(&turn, 70).await.unwrap());
-                db.cost_turn("g1", request, Some(cost), 1.0, "").await.unwrap();
-            }
-            assert_eq!(db.ambient_spent("g1", 0).await.unwrap(), 1.75);
-            assert_eq!((db.ambient_spent("g1", 60).await.unwrap(), db.ambient_spent("g1", 70).await.unwrap()), (1.5, 0.0));
-            assert_eq!(db.ambient_spent("g2", 0).await.unwrap(), 4.0);
-            assert_eq!(db.joined_thread("g1", &["12".into(), "13".into()]).await.unwrap().as_deref(), Some("13"));
-            assert_eq!(db.joined_thread("g1", &["12".into()]).await.unwrap(), None);
             db.save_roster_seen("g1", "s", "a").await.unwrap();
             assert_eq!(db.roster_seen("g1", "s").await.unwrap(), "a");
 
@@ -2208,8 +2024,8 @@ mod tests {
                 post: false,
                 on_message: None,
             };
-            let id = db.add_schedule(&new, 1).await.unwrap().unwrap();
-            db.add_schedule(&NewSchedule { channel: "1002", due_at: 300, every_ms: None, ..new }, 1).await.unwrap().unwrap();
+            let id = db.add_schedule(&new, 1).await.unwrap();
+            db.add_schedule(&NewSchedule { channel: "1002", due_at: 300, every_ms: None, ..new }, 1).await.unwrap();
             assert_eq!(db.schedules(&allowed).await.unwrap().len(), 1);
             let due = db.due_schedules(&servers, 150).await.unwrap();
             assert_eq!((due.len(), due[0].every_ms, due[0].prompt.as_str()), (1, Some(50), "standup"));
@@ -2230,7 +2046,7 @@ mod tests {
                 value: Some("5".into()),
                 template: None,
             };
-            let id = db.add_schedule(&NewSchedule { watch: Some(&watch), expires_at: Some(900), ..new }, 1).await.unwrap().unwrap();
+            let id = db.add_schedule(&NewSchedule { watch: Some(&watch), expires_at: Some(900), ..new }, 1).await.unwrap();
             db.watched("g1", &id, "4").await.unwrap();
             let saved = db.due_schedules(&servers, 150).await.unwrap().remove(0);
             assert_eq!((saved.watch.as_ref(), saved.last_value.as_deref(), saved.expires_at), (Some(&watch), Some("4"), Some(900)));
@@ -2287,19 +2103,7 @@ mod tests {
             assert!(db.read_only(&allowed, "SELECT count(*) FROM imp_test.feedback_followups").await.is_err());
             assert!(db.read_only(&allowed, "SELECT count(*) FROM imp_test.feedback_activity").await.is_err());
 
-            // imp's uses of a memory, so "again?" in reply to one is about that memory.
-            let aliases = ["the couch".to_owned()];
-            let bit = NewMemory { text: "the couch saga", aliases: &aliases, about: &[], join_only: false, sensitive: false, created_by: "u1" };
-            let bit = db.remember("g1", "1001", &bit, 30).await.unwrap().unwrap();
-            assert!(db.save_use("g1", &bit, "1001", "44", "message", 10).await.unwrap());
-            assert!(!db.save_use("g1", &bit, "1001", "44", "reaction", 11).await.unwrap());
-            db.save_use("g1", &bit, "1001", "45", "reaction", 12).await.unwrap();
-            // A reaction imp put on someone else's message is no callback of its own.
-            assert_eq!(db.uses_in("g1", "44").await.unwrap(), std::slice::from_ref(&bit));
-            assert!(db.uses_in("g1", "45").await.unwrap().is_empty());
-            assert!(db.set_join_only("g1", &bit).await.unwrap());
-            assert!(db.guild_memories("g1").await.unwrap().iter().any(|memory| memory.id == bit && memory.join_only));
-            assert!(db.guild_memories("g2").await.unwrap().is_empty());
+            let kept = db.remember("g1", "1001", &plain("taco tuesday"), 30).await.unwrap();
 
             // Every id above belongs to g1, so from g2 none of them finds anything, whatever channels g2 claims to read.
             let elsewhere = Readable::of(&["general", "1001", "1002"]).within("g2");
@@ -2317,18 +2121,15 @@ mod tests {
             assert!(db.message("g1", "10").await.unwrap().is_some());
             assert_eq!(db.turn_status("g2", "r").await.unwrap(), None);
             assert_eq!(db.turn_thread("g2", "r").await.unwrap(), None);
-            assert_eq!(db.joined_thread("g2", &["13".into()]).await.unwrap(), None);
             assert_eq!((db.seen_at("g2", "c").await.unwrap(), db.roster_seen("g2", "s").await.unwrap()), (None, String::new()));
             assert_eq!(db.zone("g2", "u1").await.unwrap(), None);
             db.clear_zone("g2", "u1").await.unwrap();
             assert!(db.zone("g1", "u1").await.unwrap().is_some());
             assert!(db.memories(&elsewhere).await.unwrap().is_empty());
-            assert!(!db.forget(&bit, &elsewhere).await.unwrap());
-            assert!(!db.set_join_only("g2", &bit).await.unwrap());
-            assert!(db.uses_in("g2", "44").await.unwrap().is_empty());
+            assert!(!db.forget(&kept, &elsewhere).await.unwrap());
             assert_eq!(db.store_get("g2", "bets/game", &here.clone().within("g2")).await.unwrap(), None);
             assert_eq!(db.follow_up_feedback(("g2", "1001"), id, "u1", "v", "from elsewhere", 8).await.unwrap(), None);
-            let id = db.add_schedule(&new, 1).await.unwrap().unwrap();
+            let id = db.add_schedule(&new, 1).await.unwrap();
             assert!(db.schedules(&elsewhere).await.unwrap().is_empty());
             assert!(!db.cancel_schedule(&id, &elsewhere).await.unwrap());
             assert!(!db.end_schedule("g2", &id).await.unwrap());
@@ -2336,19 +2137,10 @@ mod tests {
             assert_eq!(db.due_schedules(&servers, i64::MAX).await.unwrap().len(), 1);
 
             // Each server's settings are its own.
-            let (one, two) = (("*:on", ""), ("5:react", "5:99"));
+            db.add_server("g1").await.unwrap();
             db.add_server("g2").await.unwrap();
-            db.save_ambient("g1", one.0, one.1).await.unwrap();
-            db.save_ambient("g2", two.0, two.1).await.unwrap();
-            db.save_ambient("g1", "*:off", "").await.unwrap();
             db.save_admin_role("g1", "7").await.unwrap();
             assert_eq!((db.admin_role("g1").await.unwrap().as_str(), db.admin_role("g2").await.unwrap().as_str()), ("7", ""));
-            let mut kept = db.servers().await.unwrap();
-            // The quota checks use a server of their own.
-            kept.retain(|(guild, _, _)| guild.len() == 2);
-            kept.sort();
-            assert_eq!(kept, [("g1".into(), "*:off".into(), String::new()), ("g2".into(), "5:react".into(), "5:99".into())]);
-
             // A server waits for approval, and the last word on whether imp is in it is Discord's.
             assert_eq!((db.server_joined("g2").await.unwrap(), db.server_joined("g3").await.unwrap()), (Some(false), None));
             assert!(db.approve_server("g2").await.unwrap() && !db.approve_server("g3").await.unwrap());

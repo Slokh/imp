@@ -46,7 +46,7 @@ pub async fn on_event(app: &Arc<App>, event: &DispatchEvent, created: Option<Id>
         // imp may have been removed from some while it was away.
         DispatchEvent::Ready(ready) => match app.db().servers().await {
             Ok(known) => {
-                for id in known.iter().filter_map(|(guild, _, _)| guild.parse::<Id>().ok()) {
+                for id in known.iter().filter_map(|guild| guild.parse::<Id>().ok()) {
                     if !ready.guilds.iter().any(|guild| guild.id.get() == id) {
                         app.set_active(id, false);
                         left(app, id, None).await;

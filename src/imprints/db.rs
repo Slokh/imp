@@ -5,8 +5,10 @@ use crate::db::Db;
 
 pub const SCHEMA: &[&str] = &[
     "CREATE TABLE IF NOT EXISTS imprint_servers (
-        guild TEXT PRIMARY KEY, subdomain TEXT NOT NULL UNIQUE, day DATE, published INTEGER NOT NULL DEFAULT 0
+        guild TEXT PRIMARY KEY, subdomain TEXT NOT NULL UNIQUE
     )",
+    // What earlier versions counted publishes in.
+    "ALTER TABLE imprint_servers DROP COLUMN IF EXISTS day, DROP COLUMN IF EXISTS published",
     "CREATE TABLE IF NOT EXISTS imprints (
         id TEXT PRIMARY KEY, guild TEXT NOT NULL REFERENCES imprint_servers(guild), channel TEXT NOT NULL, chain TEXT NOT NULL, slug TEXT NOT NULL,
         activity BOOLEAN NOT NULL DEFAULT FALSE, tile JSONB,
@@ -102,8 +104,8 @@ impl Db {
     }
 
     pub async fn publish_imprint(&self, d: Draft<'_>, id: &str, default: &str) -> Result<Option<(Imprint, i32)>, String> {
-        // Serialize a server's quota checks with its other publishes, before taking the next
-        // statement's READ COMMITTED snapshot. Deletion cannot restore its daily quota.
+        // A server publishes one at a time, locked before the next statement takes its READ COMMITTED
+        // snapshot, so two publishes of a name get their own version numbers. A message publishes once.
         let bytes = d.bytes.to_string();
         let activity = d.activity.map(|v| if v { "true" } else { "false" }).unwrap_or_default();
         let saved = self
@@ -118,29 +120,21 @@ impl Db {
                     SqlStatement {
                         sql: "WITH existing AS (
                                   SELECT id FROM imprints WHERE guild=$1 AND slug=$4
-                              ), budget AS (
-                                  UPDATE imprint_servers g SET day = (now() AT TIME ZONE 'UTC')::date,
-                                      published = CASE WHEN day = (now() AT TIME ZONE 'UTC')::date THEN published + 1 ELSE 1 END
-                                  WHERE g.guild=$1 AND (day IS DISTINCT FROM (now() AT TIME ZONE 'UTC')::date OR published < 45)
-                                    AND NOT EXISTS (SELECT FROM imprint_versions WHERE request=$6)
-                                    AND ((SELECT count(*) FROM imprints WHERE guild=$1) < 36 OR EXISTS (SELECT FROM existing))
-                                    AND (SELECT count(*) FROM imprint_versions v JOIN existing e ON e.id=v.imprint) < 60
-                                    AND $8::integer + (SELECT COALESCE(sum(v.bytes), 0) FROM imprints i
-                                        JOIN imprint_versions v ON v.imprint=i.id WHERE i.guild=$1) <= 201326592
-                                  RETURNING g.guild
+                              ), allowed AS (
+                                  SELECT $1 AS guild WHERE NOT EXISTS (SELECT FROM imprint_versions WHERE request=$6)
                               ), created AS (
                                   INSERT INTO imprints (id, guild, channel, chain, slug, activity)
                                   SELECT $5, guild, $2, $3, $4, COALESCE(NULLIF($9, '')::boolean, false)
-                                  FROM budget WHERE NOT EXISTS (SELECT FROM existing) RETURNING id
+                                  FROM allowed WHERE NOT EXISTS (SELECT FROM existing) RETURNING id
                               ), updated AS (
-                                  UPDATE imprints i SET activity = NULLIF($9, '')::boolean FROM existing e, budget
+                                  UPDATE imprints i SET activity = NULLIF($9, '')::boolean FROM existing e, allowed
                                   WHERE i.id=e.id AND $9 <> '' AND i.activity IS DISTINCT FROM NULLIF($9, '')::boolean
                               ), picked AS (
                                   SELECT id FROM created UNION ALL SELECT id FROM existing
                               )
                               INSERT INTO imprint_versions (imprint, version, request, files, bytes, metadata)
                               SELECT p.id, COALESCE((SELECT max(v.version) FROM imprint_versions v WHERE v.imprint=p.id),0)+1, $6, $7::jsonb, $8::integer, NULLIF($10, '')::jsonb
-                              FROM picked p, budget",
+                              FROM picked p, allowed",
                         params: vec![d.guild, d.channel, d.chain, d.slug, id, d.request, d.files, &bytes, activity, d.metadata],
                     },
                     SqlStatement {
@@ -206,11 +200,6 @@ impl Db {
             )
             .await?;
         rows.first().map(|_| ()).ok_or_else(|| "That subdomain is already in use".into())
-    }
-
-    /// Starts a server's daily publish count over. Its other limits stay.
-    pub async fn reset_published(&self, guild: &str) -> Result<(), String> {
-        self.query(SqlAccess::Write, "imprints.reset_published", "UPDATE imprint_servers SET published = 0 WHERE guild=$1", &[guild]).await.map(drop)
     }
 
     pub async fn imprint_delete(&self, label: Option<&str>, guild: &str, slug: &str) -> Result<bool, String> {
@@ -438,7 +427,7 @@ impl Db {
 }
 
 #[cfg(test)]
-pub async fn verify_quota(db: &Db) {
+pub async fn verify_publishing(db: &Db) {
     let guild = super::random::<12>().unwrap();
     let other = super::random::<12>().unwrap();
     let hostname = "synthetic-".to_owned() + &super::random::<9>().unwrap();
@@ -463,7 +452,7 @@ pub async fn verify_quota(db: &Db) {
     assert!(!db.imprint_delete(None, &other, "toy").await.unwrap());
     assert!(db.imprint_delete(None, &guild, "toy").await.unwrap());
 
-    for index in 1..45 {
+    for index in 1..3 {
         let request = format!("{guild}.{index}");
         let from_another_thread = Draft { channel: "another", chain: "new", ..draft(&guild, &request, 4 * 1024 * 1024) };
         let (imprint, version) = db.publish_imprint(from_another_thread, &other, &hostname).await.unwrap().unwrap();
@@ -474,56 +463,6 @@ pub async fn verify_quota(db: &Db) {
         assert_ne!(imprint.id, first.id);
         assert_eq!(version, index);
     }
-    assert!(db.imprint_delete(None, &guild, "toy").await.unwrap());
-    let request = format!("{guild}.over-quota");
-    assert!(db.publish_imprint(draft(&guild, &request, 1), &other, &hostname).await.unwrap().is_none());
-
-    db.reset_published(&other).await.unwrap();
-    assert!(db.publish_imprint(draft(&guild, &request, 1), &other, &hostname).await.unwrap().is_none());
-    db.reset_published(&guild).await.unwrap();
-    assert!(db.publish_imprint(draft(&guild, &request, 1), &other, &hostname).await.unwrap().is_some());
-
-    // A separate server can hit the Imprint-count bound before its daily bound.
-    let count_guild = super::random::<12>().unwrap();
-    let count_host = format!("{hostname}-count");
-    for n in 0..36 {
-        let slug = format!("page-{n}");
-        let id = format!("{count_guild}.{n}");
-        let page = Draft { slug: &slug, ..draft(&count_guild, &id, 1) };
-        assert!(db.publish_imprint(page, &id, &count_host).await.unwrap().is_some());
-    }
-    let count_over = format!("{count_guild}.over");
-    assert!(db.publish_imprint(draft(&count_guild, &count_over, 1), &count_over, &count_host).await.unwrap().is_none());
-    let edit = Draft { slug: "page-0", ..draft(&count_guild, &count_over, 1) };
-    assert_eq!(db.publish_imprint(edit, &count_over, &count_host).await.unwrap().unwrap().1, 2);
-
-    // Measure the storage bound without allocating the payload bytes in the test.
-    let storage_guild = super::random::<12>().unwrap();
-    let storage_host = format!("{hostname}-storage");
-    let storage_first = format!("{storage_guild}.first");
-    let storage_over = format!("{storage_guild}.over");
-    assert!(db.publish_imprint(draft(&storage_guild, &storage_first, 192 * 1024 * 1024), &storage_first, &storage_host).await.unwrap().is_some());
-    assert!(db.publish_imprint(draft(&storage_guild, &storage_over, 1), &storage_first, &storage_host).await.unwrap().is_none());
-
-    // The version bound survives a day rollover; a rollover only renews the daily allowance.
-    let version_guild = super::random::<12>().unwrap();
-    let version_host = format!("{hostname}-versions");
-    for n in 1..=60 {
-        if n == 31 {
-            db.query(
-                SqlAccess::Write,
-                "imprints.test_previous_day",
-                "UPDATE imprint_servers SET day=(now() AT TIME ZONE 'UTC')::date - 1 WHERE guild=$1",
-                &[&version_guild],
-            )
-            .await
-            .unwrap();
-        }
-        let request = format!("{version_guild}.{n}");
-        assert_eq!(db.publish_imprint(draft(&version_guild, &request, 1), &version_guild, &version_host).await.unwrap().unwrap().1, n);
-    }
-    let version_over = format!("{version_guild}.over");
-    assert!(db.publish_imprint(draft(&version_guild, &version_over, 1), &version_guild, &version_host).await.unwrap().is_none());
 }
 
 /// Needs message 1 of server g1, saved by the caller, as the one that asked for the Imprint.

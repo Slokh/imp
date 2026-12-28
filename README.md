@@ -33,12 +33,12 @@ Discord gateway event
 - **Web.** `web_search` and `read_page` ask the main model once, with its provider's own web tools, and return a short answer with sources, so whole pages never enter the conversation. Claude uses Anthropic's web search and web fetch, and Gemini uses Google Search grounding and URL context. OpenAI and OpenRouter have no separate fetch tool, so both calls use their web search.
 - **Long questions over history.** `discord_ask` splits a long stretch of the archive into chunks that readers on the main model go through in parallel, and returns findings with the message IDs they rest on.
 - **Paid APIs.** With Mercator connected, the `mercator` tool reaches paid outside APIs (scrapers, transcription, data). Searching and describing are free. A run quotes its price first and pays only within the per-run, per-reply and per-day caps.
-- **Memory and initiative.** Memories people ask imp to keep stay out of the prompt until a message uses one; the turn then gets a note saying what it means. In channels the maintainer opts in with `ambient` (by asking: "enable only in #general", "disable everywhere"), imp joins a conversation now and then without being asked (src/hangout.rs). Free rules spot one (five messages from two or more people in ten minutes), a cheap model says once per conversation whether joining is worth it, and then the main model reads the chat and says one line or stays quiet. It stays about ten minutes, answering without an @, then leaves. Code keeps the manners (src/ambient.rs) and checks them before anything is paid for: hours between lines, longer when the last one was ignored, a daily budget, and boundaries people set always hold.
+- **Memory.** Memories people ask imp to keep stay out of the prompt until a message uses one; the turn then gets a note saying what it means. Boundaries people set about themselves always hold.
 - **Replies.** A long answer can fold its parts into sections that open when tapped, with Discord's components; a reply with a file that isn't an image goes out plain, so Discord still previews it, and so does one whose components Discord refuses.
 - **Buttons, only where they help.** An ordinary answer has none. A reply that just made one event or schedule has Change and Cancel, a one-off reminder for one person has Snooze and Done, and a failed turn has Try again and Delete (src/actions.rs, src/menu.rs).
 - **Any message's Apps menu.** Right-click (or hold) a message and pick Ask imp, which can answer so only the asker sees it, or Remind me. imp registers both when it connects.
 - **Polls and events finish themselves.** When a poll imp made closes, it says what won, and offers to make the winner of a plan an event. When an event it made starts, it pings whoever marked Interested (src/awaited.rs).
-- **One server at a time.** Everything imp keeps belongs to one server: the archive, memories, nicknames, boundaries, time zones, the store, schedules, reports, Imprints, their address, and where ambient is on. A turn reads and changes only its own server's, even for someone who is in several (src/db.rs).
+- **One server at a time.** Everything imp keeps belongs to one server: the archive, memories, nicknames, boundaries, time zones, the store, schedules, reports, Imprints and their address. A turn reads and changes only its own server's, even for someone who is in several (src/db.rs).
 - **Servers it's on in.** Anyone can invite imp, but it reads, keeps and says nothing in a server until the maintainer approves it from the direct message imp sends them. When imp is removed from a server, its Imprints go offline at once and everything kept for it is deleted after 7 days, or right away if the maintainer says so (src/servers.rs).
 - **Costs.** Every turn logs what it cost in dollars, with the tools it called.
 
@@ -52,7 +52,7 @@ Discord gateway event
 | Imprints | `publish` (publish or update a page), `imprint_guide` (how to build one, read only then), `imprint_list` (find links or share the Library button), `imprint_state` (read shared state), `imprint_checkout` (copy published files for editing) and `imprint_errors` (browser errors) |
 | Web | `web_search`, `read_page`, `mercator` |
 | Time | `schedule`: one-off and recurring turns or plain posts, turns before a poll closes or an event starts, `watch` (checks a public URL on an interval without the model and starts a turn only when a condition holds or the watch expires) and `on_message` (fires on a matching message). `time_zone` keeps each person's zone |
-| Memory and upkeep | `server_store` (small values kept by key, such as scores and lists), `server_memory` (memories people ask imp to keep, the nicknames people give themselves, and boundaries people set about themselves), `ambient` (where imp acts on its own initiative, by channel or for the whole server, which the maintainer turns on, they or a server admin turn off, and anyone can pause), `imp_debug` (imp reads its own turn record and transcript to explain what it did), `report_issue` (files or follows up on feedback; the maintainer can close a report explicitly), `switch_model` |
+| Memory and upkeep | `server_store` (small values kept by key, such as scores and lists), `server_memory` (memories people ask imp to keep, the nicknames people give themselves, and boundaries people set about themselves), `imp_debug` (imp reads its own turn record and transcript to explain what it did), `report_issue` (files or follows up on feedback; the maintainer can close a report explicitly), `switch_model` |
 
 `generate_image` appears only when an image key is set, and `mercator` only when Mercator is connected.
 
@@ -62,8 +62,9 @@ The maintainer is `IMP_MAINTAINER` (a Discord user ID), in every server. A serve
 
 | Who | What |
 | --- | --- |
-| Server admins | `/imp address` and `/imp delete`, imp's nickname, turning `ambient` off, other people's boundaries and sensitive memories, and Change and Cancel on anyone's event or schedule (moderators too) |
-| The maintainer only | Approving servers, `switch_model`, turning `ambient` on, imp's picture, banner, About Me, status and emoji (they show in every server), `/imp reset`, deleting another server's Imprints and closing feedback |
+| Server admins | `/imp address` and `/imp delete`, imp's nickname, other people's boundaries and sensitive memories, and Change and Cancel on anyone's event or schedule (moderators too) |
+| Anyone who asks | imp's picture, banner, About Me, status and emoji, which show in every server |
+| The maintainer only | Approving servers, `switch_model`, deleting another server's Imprints and closing feedback |
 
 ## Setup
 
@@ -106,7 +107,6 @@ Server admins manage Imprints with slash commands:
 
 - `/imp address name:<name>` picks the server's subdomain, which is random until then. Links on the previous one stop working.
 - `/imp delete imprint:<name>` deletes an Imprint with its versions and state. imp's maintainer can add `server:<subdomain>`.
-- `/imp reset` starts today's publish limit (45 a server) over. Only imp's maintainer can.
 
 `scripts/revise.sh <server> <imprint> <folder> [--activity]` publishes a new version of an existing Imprint from a local folder, without a Discord message or a model turn. Files missing from the folder keep their latest published contents.
 
@@ -123,7 +123,7 @@ An `imprint.json` beside `index.html` gives the library a title, summary and opt
 
 The look colors the tile, the opening screen and the bar around the page. Without a cover, imp draws one.
 
-A version is at most 20 MiB and 128 files and folders. A server gets 36 Imprints, 60 versions of each, 45 publishes per UTC day and 192 MiB in total. Serving pages makes no model calls.
+A version is at most 20 MiB and 128 files and folders. A server can publish as many as it likes. Serving pages makes no model calls.
 
 ### Discord Activities
 
@@ -176,7 +176,6 @@ cargo clippy --all-targets -- -D warnings
 IMP_TEST_DATABASE_URL=postgres://... cargo test   # the database test skips without it
 tests/smoke/run.sh   # real model turns against a fake Discord gateway and API (needs ANTHROPIC_API_KEY, DATABASE_URL, Node and psql)
 MODE=buttons tests/smoke/run.sh   # the Apps menu, buttons, polls and events, with canned model replies (needs only DATABASE_URL, Node and psql)
-MODE=hangout tests/smoke/run.sh   # joining a conversation unasked, the same way
 MODE=imprints tests/smoke/run.sh  # publish, open, serve, update and moderate
 MODE=activity tests/smoke/run.sh  # publishing, launching and shared Activity state
 MODE=isolation tests/smoke/run.sh # two servers side by side, each keeping to its own
