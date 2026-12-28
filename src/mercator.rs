@@ -145,6 +145,24 @@ impl Mercator {
         self.post_tool(&bearer, name, arguments).await.map_err(|failed| failed.message)
     }
 
+    /// What each job of the wallet's came to, as far back as Mercator lists them.
+    pub async fn jobs(&self, app: &App) -> Result<Vec<Value>, String> {
+        let (mut jobs, mut asked) = (Vec::new(), json!({ "limit": 100 }));
+        for _ in 0..20 {
+            let page = self.tool(app, "list_jobs", asked.clone()).await?;
+            let listed = page["jobs"].as_array().ok_or("Mercator answered without a list of jobs")?;
+            jobs.extend(listed.iter().filter_map(|job| {
+                let at = text::parse_time(job["createdAt"].as_str()?)?;
+                Some(json!({ "id": job_id(job)?, "at": at, "usd": dollars(&job["netCharged"]).or_else(|| dollars(&job["charged"]))? }))
+            }));
+            match page["nextCursor"].as_str() {
+                Some(next) => asked["cursor"] = next.into(),
+                None => break,
+            }
+        }
+        Ok(jobs)
+    }
+
     async fn post_tool(&self, bearer: &str, name: &str, arguments: Value) -> Result<Value, Failed> {
         let body = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": { "name": name, "arguments": arguments } });
         let request = self
@@ -314,6 +332,10 @@ impl Mercator {
 
 fn job_id(job: &Value) -> Option<&str> {
     job["jobId"].as_str().or_else(|| job["id"].as_str())
+}
+
+fn dollars(value: &Value) -> Option<f64> {
+    value.as_f64().or_else(|| value.as_str()?.trim_start_matches('$').parse().ok())
 }
 
 /// What a job says it paid, once it has.

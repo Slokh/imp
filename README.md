@@ -39,8 +39,8 @@ Discord gateway event
 - **Any message's Apps menu.** Right-click (or hold) a message and pick Ask imp, which can answer so only the asker sees it, or Remind me. imp registers both when it connects.
 - **Polls and events finish themselves.** When a poll imp made closes, it says what won, and offers to make the winner of a plan an event. When an event it made starts, it pings whoever marked Interested (src/awaited.rs).
 - **One server at a time.** Everything imp keeps belongs to one server: the archive, memories, nicknames, boundaries, time zones, the store, schedules, reports, Imprints and their address. A turn reads and changes only its own server's, even for someone who is in several (src/db.rs).
-- **Servers it's on in.** Anyone can invite imp, but it reads, keeps and says nothing in a server until the maintainer approves it from the direct message imp sends them. When imp is removed from a server, its Imprints go offline at once and everything kept for it is deleted after 7 days, or right away if the maintainer says so (src/servers.rs).
-- **Costs.** Every paid call is a row of the `spend` table as soon as its answer arrives (`src/spend.rs`): which server, channel, reply chain and turn it was for, what it was for, the model, its tokens and its dollars. The dollars are what the provider said it charged, or else its tokens at list price; a call whose price isn't known says so instead of counting as free. Deleting a server's data keeps only the day, kind, provider and dollars, so totals don't shrink. `scripts/debug.sh costs` adds them up.
+- **Servers it's on in.** Anyone can invite imp, but it reads, keeps and says nothing in a server until the maintainer approves it from the direct message imp sends them, or from the console. The maintainer can suspend a server there and resume it: meanwhile imp answers nothing, runs no schedules, serves none of its Imprints and archives nothing, since it reads only where it is on. What it already kept stays. Resuming reads the messages that were missed and runs each schedule that came due, once. When imp is removed from a server, its Imprints go offline at once and everything kept for it is deleted after 7 days, or right away if the maintainer says so (src/servers.rs).
+- **Costs.** Every paid call is a row of the `spend` table as soon as its answer arrives (`src/spend.rs`): which server, channel, reply chain and turn it was for, what it was for, the model, its tokens and its dollars. The dollars are what the provider said it charged, or else its tokens at list price; a call whose price isn't known says so instead of counting as free. Deleting a server's data keeps only the day, kind, provider and dollars, so totals don't shrink. The console shows them by day, server, channel, model, reply chain, Imprint and schedule, beside what OpenRouter and Mercator say they charged (src/imprints/launcher/console.rs); `scripts/debug.sh costs` adds them up in a terminal.
 
 ### Tools
 
@@ -64,7 +64,7 @@ The maintainer is `IMP_MAINTAINER` (a Discord user ID), in every server. A serve
 | --- | --- |
 | Server admins | `/imp address` and `/imp delete`, imp's nickname, other people's boundaries and sensitive memories, and Change and Cancel on anyone's event or schedule (moderators too) |
 | Anyone who asks | imp's picture, banner, About Me, status and emoji, which show in every server |
-| The maintainer only | Approving servers, `switch_model`, deleting another server's Imprints and closing feedback |
+| The maintainer only | The console, approving and suspending servers, `switch_model`, deleting another server's Imprints and closing feedback |
 
 ## Setup
 
@@ -137,6 +137,12 @@ To turn Activities on for one server, in the [Discord Developer Portal](https://
 
 The Discord SDK bundle is pinned and checked in, so Cargo and the running bot don't need Node or a CDN. Regenerate it from `src/imprints/launcher-ui` with `npm ci --ignore-scripts && npm run --silent bundle > discord-sdk.mjs`, and keep the bundled package's license.
 
+### Console
+
+`https://open.imp.house/console` shows the maintainer what imp spends, for one server or all of them: by day, server, channel, model and kind of work, the costliest reply chains and single replies, each Imprint, schedule and Mercator run, and how the records compare with what OpenRouter and Mercator say they charged. It also lists every server's state and errors, and approves, suspends and resumes them.
+
+To anyone else it's a page that doesn't exist. Sign in at `https://open.imp.house/login`, which then opens it; a browser stays signed in for 30 days. It runs on the launcher, so it needs the settings above. It shows amounts, times and names, never messages or error text, and opening it makes no model calls.
+
 ## Design system
 
 [Hex](https://imp.house/hex/) shows the tokens, components and patterns that Imprints can share. A page opts in with `<link rel="stylesheet" href="/imp.css">` and an `imp-ui` wrapper; charts and other artifacts can use the same tokens from `/imp-tokens.json`.
@@ -177,7 +183,7 @@ IMP_TEST_DATABASE_URL=postgres://... cargo test   # the database test skips with
 tests/smoke/run.sh   # real model turns against a fake Discord gateway and API (needs ANTHROPIC_API_KEY, DATABASE_URL, Node and psql)
 MODE=buttons tests/smoke/run.sh   # the Apps menu, buttons, polls and events, with canned model replies (needs only DATABASE_URL, Node and psql)
 MODE=imprints tests/smoke/run.sh  # publish, open, serve, update and moderate
-MODE=activity tests/smoke/run.sh  # publishing, launching and shared Activity state
+MODE=activity tests/smoke/run.sh  # publishing, launching, shared Activity state and the console
 MODE=isolation tests/smoke/run.sh # two servers side by side, each keeping to its own
 MODE=gate tests/smoke/run.sh      # a new server waiting for approval, and one imp is removed from
 MODE=turns tests/smoke/run.sh     # two people in one reply chain, blank web searches, and models without tools

@@ -150,7 +150,7 @@ let imprint = page.searchParams.get('imprint');
 let version = page.searchParams.get('v');
 let server = page.searchParams.get('server');
 const serverSlug = value => /^[a-z0-9](?:[a-z0-9-]{0,38}[a-z0-9])?$/.test(value || '');
-const target = () => server ? {server} : {imprint, ...(validVersion(version) ? {v:version} : {})};
+const target = () => server ? {server} : imprint ? {imprint, ...(validVersion(version) ? {v:version} : {})} : {};
 
 const imprintId = (value) => /^[a-zA-Z0-9_-]{22}$/.test(value || '');
 const validVersion = (value) => /^[1-9][0-9]{0,9}$/.test(value || '') && Number(value) <= 2147483647;
@@ -258,7 +258,8 @@ function showError(error) {
 }
 
 function requireSignIn() {
-  if (!(serverSlug(server) || imprintId(imprint))) throw new Error('Open an Imprint from Discord.');
+  // Only a sign-in that was started from /login itself has nothing to open.
+  if (page.pathname !== '/oauth/callback' && !(serverSlug(server) || imprintId(imprint))) throw new Error('Open an Imprint from Discord.');
   status.textContent = server ? 'Sign in with Discord to see your server’s library.' : 'Sign in with Discord to continue.';
   delete launcher.dataset.waiting;
   button.href = '/login?' + new URLSearchParams(target());
@@ -440,7 +441,7 @@ async function webEntry() {
     return;
   }
   if (page.pathname === '/login') {
-    if (!(serverSlug(server) || imprintId(imprint)) || window.top !== window) throw new Error('Open an Imprint from Discord.');
+    if (window.top !== window) throw new Error('Open an Imprint from Discord.');
     showLoading('Connecting to Discord…');
     await signIn();
     return;
@@ -452,7 +453,7 @@ async function webEntry() {
   imprint = imprintId(pending?.imprint) ? pending.imprint : null;
   version = validVersion(pending?.version) ? pending.version : null;
   server = serverSlug(pending?.server) ? pending.server : null;
-  history.replaceState(null, '', imprint || server ? '/login?' + new URLSearchParams(target()) : '/');
+  history.replaceState(null, '', '/login?' + new URLSearchParams(target()));
   requireSignIn();
   if (!pending || params.get('state') !== pending.state || !params.get('code')) {
     throw new Error('Sign-in didn’t finish. Try again.');
@@ -460,7 +461,7 @@ async function webEntry() {
   showLoading('Signing in…');
   try {
     const session = await api('session', { code: params.get('code'), verifier: pending.verifier,
-      ...(server ? { entry: 'library', server } : { entry: 'web', imprint }) });
+      ...(server ? { entry: 'library', server } : imprint ? { entry: 'web', imprint } : { entry: 'browser' }) });
     location.replace(session.canonical + (version ? 'v/' + version + '/' : ''));
   } catch (error) {
     button.hidden = false;

@@ -155,6 +155,8 @@ const SCHEMA: &[&str] = &[
     // A server from before approval was needed keeps going; a new one waits for it (servers.rs).
     "ALTER TABLE servers ADD COLUMN IF NOT EXISTS approved BOOLEAN NOT NULL DEFAULT true",
     "ALTER TABLE servers ALTER COLUMN approved SET DEFAULT false",
+    // Approved once, and turned off by the maintainer until they approve it again.
+    "ALTER TABLE servers ADD COLUMN IF NOT EXISTS suspended BOOLEAN NOT NULL DEFAULT false",
     // When imp was removed from it, until its data is deleted or imp is back.
     "ALTER TABLE servers ADD COLUMN IF NOT EXISTS removed_at BIGINT",
     // The role whose members are imp's admins there, besides whoever runs the server (App::admin).
@@ -780,13 +782,23 @@ impl Db {
 
     /// False when imp isn't in it any more.
     pub async fn approve_server(&self, guild: &str) -> Result<bool> {
-        let sql = "UPDATE servers SET approved = true WHERE guild_id = $1 AND removed_at IS NULL RETURNING guild_id";
+        let sql = "UPDATE servers SET approved = true, suspended = false WHERE guild_id = $1 AND removed_at IS NULL RETURNING guild_id";
         self.query(SqlAccess::Write, "imp.approve_server", sql, &[guild]).await.map(|rows| !rows.is_empty())
     }
 
-    /// Notes that imp was removed from a server, and gives whether it was approved. None when that was known.
+    /// Turns an approved server off, and drops the turns still waiting there. False when it wasn't approved, or imp isn't in it.
+    pub async fn suspend_server(&self, guild: &str) -> Result<bool> {
+        let sql =
+            "WITH off AS (UPDATE servers SET approved = false, suspended = true WHERE guild_id = $1 AND approved AND removed_at IS NULL RETURNING guild_id),
+                 dropped AS (UPDATE turns SET status = 'undelivered', error = 'suspended', prompt = NULL, images = NULL
+                   WHERE status = 'pending' AND guild_id IN (SELECT off.guild_id FROM off))
+             SELECT off.guild_id FROM off";
+        self.query(SqlAccess::Write, "imp.suspend_server", sql, &[guild]).await.map(|rows| !rows.is_empty())
+    }
+
+    /// Notes that imp was removed from a server, and gives whether it was ever approved. None when that was known.
     pub async fn server_left(&self, guild: &str, now: i64) -> Result<Option<bool>> {
-        let sql = "UPDATE servers SET removed_at = $2::bigint WHERE guild_id = $1 AND removed_at IS NULL RETURNING approved::text";
+        let sql = "UPDATE servers SET removed_at = $2::bigint WHERE guild_id = $1 AND removed_at IS NULL RETURNING (approved OR suspended)::text";
         let rows = self.query(SqlAccess::Write, "imp.server_left", sql, &[guild, &now.to_string()]).await?;
         Ok(rows.first().map(|row| text(row, 0) == "true"))
     }
@@ -2300,6 +2312,15 @@ mod tests {
             assert_eq!((db.removed_servers(5).await.unwrap(), db.removed_servers(6).await.unwrap()), (vec![], vec!["g1".to_owned()]));
             assert_eq!(db.server_joined("g1").await.unwrap(), Some(true));
             assert!(db.removed_servers(i64::MAX).await.unwrap().is_empty());
+            // One turned off starts nothing it had waiting, and stays known as approved before.
+            let waiting = "INSERT INTO turns (request_id, guild_id, channel_id, status, prompt, created_at, thread_id) VALUES ('w1', 'g1', 'c', 'pending', 'p', 9, 't'), ('w2', 'g2', 'c', 'pending', 'p', 9, 't')";
+            db.query(SqlAccess::Write, "imp.test_waiting", waiting, &[]).await.unwrap();
+            assert!(db.suspend_server("g1").await.unwrap() && !db.suspend_server("g1").await.unwrap() && !db.suspend_server("g3").await.unwrap());
+            let left = "SELECT status, prompt FROM turns WHERE request_id IN ('w1', 'w2') ORDER BY request_id";
+            let left = db.query(SqlAccess::Read, "imp.test_waiting_left", left, &[]).await.unwrap();
+            assert_eq!(left, [[Some("undelivered".to_owned()), None], [Some("pending".to_owned()), Some("p".to_owned())]]);
+            assert_eq!((db.server_left("g1", 5).await.unwrap(), db.server_joined("g1").await.unwrap()), (Some(true), Some(false)));
+            assert!(db.approve_server("g1").await.unwrap() && db.suspend_server("g1").await.unwrap());
 
             verify_deletion(&db).await;
             verify_spend(&db).await;

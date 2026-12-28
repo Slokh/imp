@@ -143,7 +143,7 @@ async fn handle(app: Arc<App>, request: Request) -> Reply {
     }
 }
 
-async fn serve(app: &App, request: Request) -> Result<Reply, String> {
+async fn serve(app: &Arc<App>, request: Request) -> Result<Reply, String> {
     let Some(name) = request.headers.get("host").and_then(|h| h.to_str().ok()) else { return Ok(missing()) };
     let name = name.to_owned();
     let Some(host) = host(&name) else { return Ok(missing()) };

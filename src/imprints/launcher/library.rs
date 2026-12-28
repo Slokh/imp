@@ -64,8 +64,8 @@ pub(super) async fn list(app: &App, server: &str, user: Id) -> Result<Reply, Str
     Ok(json_reply(&json!({ "url": format!("{}/", origin(server)), "server": identity(app, guild), "imprints": listings })))
 }
 
-/// The server's name and icon, for the home button.
-fn identity(app: &App, guild: Id) -> Value {
+/// The server's name and icon.
+pub(super) fn identity(app: &App, guild: Id) -> Value {
     let cache = app.cache();
     let server = cache.guild(guild);
     let icon = server.and_then(|server| server.icon.as_deref()).map(|hash| format!("https://cdn.discordapp.com/icons/{guild}/{hash}.png?size=128"));
