@@ -29,7 +29,10 @@ use crate::{
     config::Model,
     db::{PendingTurn, TurnStatus},
     discord::{Id, components, rest::File},
-    menu, text, tools, web,
+    llm::Usage,
+    menu,
+    spend::{Call, Cost, Kind, OPENROUTER, Spend},
+    text, tools, web,
 };
 
 const INSTRUCTIONS: &str = include_str!("instructions.md");
@@ -43,7 +46,7 @@ fn instructions() -> &'static str {
 /// What you run on, so questions about your models and costs get real answers.
 pub fn about(config: &crate::config::Config, image_model: Option<&str>) -> String {
     let images = match image_model {
-        Some(model) => format!("`generate_image` uses `{model}`, and its result gives what the image cost when the provider says"),
+        Some(model) => format!("`generate_image` uses `{model}`, and its result gives what the image cost when that is known"),
         None => "image generation is off".to_owned(),
     };
     format!(
@@ -669,7 +672,9 @@ impl Agents {
             // Discord itself shows that an answer to a form is on its way.
             let typing = (!menu::asked_in_form(&turn.request_id)).then(|| self.typing(channel));
             let (eyes, eyed) = self.eyes(channel, &turn.request_id);
-            let mut outcome = self.run(&self.runtime, &session, &turn.request_id, &turn, &mut live, &running).await;
+            let model = &self.app.config.model;
+            let main = (&self.runtime, self.app.config.provider(model), model.id());
+            let mut outcome = self.run(main, &session, &turn.request_id, &turn, &mut live, &running).await;
             // A failed turn leaves its durable operation unfinished, and nanocode then refuses every
             // later operation in that session, a retry of the same turn included. So a turn that
             // can't finish where it is reruns once in a fresh session: on the fallback model when
@@ -808,11 +813,14 @@ impl Agents {
     /// resume runs again on the main one.
     async fn fresh(self: &Arc<Self>, channel: Id, turn: &PendingTurn, running: &Mutex<Running>, why: Fresh) -> Result<Done, String> {
         let generation = self.app.next_generation(&turn.guild_id, channel, &turn.thread_id).await;
-        let (runtime, model) = match (&why, &self.fallback, &self.backup) {
-            (Fresh::Refused, Some((runtime, model)), _) => (runtime, model.as_str()),
+        let config = &self.app.config;
+        let (runtime, provider, model) = match (&why, &self.fallback, &self.backup) {
+            (Fresh::Refused, Some((runtime, model)), _) => {
+                (runtime, config.fallback_model.as_ref().map_or(OPENROUTER, |model| config.provider(model)), model.as_str())
+            }
             (Fresh::Refused, None, _) => return Err(format!("{REFUSAL} and no fallback model is set")),
-            (Fresh::Overloaded, _, Some((runtime, model))) => (runtime, model.as_str()),
-            _ => (&self.runtime, self.app.config.model.id()),
+            (Fresh::Overloaded, _, Some((runtime, model))) => (runtime, OPENROUTER, model.as_str()),
+            _ => (&self.runtime, config.provider(&config.model), config.model.id()),
         };
         let refusal = matches!(why, Fresh::Refused);
         let session = session_id(channel, &turn.thread_id, model, generation);
@@ -821,7 +829,7 @@ impl Agents {
         self.app.db().save_session(&turn.guild_id, &session).await?;
         let retry = PendingTurn { prompt: format!("{}\n{FRESH}", turn.prompt), ..turn.clone() };
         let mut live = None;
-        let outcome = self.run(runtime, &session, &format!("{}.g{generation}", turn.request_id), &retry, &mut live, running).await;
+        let outcome = self.run((runtime, provider, model), &session, &format!("{}.g{generation}", turn.request_id), &retry, &mut live, running).await;
         if let Some(open) = live {
             let _ = open.agent.shutdown().await;
         }
@@ -829,11 +837,12 @@ impl Agents {
         outcome
     }
 
-    /// Runs one attempt at a turn. `key` is the attempt's durable request id: nanocode keys a
-    /// request by it across the store, so a retry or a fresh session needs its own.
+    /// Runs one attempt at a turn, on a runtime with its provider and model. `key` is the attempt's
+    /// durable request id: nanocode keys a request by it across the store, so a retry or a fresh
+    /// session needs its own.
     async fn run(
         self: &Arc<Self>,
-        runtime: &Nanocode,
+        (runtime, provider, model): (&Nanocode, &'static str, &str),
         session: &str,
         key: &str,
         turn: &PendingTurn,
@@ -851,8 +860,10 @@ impl Agents {
         while events.try_recv().is_some() {}
 
         let web_budget = Arc::clone(&running.lock().expect("running lock").web_budget);
-        let state = self.app.begin(session, (guild, channel), request, form.map(|(_, asker)| asker), web_budget).map_err(|error| error.to_string())?;
-        let mut seen = Seen::default();
+        let spend = Spend::new(self.app.db(), turn);
+        let state =
+            self.app.begin(session, (guild, channel), request, form.map(|(_, asker)| asker), web_budget, spend.clone()).map_err(|error| error.to_string())?;
+        let mut seen = Seen { spend: &spend, key, provider, model, compacting: None, cost: None, steered: Vec::new(), tools: Vec::new() };
         let author = match form {
             Some((_, asker)) => Some(asker.to_string()),
             None => self.app.db().author(&turn.guild_id, &request.to_string()).await.ok().flatten().map(|author| author.author_id),
@@ -869,12 +880,12 @@ impl Agents {
             let mut result = std::pin::pin!(started.result());
             let result = loop {
                 nanocode_sync::select! {
-                    Some(event) = events.recv() => seen.observe(&event),
+                    Some(event) = events.recv() => seen.observe(&event).await,
                     result = &mut result => break result,
                 }
             };
             while let Some(event) = events.try_recv() {
-                seen.observe(&event);
+                seen.observe(&event).await;
             }
             let result = result.map_err(|error| error.to_string())?;
             crate::log(
@@ -883,13 +894,10 @@ impl Agents {
             Ok::<_, String>(result.final_message().to_owned())
         }
         .await;
-        let spent = self.app.web.take_spent(session);
-        let cost = seen.cost.as_ref().and_then(Value::as_f64).or(seen.priced);
-        if cost.is_some() || spent > 0.0 {
-            let tools = seen.tools.join(",");
-            if let Err(error) = self.app.db().cost_turn(&turn.guild_id, &turn.request_id, cost, spent, &tools).await {
-                crate::log(json!({ "event": "turn.cost_unsaved", "request": turn.request_id, "error": error }));
-            }
+        if !seen.tools.is_empty()
+            && let Err(error) = self.app.db().note_tools(&turn.guild_id, &turn.request_id, &seen.tools.join(",")).await
+        {
+            crate::log(json!({ "event": "turn.tools_unsaved", "request": turn.request_id, "error": error }));
         }
 
         let steers = {
@@ -1478,34 +1486,66 @@ fn input(prompt: &str, images: &[String]) -> Prompt {
     Prompt::content(content)
 }
 
-#[derive(Default)]
-struct Seen {
-    cost: Option<Value>,
-    /// What the run's model calls cost by list price, for providers that report tokens but no
-    /// dollars (Anthropic's and Gemini's own APIs): used when the run reports no cost of its own.
-    priced: Option<f64>,
+/// Follows an attempt's events: records each model call as it is paid for, and notes the steers and tools.
+struct Seen<'a> {
+    spend: &'a Spend,
+    /// The attempt's durable request id.
+    key: &'a str,
+    provider: &'static str,
+    model: &'a str,
+    /// Set while the session is being summed up: whether a model call was reported for it.
+    compacting: Option<bool>,
+    cost: Option<f64>,
     steered: Vec<String>,
     tools: Vec<String>,
 }
 
-impl Seen {
-    fn observe(&mut self, event: &nanocode::agent::events::AgentEvent) {
-        use nanocode::agent::events::AgentEventKind;
-        if !matches!(event.kind, AgentEventKind::RunCompleted | AgentEventKind::ToolCall | AgentEventKind::RunSteered | AgentEventKind::ModelCallCompleted) {
-            return;
-        }
-        let payload: Value = serde_json::from_str(event.payload.get()).unwrap_or_default();
+impl Seen<'_> {
+    async fn observe(&mut self, event: &nanocode::agent::events::AgentEvent) {
+        use nanocode::agent::events::AgentEventKind as Event;
+        let payload = || serde_json::from_str::<Value>(event.payload.get()).unwrap_or_default();
         match event.kind {
-            AgentEventKind::RunCompleted => self.cost = payload.get("cost_usd").cloned(),
-            AgentEventKind::RunSteered => self.steered.extend(payload["message_id"].as_str().map(str::to_owned)),
-            AgentEventKind::ModelCallCompleted => {
-                let usage = crate::llm::Usage::event(&payload["usage"]);
-                if let Some(cost) = payload["model"].as_str().and_then(|model| crate::llm::list_price(model, usage)) {
-                    *self.priced.get_or_insert(0.0) += cost;
+            Event::RunSteered => self.steered.extend(payload()["message_id"].as_str().map(str::to_owned)),
+            Event::ToolCall => self.tools.extend(payload()["tool"].as_str().map(str::to_owned)),
+            Event::ModelCallCompleted => {
+                let call = payload();
+                let kind = match &mut self.compacting {
+                    Some(called) => {
+                        *called = true;
+                        Kind::Compaction
+                    }
+                    None => Kind::Reply,
+                };
+                self.record(kind, &format!("{}/{}", call["call_index"], call["attempt"]), &call).await;
+            }
+            Event::ModelCompactionStarted => self.compacting = Some(false),
+            Event::ModelCompactionFailed => self.compacting = None,
+            // Most backends don't report the summing up as a model call, and Anthropic's not even its tokens.
+            Event::ModelCompactionCompleted => {
+                if self.compacting.take() != Some(true) {
+                    let done = payload();
+                    self.record(Kind::Compaction, &format!("compact{}", done["after_model_call_index"]), &done).await;
                 }
             }
-            _ => self.tools.extend(payload["tool"].as_str().map(str::to_owned)),
+            Event::RunCompleted | Event::RunFailed => {
+                let run = payload();
+                self.cost = run["cost_usd"].as_f64();
+                if let Some(total) = self.cost.filter(|_| run["cost_status"] == "reported_by_provider") {
+                    self.spend.settle(self.key, (self.provider, self.model), total).await;
+                }
+            }
+            _ => {}
         }
+    }
+
+    /// A resumed session can report a call again, so its tokens are part of its name: the same answer
+    /// is recorded once, and one that was asked for and paid for again counts again.
+    async fn record(&self, kind: Kind, name: &str, call: &Value) {
+        let usage = Usage::event(&call["usage"]);
+        let id = format!("{}/{name}/{}-{}", self.key, usage.input, usage.output);
+        let model = call["model"].as_str().unwrap_or(self.model);
+        let cost = Cost::of(crate::llm::charged(call), model, usage);
+        self.spend.record(Call { id: Some(&id), kind, provider: self.provider, model, usage, cost }).await;
     }
 }
 

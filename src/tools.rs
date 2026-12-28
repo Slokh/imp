@@ -92,7 +92,7 @@ fn output_schema(name: &str) -> Value {
         }
         "discord_avatar" => json!({ "type": "object", "properties": { "path": { "type": "string" }, "user_id": { "type": "string" } } }),
         "generate_image" => {
-            json!({ "type": "object", "properties": { "path": { "type": "string" }, "attached": { "type": "string" }, "replaced": { "type": "string", "description": "The earlier image this one took the place of in the reply." }, "cost_usd": { "type": "number", "description": "What the image cost, when the provider says." } } })
+            json!({ "type": "object", "properties": { "path": { "type": "string" }, "attached": { "type": "string" }, "replaced": { "type": "string", "description": "The earlier image this one took the place of in the reply." }, "cost_usd": { "type": "number", "description": "What the image cost, when known." } } })
         }
         "discord_react" => json!({ "type": "object", "properties": { "reacted": { "type": "boolean" } } }),
         "discord_poll" => json!({ "type": "object", "properties": {
@@ -816,8 +816,7 @@ async fn ask(app: &App, turn: &Turn, input: &Value) -> Result<Value, String> {
             .map(|id| (id.clone(), id.parse().ok().and_then(|id| guild.and_then(|guild| guild.channel_name(id))).unwrap_or(id).to_owned()))
             .collect()
     };
-    let (findings, older, cost) = app.web.reader.read(question, &names, &messages).await;
-    app.web.charge(&turn.session, cost);
+    let (findings, older) = app.web.reader.read(question, &names, &messages, &turn.spend).await;
     crate::log(json!({ "event": "ask.read", "request": turn.request, "messages": messages.len(), "findings": findings.len(), "older": older }));
     let by_id: std::collections::HashMap<&str, &Message> = messages.iter().map(|message| (message.id.as_str(), message)).collect();
     let mut errors = Vec::new();
@@ -989,8 +988,7 @@ async fn image(app: &App, turn: &Turn, input: &Value) -> Result<Value, String> {
         references.push((reference.0.to_owned(), reference.1));
     }
     let aspect = string(input, "aspect_ratio").filter(|aspect| crate::image::ASPECTS.contains(aspect));
-    let made = images.generate(prompt, &references, aspect).await?;
-    app.web.charge(&turn.session, made.cost);
+    let (made, cost) = images.generate(prompt, &references, aspect, &turn.spend).await?;
     let stem = string(input, "name").map_or_else(|| format!("image-{}", crate::agent::now()), |name| name.replace(['/', '.'], "_"));
     let name = format!("{stem}.{}", made.extension);
     let path = format!("{}/images/{name}", turn.root.display());
@@ -1011,8 +1009,8 @@ async fn image(app: &App, turn: &Turn, input: &Value) -> Result<Value, String> {
     if let Some(earlier) = replaced {
         result["replaced"] = json!(earlier);
     }
-    if made.cost > 0.0 {
-        result["cost_usd"] = json!((made.cost * 10_000.0).round() / 10_000.0);
+    if let Some(cost) = cost.usd() {
+        result["cost_usd"] = json!((cost * 10_000.0).round() / 10_000.0);
     }
     Ok(result)
 }

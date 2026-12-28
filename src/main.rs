@@ -17,6 +17,7 @@ mod postgres;
 mod reader;
 mod render;
 mod servers;
+mod spend;
 mod sql_guard;
 mod text;
 mod tools;
@@ -38,7 +39,7 @@ use crate::{app::App, config::Config, db::Db, discord::Rest};
 /// Log lines worth keeping past the pod go here, to be saved in `imp.events`.
 static EVENTS: OnceLock<mpsc::Sender<(i64, String, String)>> = OnceLock::new();
 /// Lines too frequent and too ordinary to keep.
-const ROUTINE: [&str; 7] = ["crawl.channel", "catchup.done", "turn.completed", "web.call", "image.call", "llm.call", "llm.usage"];
+const ROUTINE: [&str; 4] = ["crawl.channel", "catchup.done", "turn.completed", "spend"];
 
 fn private(message: &twilight_model::channel::Message) -> bool {
     message.flags.is_some_and(|flags| flags.contains(twilight_model::channel::message::MessageFlags::EPHEMERAL))

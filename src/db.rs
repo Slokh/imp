@@ -7,7 +7,9 @@ use serde_json::Value;
 
 use crate::{
     discord::cache::Readable,
+    llm::Usage,
     memory::{Boundary, Kind, Member, Memory},
+    spend::{Call, Spend},
     watch::Watch,
 };
 
@@ -127,9 +129,7 @@ const SCHEMA: &[&str] = &[
        created_at BIGINT NOT NULL,
        thread_id TEXT NOT NULL,
        error TEXT,
-       -- The model's run, and its sub-calls (web search, page reads, archive readers), with the tools it called.
-       cost_usd DOUBLE PRECISION,
-       tool_cost_usd DOUBLE PRECISION,
+       -- The tools it called.
        tools TEXT
      )",
     "CREATE TABLE IF NOT EXISTS channels (id TEXT PRIMARY KEY, guild_id TEXT NOT NULL, name TEXT NOT NULL, kind TEXT NOT NULL, parent_id TEXT)",
@@ -246,8 +246,31 @@ const SCHEMA: &[&str] = &[
     // A reply chain's session generation: bumped when its session can't go on (a model refusal
     // or a session that won't resume), so the chain's next turn starts a fresh session.
     "CREATE TABLE IF NOT EXISTS generations (thread TEXT PRIMARY KEY, guild_id TEXT NOT NULL, generation BIGINT NOT NULL)",
-    // What each paid Mercator run cost, for the daily cap.
-    "CREATE TABLE IF NOT EXISTS mercator_runs (job_id TEXT PRIMARY KEY, guild_id TEXT NOT NULL, usd DOUBLE PRECISION NOT NULL, created_at BIGINT NOT NULL)",
+    // Every paid call (spend.rs): each total of what imp spends is a sum over these rows.
+    "CREATE TABLE IF NOT EXISTS spend (
+       call TEXT PRIMARY KEY,
+       at BIGINT NOT NULL,
+       -- Null once the server's data is deleted.
+       guild_id TEXT,
+       channel_id TEXT,
+       thread_id TEXT,
+       request_id TEXT,
+       kind TEXT NOT NULL,
+       provider TEXT NOT NULL,
+       -- The model's OpenRouter id, or the endpoints a Mercator run called.
+       model TEXT,
+       -- input counts cached tokens, and output reasoning.
+       input BIGINT,
+       cache_read BIGINT,
+       cache_write BIGINT,
+       output BIGINT,
+       -- Null when what it cost isn't known.
+       usd DOUBLE PRECISION,
+       -- charged (the provider said), list (tokens at list price), or quote (Mercator's).
+       basis TEXT
+     )",
+    "CREATE INDEX IF NOT EXISTS spend_guild ON spend (guild_id, at)",
+    "CREATE INDEX IF NOT EXISTS spend_request ON spend (request_id)",
     // The server store: JSON values imp keeps under keys it names (bets, leaderboards, queues). Like a memory,
     // a key is readable from the channels that can read the one it was made in.
     "CREATE TABLE IF NOT EXISTS store (
@@ -295,6 +318,8 @@ const SCHEMA: &[&str] = &[
     "ALTER TABLE channels DROP COLUMN IF EXISTS read_to",
     "DELETE FROM boundaries WHERE kind = 'no_unprompted'",
     "DELETE FROM turns WHERE status = 'pending' AND request_id LIKE 'a%'",
+    "DROP TABLE IF EXISTS mercator_runs",
+    "ALTER TABLE turns DROP COLUMN IF EXISTS cost_usd, DROP COLUMN IF EXISTS tool_cost_usd",
 ];
 
 /// A poll or event of imp's that it comes back to when it closes or starts.
@@ -436,7 +461,9 @@ const DELETE_SERVER: &[&str] = &[
     "DELETE FROM schedules WHERE guild_id = $1",
     "DELETE FROM feedback WHERE guild_id = $1",
     "DELETE FROM generations WHERE guild_id = $1",
-    "DELETE FROM mercator_runs WHERE guild_id = $1",
+    // What the server cost stays in the total: only the day, what it was for, who was paid and the dollars.
+    "UPDATE spend SET call = gen_random_uuid()::text, at = at - at % 86400000, guild_id = NULL, channel_id = NULL, thread_id = NULL,
+       request_id = NULL, model = NULL, input = NULL, cache_read = NULL, cache_write = NULL, output = NULL WHERE guild_id = $1",
     "DELETE FROM store WHERE guild_id = $1",
     "DELETE FROM memories WHERE guild_id = $1",
     "DELETE FROM nicknames WHERE guild_id = $1",
@@ -512,6 +539,7 @@ const MATCHING: &str = select!(
      ORDER BY ts_rank_cd(search, query) DESC, messages.created_at DESC LIMIT $5::bigint"
 );
 
+#[derive(Clone)]
 pub struct Db {
     options: PgOptions,
     sql: Arc<dyn Sql>,
@@ -1128,15 +1156,71 @@ impl Db {
         .map(drop)
     }
 
-    pub async fn save_mercator_run(&self, guild: &str, job: &str, usd: f64, now: i64) -> Result<()> {
+    /// Keeps a paid call. One reported again is kept once, with what it was charged if only now known.
+    pub async fn save_spend(&self, turn: &Spend, call: &Call<'_>, now: i64) -> Result<()> {
+        let count = |tokens: u64| if call.usage == Usage::default() { String::new() } else { tokens.to_string() };
         self.query(
             SqlAccess::Write,
-            "imp.save_mercator_run",
-            "INSERT INTO mercator_runs (guild_id, job_id, usd, created_at) VALUES ($1, $2, $3::double precision, $4::bigint) ON CONFLICT (job_id) DO NOTHING RETURNING job_id",
-            &[guild, job, &usd.to_string(), &now.to_string()],
+            "imp.save_spend",
+            "INSERT INTO spend (guild_id, call, at, channel_id, thread_id, request_id, kind, provider, model, input, cache_read, cache_write, output, usd, basis)
+             VALUES ($1, coalesce(NULLIF($2, ''), gen_random_uuid()::text), $3::bigint, $4, $5, $6, $7, $8, $9, NULLIF($10, '')::bigint, NULLIF($11, '')::bigint,
+                     NULLIF($12, '')::bigint, NULLIF($13, '')::bigint, NULLIF($14, '')::double precision, NULLIF($15, ''))
+             ON CONFLICT (call) DO UPDATE SET usd = excluded.usd, basis = excluded.basis
+             WHERE spend.basis IS DISTINCT FROM 'charged' AND excluded.usd IS NOT NULL",
+            &[
+                &turn.guild,
+                call.id.unwrap_or_default(),
+                &now.to_string(),
+                &turn.channel,
+                &turn.thread,
+                &turn.request,
+                call.kind.as_str(),
+                call.provider,
+                call.model,
+                &count(call.usage.input),
+                &count(call.usage.cache_read),
+                &count(call.usage.cache_write),
+                &count(call.usage.output),
+                &call.cost.usd().map(|usd| usd.to_string()).unwrap_or_default(),
+                call.cost.basis(),
+            ],
         )
         .await
         .map(drop)
+    }
+
+    /// Makes an attempt's calls add up to what the provider says the whole run cost. What is due goes to
+    /// the calls it named no charge for, in proportion to their list prices; with none, it was for calls
+    /// nobody reported (cut off mid-answer, say), which get a row of their own.
+    pub async fn settle_spend(&self, turn: &Spend, key: &str, (provider, model): (&str, &str), total: f64, now: i64) -> Result<()> {
+        self.query(
+            SqlAccess::Write,
+            "imp.settle_spend",
+            "WITH calls AS (SELECT call, usd, basis IS NOT DISTINCT FROM 'charged' AS charged FROM spend
+                            WHERE guild_id = $1 AND request_id = $2 AND starts_with(call, $3 || '/')),
+             due AS (SELECT $4::double precision - coalesce(sum(usd) FILTER (WHERE charged), 0) AS usd, bool_and(charged) IS NOT FALSE AS none_open FROM calls),
+             shares AS (SELECT call, greatest(coalesce(usd, avg(usd) OVER (), 1), 1e-9) AS share FROM calls WHERE NOT charged),
+             evened AS (UPDATE spend SET usd = due.usd * share / (SELECT sum(share) FROM shares), basis = 'charged'
+                        FROM shares, due WHERE spend.guild_id = $1 AND spend.call = shares.call AND due.usd > 1e-6)
+             INSERT INTO spend (guild_id, call, at, channel_id, thread_id, request_id, kind, provider, model, usd, basis)
+             SELECT $1, $3 || '/run', $5::bigint, $6, $7, $2, 'reply', $8, $9, usd, 'charged' FROM due WHERE none_open AND usd > 1e-6
+             ON CONFLICT (call) DO UPDATE SET usd = spend.usd + excluded.usd",
+            &[&turn.guild, &turn.request, key, &total.to_string(), &now.to_string(), &turn.channel, &turn.thread, provider, model],
+        )
+        .await
+        .map(drop)
+    }
+
+    /// Replaces a Mercator run's quote with what its job says it paid.
+    pub async fn pay_spend(&self, guild: &str, job: &str, usd: f64) -> Result<()> {
+        const SQL: &str = "UPDATE spend SET usd = $3::double precision, basis = 'charged' WHERE guild_id = $1 AND call = $2 AND kind = 'mercator'";
+        self.query(SqlAccess::Write, "imp.pay_spend", SQL, &[guild, job, &usd.to_string()]).await.map(drop)
+    }
+
+    /// Drops a call kept at an unknown price that turned out to have a row of its own.
+    pub async fn drop_unknown_spend(&self, guild: &str, call: &str) -> Result<()> {
+        const SQL: &str = "DELETE FROM spend WHERE guild_id = $1 AND call = $2 AND usd IS NULL";
+        self.query(SqlAccess::Write, "imp.drop_unknown_spend", SQL, &[guild, call]).await.map(drop)
     }
 
     /// What Mercator runs cost since a time, over every server: the daily cap is the whole bot's.
@@ -1145,7 +1229,7 @@ impl Db {
             .query(
                 SqlAccess::Read,
                 "imp.mercator_spent",
-                "SELECT coalesce(sum(usd), 0)::text FROM mercator_runs WHERE created_at > $1::bigint",
+                "SELECT coalesce(sum(usd), 0)::text FROM spend WHERE kind = 'mercator' AND at > $1::bigint",
                 &[&after.to_string()],
             )
             .await?;
@@ -1424,17 +1508,10 @@ impl Db {
         .map(drop)
     }
 
-    /// Keeps what a turn cost beside it, so cost outlives the pod's logs (scripts/debug.sh costs).
-    pub async fn cost_turn(&self, guild: &str, request_id: &str, cost: Option<f64>, tool_cost: f64, tools: &str) -> Result<()> {
-        let cost = cost.map(|cost| cost.to_string()).unwrap_or_default();
-        self.query(
-            SqlAccess::Write,
-            "imp.cost_turn",
-            "UPDATE turns SET cost_usd = NULLIF($2, '')::double precision, tool_cost_usd = $3::double precision, tools = NULLIF($4, '') WHERE request_id = $1 AND guild_id = $5",
-            &[request_id, &cost, &tool_cost.to_string(), tools, guild],
-        )
-        .await
-        .map(drop)
+    /// Keeps the tools a turn called beside it, those of an attempt that failed included.
+    pub async fn note_tools(&self, guild: &str, request_id: &str, tools: &str) -> Result<()> {
+        const SQL: &str = "UPDATE turns SET tools = concat_ws(',', tools, $3) WHERE guild_id = $1 AND request_id = $2";
+        self.query(SqlAccess::Write, "imp.note_tools", SQL, &[guild, request_id, tools]).await.map(drop)
     }
 
     /// Keeps why a turn failed beside it, so it outlives the pod's logs.
@@ -1763,6 +1840,81 @@ mod tests {
         Some(Db::open(sql, options).await.expect("schema"))
     }
 
+    /// What each kind of spend adds up to, in dollars to four places, with how it is known.
+    async fn spent(db: &Db, request: &str) -> Vec<String> {
+        let sql = "SELECT concat_ws(' ', kind, coalesce(basis, 'unknown'), round(sum(usd)::numeric, 4), count(*)) FROM spend
+                   WHERE request_id = $1 GROUP BY kind, basis ORDER BY kind, basis";
+        db.query(SqlAccess::Read, "imp.test_spent", sql, &[request]).await.unwrap().iter().map(|row| text(row, 0)).collect()
+    }
+
+    /// Totals are the sum of the calls through failures, retries, restarts, unknown prices and a deleted server.
+    async fn verify_spend(db: &Db) {
+        use crate::spend::{Cost, Kind, OPENROUTER};
+        let turn = |request: &str, guild: &str| PendingTurn {
+            request_id: request.into(),
+            guild_id: guild.into(),
+            channel_id: "c".into(),
+            thread_id: "t".into(),
+            prompt: String::new(),
+            images: Vec::new(),
+        };
+        let usage = Usage { input: 100, cache_read: 40, output: 10, ..Usage::default() };
+        let save = async |spend: &Spend, id: &str, kind, usage, cost| {
+            db.save_spend(spend, &Call { id: Some(id).filter(|id| !id.is_empty()), kind, provider: OPENROUTER, model: "m", usage, cost }, 86_400_123)
+                .await
+                .unwrap();
+        };
+
+        // A failed attempt and its retry both count, and an answer reported again after a restart counts once.
+        let retried = Spend::new(db, &turn("retried", "g1"));
+        save(&retried, "retried/0/1/100-10", Kind::Reply, usage, Cost::Listed(0.10)).await;
+        save(&retried, "retried/0/1/100-10", Kind::Reply, usage, Cost::Listed(0.10)).await;
+        save(&retried, "retried.g1/0/1/100-10", Kind::Reply, usage, Cost::Listed(0.30)).await;
+        save(&retried, "", Kind::WebSearch, usage, Cost::Charged(0.05)).await;
+        save(&retried, "", Kind::WebSearch, usage, Cost::Charged(0.05)).await;
+        assert_eq!(spent(db, "retried").await, ["reply list 0.4000 2", "web_search charged 0.1000 2"]);
+
+        // The provider's total for the retry replaces its list prices and nothing else, however often it is told.
+        for _ in 0..2 {
+            db.settle_spend(&retried, "retried.g1", (OPENROUTER, "m"), 0.25, 2).await.unwrap();
+        }
+        assert_eq!(spent(db, "retried").await, ["reply charged 0.2500 1", "reply list 0.1000 1", "web_search charged 0.1000 2"]);
+
+        // What a run was charged beyond its known calls: the unknown call's, or a call nobody reported.
+        let unknown = Spend::new(db, &turn("unknown", "g1"));
+        save(&unknown, "unknown/0/1/100-10", Kind::Reply, usage, Cost::Charged(0.10)).await;
+        save(&unknown, "unknown/compact1/0-0", Kind::Compaction, Usage::default(), Cost::Unknown).await;
+        assert_eq!(spent(db, "unknown").await, ["compaction unknown 1", "reply charged 0.1000 1"]);
+        db.settle_spend(&unknown, "unknown", (OPENROUTER, "m"), 0.16, 2).await.unwrap();
+        assert_eq!(spent(db, "unknown").await, ["compaction charged 0.0600 1", "reply charged 0.1000 1"]);
+        for _ in 0..2 {
+            db.settle_spend(&unknown, "unknown", (OPENROUTER, "m"), 0.20, 2).await.unwrap();
+        }
+        assert_eq!(spent(db, "unknown").await, ["compaction charged 0.0600 1", "reply charged 0.1400 2"]);
+
+        // A Mercator run whose answer was lost, then found, and then paid.
+        let run = Spend::new(db, &turn("run", "g1"));
+        save(&run, "key", Kind::Mercator, Usage::default(), Cost::Unknown).await;
+        save(&run, "job", Kind::Mercator, Usage::default(), Cost::Quoted(0.50)).await;
+        db.drop_unknown_spend("g1", "key").await.unwrap();
+        db.pay_spend("g2", "job", 9.0).await.unwrap();
+        db.pay_spend("g1", "job", 0.40).await.unwrap();
+        assert_eq!(spent(db, "run").await, ["mercator charged 0.4000 1"]);
+        assert!((db.mercator_spent_since(1).await.unwrap() - 0.40).abs() < 1e-9);
+
+        // Deleting a server keeps its dollars and days, and nothing that says whose they were.
+        save(&Spend::new(db, &turn("other", "g2")), "", Kind::Image, Usage::default(), Cost::Unknown).await;
+        let total = "SELECT round(sum(usd)::numeric, 4)::text, count(*)::text FROM spend";
+        let before = db.query(SqlAccess::Read, "imp.test_total", total, &[]).await.unwrap();
+        assert_eq!(before[0], [Some("1.0500".to_owned()), Some("9".to_owned())]);
+        db.delete_server("g1").await.unwrap();
+        assert_eq!(db.query(SqlAccess::Read, "imp.test_total", total, &[]).await.unwrap(), before);
+        let named = "SELECT count(*)::text FROM spend WHERE guild_id IS NULL AND (num_nonnulls(channel_id, thread_id, request_id, model, input, cache_read, cache_write, output) > 0
+                     OR at % 86400000 <> 0 OR length(call) <> 36)";
+        assert_eq!(text(&db.query(SqlAccess::Read, "imp.test_named", named, &[]).await.unwrap()[0], 0), "0");
+        assert_eq!(spent(db, "other").await, ["image unknown 1"]);
+    }
+
     /// Deleting a server leaves no row of its own in any table, and every row of the others.
     async fn verify_deletion(db: &Db) {
         let url = std::env::var("IMP_TEST_DATABASE_URL").unwrap();
@@ -1892,12 +2044,10 @@ mod tests {
             let errors =
                 db.query(SqlAccess::Read, "imp.test_refused", "SELECT error FROM turns WHERE status = 'undelivered' ORDER BY request_id", &[]).await.unwrap();
             assert_eq!((errors[0][0].as_deref(), errors[1][0].as_deref()), (Some("HTTP 500; then 403 Missing Permissions"), Some("403")));
-            db.cost_turn("g1", "r", Some(0.25), 0.03, "exec,discord_ask").await.unwrap();
-            let cost = db
-                .query(SqlAccess::Read, "imp.test_cost", "SELECT cost_usd::text, tool_cost_usd::text, tools FROM turns WHERE request_id = 'r'", &[])
-                .await
-                .unwrap();
-            assert_eq!(cost[0], [Some("0.25".to_owned()), Some("0.03".to_owned()), Some("exec,discord_ask".to_owned())]);
+            db.note_tools("g1", "r", "exec,discord_ask").await.unwrap();
+            db.note_tools("g1", "r", "web_search").await.unwrap();
+            let tools = db.query(SqlAccess::Read, "imp.test_tools", "SELECT tools FROM turns WHERE request_id = 'r'", &[]).await.unwrap();
+            assert_eq!(tools[0][0].as_deref(), Some("exec,discord_ask,web_search"));
 
             let mut reply = message("21", "general", "reply", 21);
             reply.reply_to = Some("20".into());
@@ -2152,6 +2302,7 @@ mod tests {
             assert!(db.removed_servers(i64::MAX).await.unwrap().is_empty());
 
             verify_deletion(&db).await;
+            verify_spend(&db).await;
         });
     }
 }

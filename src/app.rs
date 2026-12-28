@@ -12,6 +12,7 @@ use crate::{
     config::Config,
     db::Db,
     discord::{Cache, Id, Rest, cache::Readable, rest::File},
+    spend::Spend,
 };
 
 /// The Imprint an Activity should open, and until when; kept by server and person.
@@ -85,6 +86,8 @@ pub struct Turn {
     pub channel: Id,
     pub files: Mutex<Vec<File>>,
     pub request: Id,
+    /// Where what this turn costs is recorded.
+    pub spend: Spend,
     pub root: PathBuf,
     pub session: String,
     pub workspace: Workspace,
@@ -287,6 +290,7 @@ impl App {
         request: Id,
         asker: Option<Id>,
         web_budget: Arc<crate::web::Budget>,
+        spend: Spend,
     ) -> std::io::Result<Arc<Turn>> {
         let (root, workspace) = self.workspace(session)?;
         let turn = Arc::new(Turn {
@@ -298,6 +302,7 @@ impl App {
             files: Mutex::new(Vec::new()),
             generated: Mutex::default(),
             request,
+            spend,
             root,
             session: session.to_owned(),
             workspace,
