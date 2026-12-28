@@ -974,7 +974,8 @@ async function maintain(dispatch, request, alexCookie, published) {
 
   guilds.push(second)
   dispatch('GUILD_CREATE', second)
-  await until(() => sent.some((payload) => payload.channel_id === '70'), 5_000)
+  // imp saves the server after it asks about it.
+  await until(() => sql("SELECT count(*) FROM imp.servers WHERE guild_id = '2'") === '1', 5_000)
   check('a new server waits in the console, and can’t be suspended', JSON.parse((await request(api, { cookie })).data).known.find(({ id }) => id === '2').state === 'waiting' && await order('2', 'suspend') === 409)
   check('approving it there turns it on', await order('2', 'approve') === 'approved' && (await use('20', 'server_store', { action: 'list' })).posts.length > 0)
   guilds.pop()

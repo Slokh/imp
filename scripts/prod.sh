@@ -5,7 +5,7 @@
 #
 # The script runs as root on the k3s host with these defined:
 #   k ...         kubectl in the imp namespace
-#   imp_sql ...   psql against imp's database, read-only (reads SQL from stdin or -c)
+#   imp_sql ...   psql against imp's database, read-only by default (reads SQL from stdin or -c)
 # Needs the AWS CLI signed in to the production account, jq, and IMP_NAMESPACE (imp's Kubernetes
 # namespace). Set IMP_INSTANCE to skip the instance lookup.
 set -euo pipefail
