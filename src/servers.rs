@@ -1,5 +1,6 @@
 //! Which servers imp is on in. Anyone can invite it, but it reads, keeps and says nothing in a server until the
-//! maintainer approves it, asked in a direct message. After imp is removed from one, its data goes in a week.
+//! maintainer approves it, asked in a direct message. The maintainer can suspend one later and resume it (the console
+//! does both). After imp is removed from one, its data goes in a week.
 
 use std::sync::Arc;
 
@@ -15,7 +16,7 @@ use crate::{
 };
 
 /// How long a server's data outlives imp's removal from it, in case that was a mistake.
-const KEPT: i64 = 7 * 24 * 3_600_000;
+pub const KEPT: i64 = 7 * 24 * 3_600_000;
 
 /// Someone else picks a server's name, so it shows as plain text: no links or formatting.
 fn plain(name: &str) -> String {
@@ -105,6 +106,38 @@ async fn left(app: &Arc<App>, guild: Id, name: Option<String>) {
     });
 }
 
+/// Turns imp on in a server, new or suspended, and reads what it hasn't. False when imp isn't in it any more.
+pub async fn approve(app: &Arc<App>, guild: Id) -> Result<bool, String> {
+    if !app.db().approve_server(&guild.to_string()).await? {
+        return Ok(false);
+    }
+    crate::log(json!({ "event": "server.approved", "guild": guild }));
+    // During an outage it goes on when Discord says the server is back.
+    if app.cache().guild(guild).is_some() {
+        app.set_active(guild, true);
+        let app = Arc::clone(app);
+        nanocode_executor::spawn(async move {
+            save_channels(&app, guild, None).await;
+            archive::catch_up(&app, guild).await;
+        });
+    }
+    Ok(true)
+}
+
+/// Turns imp off in a server and keeps its data. False when it wasn't on there.
+pub async fn suspend(app: &App, guild: Id) -> Result<bool, String> {
+    let was = app.active(guild);
+    // First, so nothing new starts while the turns that wait are dropped.
+    app.set_active(guild, false);
+    let suspended = app.db().suspend_server(&guild.to_string()).await;
+    match suspended {
+        Ok(true) => crate::log(json!({ "event": "server.suspended", "guild": guild })),
+        Ok(false) => {}
+        Err(_) => app.set_active(guild, was),
+    }
+    suspended
+}
+
 /// A press in a direct message: the maintainer's answer about a server.
 pub async fn pressed(used: &Used<'_>, content: &str, button: &str) {
     let app = used.app;
@@ -112,10 +145,9 @@ pub async fn pressed(used: &Used<'_>, content: &str, button: &str) {
     if used.user != app.config.maintainer {
         return used.say("Only imp's maintainer can do that.").await;
     }
-    let id = guild.to_string();
     let (done, said, refused) = match action {
-        "approve" => (app.db().approve_server(&id).await, "Approved. I'm reading its history now.", "I'm not in that server any more."),
-        "forget" => (app.db().expire_server(&id).await, "Deleting it all now.", "I'm back in that server, or its data is already gone."),
+        "approve" => (approve(app, guild).await, "Approved. I'm reading its history now.", "I'm not in that server any more."),
+        "forget" => (app.db().expire_server(&guild.to_string()).await, "Deleting it all now.", "I'm back in that server, or its data is already gone."),
         _ => return,
     };
     match done {
@@ -126,17 +158,11 @@ pub async fn pressed(used: &Used<'_>, content: &str, button: &str) {
             return used.say("That didn't save. Try again in a minute.").await;
         }
     }
-    crate::log(json!({ "event": if action == "approve" { "server.approved" } else { "server.forgotten" }, "guild": guild }));
     let edited = json!({ "type": 7, "data": { "allowed_mentions": { "parse": [] }, "content": format!("{content}\n-# {said}"), "components": [] } });
     used.respond(&edited).await;
     if action == "forget" {
-        return tick(app, now()).await;
-    }
-    // During an outage it goes on when Discord says the server is back.
-    if app.cache().guild(guild).is_some() {
-        app.set_active(guild, true);
-        save_channels(app, guild, None).await;
-        archive::catch_up(app, guild).await;
+        crate::log(json!({ "event": "server.forgotten", "guild": guild }));
+        tick(app, now()).await;
     }
 }
 

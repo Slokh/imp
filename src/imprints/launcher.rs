@@ -1,11 +1,12 @@
 //! The trusted launcher for Discord Activities and the web. Published pages still run under their separate sandbox policy.
 
 mod card;
+mod console;
 mod library;
 mod share;
 pub(super) mod web;
 
-use std::time::Duration;
+use std::{sync::Arc, time::Duration};
 
 use base64::Engine as _;
 use nanocode_executor::timeout;
@@ -51,7 +52,7 @@ fn first_party(mut reply: Reply, ancestors: &str) -> Reply {
     reply
 }
 
-pub(super) async fn serve(app: &App, request: Request) -> Result<Reply, String> {
+pub(super) async fn serve(app: &Arc<App>, request: Request) -> Result<Reply, String> {
     let path = request.target.split('?').next().unwrap_or_default();
     let Some(guild) = app.config.activity_guild else { return Ok(missing()) };
     if path.starts_with("/_imprint/") {
@@ -77,7 +78,7 @@ pub(super) async fn serve(app: &App, request: Request) -> Result<Reply, String> 
     serve_inner(app, request, guild).await.map(|reply| first_party(reply, &ancestors))
 }
 
-async fn serve_inner(app: &App, request: Request, guild: Id) -> Result<Reply, String> {
+async fn serve_inner(app: &Arc<App>, request: Request, guild: Id) -> Result<Reply, String> {
     let path = request.target.split('?').next().unwrap_or_default();
     if matches!(request.method, Method::GET | Method::HEAD) {
         let asset = match path {
@@ -105,6 +106,9 @@ async fn serve_inner(app: &App, request: Request, guild: Id) -> Result<Reply, St
     let Some(application) = app.cache().application else {
         return Ok(failure(Status::SERVICE_UNAVAILABLE, "Discord is still connecting"));
     };
+    if console::owns(path) {
+        return console::serve(app, imprints, request).await;
+    }
     let origin = request.headers.get("origin").and_then(|h| h.to_str().ok());
     let web = origin == Some(WEB);
     let activity = origin == Some(format!("https://{application}.discordsays.com").as_str());
@@ -157,6 +161,18 @@ async fn serve_inner(app: &App, request: Request, guild: Id) -> Result<Reply, St
                     web::remember(&mut reply, imprints, identity.user, now() / 1000);
                     return Ok(reply);
                 }
+                Entry::Browser { code, verifier } if web => {
+                    if !valid_web_code(&code, &verifier) {
+                        return Ok(failure(Status::BAD_REQUEST, "Invalid Discord sign-in"));
+                    }
+                    let Ok(identity) = exchange(app, application, secret, &code, Some(&verifier)).await else {
+                        return Ok(failure(Status::UNAUTHORIZED, "Discord sign-in didn't go through. Try again."));
+                    };
+                    let home = if identity.user == app.config.maintainer { format!("{WEB}/console") } else { "https://imp.house/".to_owned() };
+                    let mut reply = json_reply(&json!({ "canonical": home }));
+                    web::remember(&mut reply, imprints, identity.user, now() / 1000);
+                    return Ok(reply);
+                }
                 entry => entry,
             };
             let (code, verifier, requested, instance) = match entry {
@@ -205,9 +221,26 @@ async fn serve_inner(app: &App, request: Request, guild: Id) -> Result<Reply, St
 #[derive(Deserialize)]
 #[serde(tag = "entry", rename_all = "lowercase", deny_unknown_fields)]
 enum Entry {
-    Web { code: String, verifier: String, imprint: String },
-    Activity { code: String, imprint: Option<String>, instance: String },
-    Library { code: String, verifier: String, server: String },
+    Web {
+        code: String,
+        verifier: String,
+        imprint: String,
+    },
+    Activity {
+        code: String,
+        imprint: Option<String>,
+        instance: String,
+    },
+    Library {
+        code: String,
+        verifier: String,
+        server: String,
+    },
+    /// Signs a browser in without opening anything.
+    Browser {
+        code: String,
+        verifier: String,
+    },
 }
 
 struct Identity {

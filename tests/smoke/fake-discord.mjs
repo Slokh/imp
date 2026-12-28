@@ -103,7 +103,7 @@ const server = http.createServer((request, response) => {
     }
     if (mode === 'activity' && url === '/users/@me') {
       fixtureIdentities++
-      const id = { 'Bearer fixture-alex': '102', 'Bearer fixture-sam': '101', 'Bearer fixture-visitor': '777' }[request.headers.authorization]
+      const id = { 'Bearer fixture-alex': '102', 'Bearer fixture-sam': '101', 'Bearer fixture-visitor': '777', 'Bearer fixture-owner': '999' }[request.headers.authorization]
       if (id) return json(response, { id, username: 'player', global_name: 'Player', avatar: id === '102' ? fixtureAvatar : null })
       response.writeHead(401)
       return response.end('{}')
@@ -864,8 +864,118 @@ async function activity(dispatch) {
   const browserItem = visible.find(entry => entry.url === ordinaryUrl)
   check('the native library also shows browser Imprints, but cannot start them as Activities',
     browserItem?.activity === false && (await activityLibrary({ imprint: browserItem.id })).status === 404)
+  await maintain(dispatch, request, cookie, new URL(ordinaryUrl))
   out({ done: true })
   process.exit(0)
+}
+
+/// The maintainer's console, beside what MODE=activity left: its launcher, Alex's session and a published page.
+async function maintain(dispatch, request, alexCookie, published) {
+  const sql = (query) => execFileSync('psql', [process.env.DATABASE_URL, '-v', 'ON_ERROR_STOP=1', '-Atqc', query]).toString().trim()
+  const signIn = (name) => request('/api/session', { value: { entry: 'browser', code: 'web-' + name, verifier: 'a'.repeat(43) } })
+  const [asOwner, asAlex] = [await signIn('owner'), await signIn('alex')]
+  check('signing in with nothing to open leads the maintainer to the console and nobody else',
+    isDeepStrictEqual(JSON.parse(asOwner.data), { canonical: 'https://open.imp.house/console' }) && isDeepStrictEqual(JSON.parse(asAlex.data), { canonical: 'https://imp.house/' }))
+  const cookie = asOwner.headers['set-cookie'][0].split(';')[0]
+  const api = '/api/console'
+
+  const now = Date.now(), day = 86_400_000
+  const [made, chain, tools] = sql("SELECT t.request_id, t.thread_id, t.tools FROM imp.turns t JOIN imp.imprint_versions v ON v.request = t.request_id WHERE v.version = 1 LIMIT 1").split('|')
+  sql('DELETE FROM imp.spend; DELETE FROM imp.events')
+  sql(`INSERT INTO imp.turns (request_id, guild_id, channel_id, status, created_at, thread_id, error) VALUES ('${made}~a5', '1', '10', 'failed', ${now}, '${chain}', 'walrus')`)
+  sql(`INSERT INTO imp.schedules (id, guild_id, channel_id, author_id, author_name, due_at, every_ms, prompt, created_at) VALUES (77, '1', '10', '102', 'Alex', ${now + 9 * day}, ${day}, 'walrus', 0)`)
+  const scheduled = 's77.' + now + '.102', deleted = [null, null, null, null]
+  const paid = [
+    // One reply that published an Imprint, and one tried twice: the first attempt was paid for, and nobody knows what the second cost.
+    [now, '1', '10', chain, made, 'reply', 'openrouter', 'a/model', 1000, 600, 0, 100, 0.5, 'charged'], [now, '1', '10', chain, made, 'image', 'openrouter', 'a/painter', 10, 0, 0, 50, 0.25, 'charged'],
+    [now, '1', '10', chain, made + '~a5', 'reply', 'openrouter', 'a/model', 500, 0, 0, 20, 0.125, 'charged'], [now, '1', '10', chain, made + '~a5', 'reply', 'google', 'a/new', 40, 0, 0, 5, null, null],
+    [now - 3 * day, '1', '12', 's77t1', scheduled, 'reply', 'openrouter', 'a/model', 200, 0, 0, 20, 0.0625, 'list'], [now - 3 * day, '1', '12', 's77t1', scheduled, 'mercator', 'mercator', 'exa POST /contents', null, null, null, null, 0.03125, 'charged'],
+    // A second server, one whose data was deleted, and a reply from long ago.
+    [now - 8 * day, '2', '20', 't2', 'r2', 'history', 'openrouter', 'a/model', 90, 0, 0, 9, 2, 'charged'],
+    [now - 9 * day, ...deleted, 'reply', 'openrouter', null, null, null, null, null, 1, 'charged'], [now - 40 * day, '1', '10', 'old', 'old', 'reply', 'openrouter', 'a/model', 10, 0, 0, 1, 4, 'charged'],
+  ]
+  const literal = (value) => value === null ? 'NULL' : typeof value === 'number' ? value : "'" + value + "'"
+  sql('INSERT INTO imp.spend (call, at, guild_id, channel_id, thread_id, request_id, kind, provider, model, input, cache_read, cache_write, output, usd, basis) VALUES ' +
+    paid.map((row, index) => '(' + ['call' + index, ...row].map(literal) + ')').join())
+  sql(`INSERT INTO imp.events (at, event, line) VALUES (${now - 5}, 'reply.failed', '{"channel": "10", "error": "walrus"}'), (${now}, 'reply.failed', '{"guild": "1", "error": "walrus"}'),
+    (${now}, 'web.failed', '{"error": "walrus"}'), (${now}, 'turn.done', '{"guild": "1"}')`)
+
+  const same = ({ status, headers: { date, ...headers }, data }) => JSON.stringify([status, headers, data])
+  const turnOff = { server: '1', action: 'suspend' }
+  const nowhere = same(await request('/nothing-here')), nowherePost = same(await request('/api/nothing-here', { value: turnOff }))
+  const paths = ['/console', '/console.css', '/console.mjs', api, api + '/providers']
+  for (const [who, session] of [['another signed-in member', alexCookie], ['someone signed out', undefined], ['an altered session', cookie + 'x']]) {
+    const answers = await Promise.all(paths.map((path) => request(path, { cookie: session })))
+    const ordered = await request(api, { cookie: session, value: turnOff })
+    check('to ' + who + ' the console is a page that doesn’t exist', answers.every((answer) => answer.status === 404 && same(answer) === nowhere) && same(ordered) === nowherePost)
+  }
+  const crossed = await Promise.all(['https://900.discordsays.com', published.origin, 'null', 'https://imp.house'].map((origin) => request(api, { cookie, origin, value: turnOff })))
+  check('nor does an order from any other page count', crossed.every((answer) => same(answer) === nowherePost) && sql("SELECT approved FROM imp.servers WHERE guild_id = '1'") === 't')
+
+  const shown = await Promise.all(paths.map((path) => request(path, { cookie })))
+  check('the maintainer gets the page', shown.every((answer) => answer.status === 200) && shown[0].data.includes('<h1') && !/<script(?![^>]*src=)|style=/.test(shown[0].data) &&
+    shown[0].headers['content-security-policy'].endsWith("frame-ancestors 'none'"))
+  const view = JSON.parse(shown[3].data)
+  const read = async (query) => JSON.parse((await request(api + query, { cookie })).data)
+  const adds = (view) => ['days', 'servers', 'activities', 'kinds', 'models', 'bases', 'channels'].every((part) =>
+    ['usd', 'calls', 'unknown'].every((sum) => view[part].reduce((all, one) => all + one[sum], 0) === view.total[sum]))
+  const { total } = view
+  check('every cent recorded is in the total, and every part adds up to it', isDeepStrictEqual([total.usd, total.calls, total.unknown], [7.96875, 9, 1]) && adds(view))
+  check('what a deleted server cost stays, tied to nobody', view.servers.find(({ server }) => server === null).usd === 1 && total.turns === 5 && total.turnsUsd === 6.96875)
+  check('a reply that failed counts, tried twice or not', total.failedUsd === 0.125 && view.turns.find((turn) => turn.message === made && turn.unknown === 1).usd === 0.125)
+  const [first, week, both] = [await read('?server=1'), await read('?days=7'), await read('?days=7&server=2')]
+  check('one server or a few days add up too', adds(first) && first.total.usd === 4.96875 && adds(week) && week.total.usd === 0.96875 && both.total.usd === 0 && adds(both))
+  check('the costliest reply chain says where, who, what with and on what', isDeepStrictEqual(week.chains[0], { ...week.chains[0], server: '1', channelId: '10', message: chain, who: 'Alex', turns: 2, usd: 0.875,
+    unknown: 1, input: 1550, cached: 600, output: 175, kinds: { reply: 0.625, image: 0.25 }, models: ['a/model', 'a/new', 'a/painter'], tools }))
+  check('an Imprint counts the turns that published it', view.imprints.length === 1 && isDeepStrictEqual([view.imprints[0].built, view.imprints[0].updated, view.imprints[0].versions], [0.75, null, 1]))
+  check('a schedule counts what its turns cost', view.schedules.length === 1 && isDeepStrictEqual(view.schedules[0], { ...view.schedules[0], who: 'Alex', live: true, every: day, turns: 1, usd: 0.09375 }))
+  check('paid data says which run went where', isDeepStrictEqual(view.runs.map(({ name, usd, server, channelId }) => [name, usd, server, channelId]), [['exa POST /contents', 0.03125, '1', '12']]))
+  check('it says from when the records go', view.since === now - 40 * day)
+  const { recorded, openrouter, mercator } = JSON.parse(shown[4].data)
+  check('a provider it has no key for isn’t asked', openrouter === null && mercator === null && recorded.providers.find(({ name }) => name === 'openrouter').usd === 7.9375 && recorded.spans.day.usd === 0.875)
+  const known = view.known.find(({ id }) => id === '1')
+  check('and what failed where, by name only', known.about.name === 'Test Server' && known.state === 'approved' && isDeepStrictEqual(known.failures, [{ event: 'reply.failed', count: 2, last: now }]) &&
+    isDeepStrictEqual(view.failures, [{ event: 'web.failed', count: 1, last: now }]) && !/walrus/.test(shown[3].data))
+  sql('DELETE FROM imp.schedules WHERE id = 77')
+
+  const order = async (server, action) => {
+    const answer = await request(api, { cookie, value: { server, action } })
+    return answer.status === 200 ? JSON.parse(answer.data).known.find((one) => one.id === server).state : answer.status
+  }
+  const plan = (text) => sql(`INSERT INTO imp.schedules (guild_id, channel_id, author_id, author_name, due_at, prompt, created_at, post) VALUES ('1', '10', '102', 'Alex', ${Date.now()}, '${text}', 0, true)`)
+  const posted = (text) => sent.some((payload) => payload.content?.includes(text))
+  const kept = (text) => sql("SELECT count(*) FROM imp.messages WHERE content LIKE '%" + text + "%'") === '1'
+  const say = (text, id = ((BigInt(Date.now()) - 1_420_070_400_000n) << 22n).toString()) => {
+    const said = message(id, '10', alex, text, { timestamp: new Date().toISOString().replace('Z', '000+00:00') })
+    past.unshift(said)
+    dispatch('MESSAGE_CREATE', said)
+  }
+  const pageStatus = async () => (await request(published.pathname, { host: published.hostname })).status
+  const before = Number(sql('SELECT count(*) FROM imp.messages'))
+  check('suspending a server', await order('1', 'suspend') === 'suspended' && await order('1', 'suspend') === 409)
+  const [replies, calls] = [sent.length, asks.length]
+  plan('reminder while off')
+  say('<@900> said while off')
+  // Schedules are looked at every 30 seconds.
+  await wait(32_000)
+  check('stops its answers, schedules, archive and pages', sent.length === replies && asks.length === calls && !kept('said while off') && await pageStatus() === 404)
+  check('and keeps its data', Number(sql('SELECT count(*) FROM imp.messages')) === before && sql("SELECT count(*) FROM imp.schedules WHERE prompt = 'reminder while off'") === '1')
+  check('resuming it', await order('1', 'approve') === 'approved' && await pageStatus() === 200)
+  await until(() => kept('said while off'), 10_000)
+  await until(() => posted('reminder while off'), 35_000)
+  await use('10', 'server_store', { action: 'list' })
+  check('reads what was missed, runs what was due and answers again', asks.length > calls)
+
+  guilds.push(second)
+  dispatch('GUILD_CREATE', second)
+  await until(() => sent.some((payload) => payload.channel_id === '70'), 5_000)
+  check('a new server waits in the console, and can’t be suspended', JSON.parse((await request(api, { cookie })).data).known.find(({ id }) => id === '2').state === 'waiting' && await order('2', 'suspend') === 409)
+  check('approving it there turns it on', await order('2', 'approve') === 'approved' && (await use('20', 'server_store', { action: 'list' })).posts.length > 0)
+  guilds.pop()
+  dispatch('GUILD_DELETE', { id: '2' })
+  await until(() => sql("SELECT removed_at IS NOT NULL FROM imp.servers WHERE guild_id = '2'") === 't', 5_000)
+  const removed = JSON.parse((await request(api, { cookie })).data).known.find(({ id }) => id === '2')
+  check('one imp was removed from says when its data goes', removed.state === 'removed' && removed.goes > now + 6 * day && await order('2', 'approve') === 409)
 }
 
 async function imprints(dispatch) {

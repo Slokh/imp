@@ -124,7 +124,7 @@ pub fn plan_row() -> Value {
 
 /// Someone's command, form or press, and where they made it.
 pub struct Used<'a> {
-    pub app: &'a App,
+    pub app: &'a Arc<App>,
     id: Id,
     token: &'a str,
     pub guild: Id,
@@ -207,7 +207,7 @@ pub async fn on_interaction(agents: Arc<Agents>, interaction: Interaction) {
         return;
     }
     if !app.active(guild) {
-        return used.say("I'm not on in this server yet: my maintainer has to approve it first.").await;
+        return used.say("I'm not on in this server: my maintainer has to approve it first.").await;
     }
     match &interaction.data {
         Some(InteractionData::ApplicationCommand(command)) if command.name == "imp" => {

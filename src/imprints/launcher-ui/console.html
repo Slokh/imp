@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>imp console</title>
+<link rel="stylesheet" href="/imp.css">
+<link rel="stylesheet" href="/console.css">
+<body class="imp-ui">
+<main class="imp-page imp-stack" data-gap="roomy">
+  <h1 class="imp-title">Console</h1>
+  <form id="range" class="imp-row">
+    <fieldset class="imp-row">
+      <legend>Days shown</legend>
+      <span class="imp-choice"><input type="radio" name="days" value="1" id="day"><label for="day">Today</label></span>
+      <span class="imp-choice"><input type="radio" name="days" value="7" id="week"><label for="week">7 days</label></span>
+      <span class="imp-choice"><input type="radio" name="days" value="30" id="month"><label for="month">30 days</label></span>
+      <span class="imp-choice"><input type="radio" name="days" value="all" id="all"><label for="all">All</label></span>
+    </fieldset>
+    <select name="server" class="imp-input" aria-label="Server"><option value="">All servers</option></select>
+  </form>
+  <p id="error" class="imp-note" data-tone="danger" role="alert" hidden></p>
+  <p id="waiting" class="imp-note" hidden><a class="imp-link" href="#servers-title"></a></p>
+  <div id="spend" class="imp-stack" data-gap="roomy"></div>
+  <section id="bills" class="imp-card imp-stack" hidden>
+    <h2>Checked against the providers</h2>
+    <p class="imp-copy">Across every server, whatever is picked above.</p>
+    <div class="imp-stack"><p class="imp-hint">Asking them…</p></div>
+  </section>
+  <section class="imp-stack" aria-labelledby="servers-title" hidden>
+    <h2 id="servers-title">Servers</h2>
+    <p class="imp-copy">A suspended server keeps its data, but imp doesn’t answer, run schedules, archive messages or serve its Imprints. Resuming reads what was posted meanwhile.</p>
+    <div id="servers" class="imp-stack"></div>
+  </section>
+  <section class="imp-card imp-stack" aria-labelledby="rest-title" hidden>
+    <h2 id="rest-title">Errors not tied to a server</h2>
+    <div id="rest"></div>
+  </section>
+</main>
+<script type="module" src="/console.mjs"></script>
+</html>
