@@ -16,7 +16,8 @@ pub enum Pick {
 }
 
 /// A second try is <message it answers>~a<reply it replaces>[_<earlier part of it>...], so a restart still
-/// knows which reply that is. A form's turn is <message>~<letter><interaction>_<who filled it in>.
+/// knows which reply that is. A form's turn is <message>~<letter><interaction>_<who filled it in>, and the turn after a
+/// model switch is <message>~m<message>.
 fn request_id(request: Id, reply: Id, earlier: &[Id]) -> String {
     let earlier: String = earlier.iter().map(|id| format!("_{id}")).collect();
     format!("{request}~a{reply}{earlier}")
@@ -68,6 +69,18 @@ pub fn mark(request_id: &str) -> Option<String> {
         None => format!("r{request}"),
     })
 }
+
+/// The turn that finishes what a message asked once imp runs on the model it switched to; None for a form, whose
+/// answer Discord no longer takes after a restart, and for a turn that is one itself, so a message gets only one.
+pub fn after_switch(request_id: &str) -> Option<String> {
+    let request = answers(request_id)?;
+    let next = format!("{request}~m{request}");
+    (form(request_id).is_none() && request_id != next).then_some(next)
+}
+
+/// The line that ends that turn's prompt.
+pub const SWITCHED: &str = "(You switched models for this message and restarted, so you now run on the new one. Do the rest of what the message asks. \
+                            If the switch was all it asked, just say you're on the new model. What you already made or posted for it still stands: don't make it twice.)";
 
 /// The line that ends the prompt of a second try.
 pub const AGAIN: &str = "(They pressed \"Try again\" on your reply to this message, so your new reply replaces that one. Answer the message afresh, fixing what was weak. \
@@ -175,6 +188,15 @@ mod tests {
         let change = form_id(Form::Change, 5, 6, 7);
         assert!(form(&change) == Some((Form::Change, 7)) && !asked_in_form(&change));
         assert!(form("5").is_none() && form("s4.100.7_8").is_none() && row(&ask, &[]).is_none());
+    }
+
+    #[test]
+    fn a_model_switch_is_followed_by_one_more_turn() {
+        let next = after_switch(&ID.to_string()).unwrap();
+        assert_eq!((next.as_str(), answers(&next), mark(&next).unwrap().len()), ("123456789012345678~m123456789012345678", Some(ID), 19));
+        assert!(form(&next).is_none() && replaces(&next).is_empty());
+        assert_eq!(after_switch("5~a7_6").as_deref(), Some("5~m5"));
+        assert_eq!((after_switch(&next), after_switch(&form_id(Form::Change, 5, 6, 7)), after_switch("s4.100.7_8")), (None, None, None));
     }
 
     #[test]

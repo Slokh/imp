@@ -558,7 +558,7 @@ fn definitions() -> Vec<(&'static str, &'static str, Value)> {
             "switch_model",
             "Say which model your replies come from, or switch it. Only your maintainer can switch: for anyone else it fails, so say only they can. \
              `model` is a Claude id (claude-opus-5-5), a Gemini id (gemini-helium), a GPT id (gpt-6.3-astra) or any OpenRouter id (x-ai/grok-4.7); each runs on its own provider when imp has a key for it, else through OpenRouter. Look up the exact id if unsure. \
-             `default` goes back to the deploy's model. After a switch you restart right after this reply, so say it takes a few seconds.",
+             `default` goes back to the deploy's model. After a switch you restart right after this reply, then get the message again on the new model: say only that you're switching and leave the rest of what it asks for then.",
             json!({
                 "type": "object",
                 "properties": {
@@ -1799,7 +1799,7 @@ async fn store(app: &App, turn: &Turn, input: &Value) -> Result<Value, String> {
 }
 
 /// Says which model imp runs on, or switches it for the maintainer: the choice is saved and
-/// imp restarts after this turn's reply to load it.
+/// imp restarts after this turn's reply to load it, unless it already runs on it.
 async fn switch_model(app: &App, turn: &Turn, input: &Value) -> Result<Value, String> {
     let current = app.config.model.id().to_owned();
     if string(input, "action") != Some("switch") {
@@ -1825,7 +1825,10 @@ async fn switch_model(app: &App, turn: &Turn, input: &Value) -> Result<Value, St
         model.id().to_owned()
     };
     app.db().save_setting("model", &saved).await?;
-    app.restart.store(true, std::sync::atomic::Ordering::SeqCst);
+    if saved == current {
+        return Ok(json!({ "model": current, "switched": false }));
+    }
+    let _ = app.restart.set(turn.request);
     let model = if saved.is_empty() { "the deploy default".to_owned() } else { saved };
     crate::log(json!({ "event": "model.switched", "from": current, "to": model, "request": turn.request }));
     Ok(json!({ "model": model, "switched": true }))
