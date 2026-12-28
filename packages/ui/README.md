@@ -8,20 +8,20 @@ On an Imprint:
 
 ```html
 <link rel="stylesheet" href="/imp.css">
-<main class="imp-ui">
-  <section class="imp-page imp-stack">
+<body class="imp-ui">
+  <main class="imp-page imp-stack">
     <p class="imp-label">Group utility</p>
     <h1 class="imp-title">Find a time</h1>
     <button class="imp-button" type="button">Save choice</button>
-  </section>
-</main>
+  </main>
+</body>
 ```
 
 In another workspace, depend on `@imp/ui` and import `@imp/ui/imp.css` (or serve the adjacent `.woff2` files alongside the stylesheet). Text uses local Inter with a system fallback and never needs a CDN. The kit has no JavaScript. Keep classes and native semantics together: a button does an action, an anchor navigates, a radio group chooses one option, and a dialog gets a heading and a close control.
 
 For a Discord Activity, serve the same CSS from the Activity's mapped origin, not from a CDN. Keep game controls, shared-state decisions, and Discord authentication out of the style package.
 
-- **Foundations:** `.imp-ui` opts in. Dark is the default; set `data-imp-theme="light"` on the same element for light. Use named color, type, space, and radius tokens rather than per-page hex values. If you use a nested theme, put `.imp-scope` on the themed region to paint its canvas and text.
+- **Foundations:** `.imp-ui` on the body opts in. Dark is the default, except in an Imprint whose look has light paper; set `data-imp-theme` to `light` or `dark` on the same element to choose. The page's own background, text color and font win over the kit's. Use named color, type, space, and radius tokens rather than per-page hex values. If you use a nested theme, put `.imp-scope` on the themed region to paint its canvas and text.
 - **Layout and type:** `.imp-page` sets readable width, `.imp-stack` spaces vertically, `.imp-row` wraps actions, and `.imp-grid` makes flexible groups. Use `.imp-title` for headings, `.imp-display` sparingly, and `.imp-mono` for code and numbers. Use `.imp-prose` for readable articles and guides.
 - **Actions and inputs:** `.imp-button` is primary; use `data-variant="secondary"` or `quiet` alongside it. `.imp-field` holds a label, `.imp-input`, and an optional `.imp-hint` connected by `aria-describedby`. For discrete choices, use a radio and label inside each `.imp-choice`; use a labeled `.imp-range` with a visible value for a range. Don't remove focus indicators.
 - **Feedback and status:** Use `.imp-badge` for short status, `.imp-note` for instructions and errors, `.imp-card` for a group, and `.imp-empty` to explain what's missing and how to start. Reserve `data-tone="raised"` on a card for a single focal surface, not every section. `.imp-scoreboard` is an ordered list with explicit rank, player, and score. Don't communicate a state by color alone.

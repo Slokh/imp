@@ -38,7 +38,7 @@ function face(url, name) {
   return mark;
 }
 
-// An Imprint's look colors its tile and the sheet it opens into, and the frame around it if it chose one.
+// An Imprint's look colors its tile, the sheet it opens into and its share card, and the frame around it if it chose one.
 function dress(element, look) {
   for (const key of ['paper', 'ink']) {
     if (look) element.style.setProperty('--' + key, look[key]);
@@ -170,7 +170,8 @@ async function api(path, body) {
   return result.json();
 }
 
-function confirmShare({ title, channelName, headline, detail, image }) {
+function confirmShare({ title, channelName, headline, detail, image, look }) {
+  dress(preview, look);
   document.getElementById('share-title').textContent = title;
   document.getElementById('share-channel').textContent = 'Post to #' + channelName;
   for (const [id, value] of [['share-headline', headline], ['share-message', detail]]) {
@@ -179,12 +180,8 @@ function confirmShare({ title, channelName, headline, detail, image }) {
     element.hidden = !value;
   }
   const artwork = document.getElementById('share-image');
-  artwork.removeAttribute('src');
-  artwork.hidden = !image;
-  if (image) {
-    artwork.alt = image.alt;
-    artwork.src = image.path;
-  }
+  artwork.alt = image.alt;
+  artwork.src = image.path;
   return new Promise(resolve => {
     const cancel = document.getElementById('share-cancel');
     const post = document.getElementById('share-post');

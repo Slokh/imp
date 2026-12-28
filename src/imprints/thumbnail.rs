@@ -4,6 +4,8 @@ use super::metadata::{Card, Look};
 
 // The workspace cannot publish files under _imp, so a generated cover can use this path.
 pub(super) const FILE: &str = "_imp/cover.svg";
+/// The same drawing for a Discord card, which can't show an SVG.
+pub(super) const PNG: &str = "_imp/cover.png";
 
 fn seed(slug: &str) -> u32 {
     slug.bytes().fold(2_166_136_261_u32, |hash, byte| (hash ^ u32::from(byte)).wrapping_mul(16_777_619))

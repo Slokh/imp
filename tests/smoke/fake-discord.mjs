@@ -690,16 +690,22 @@ async function activity(dispatch) {
   const shareToken = await joined('i-current')
   const proposal = { title: 'TOY Box', headline: '16 moves', detail: '6 moves to spare', action: 'open',
     image: { path: './art.png', alt: 'A synthetic picture' }, version: 1 }
-  const previewShare = (token, origin = discord, message) => request('/api/share', { origin, value: { action: 'preview', token, message } })
+  const previewShare = (token, origin = discord, message = { version: 1 }) => request('/api/share', { origin, value: { action: 'preview', token, message } })
   const previewCard = await previewShare(shareToken, discord, proposal)
   const beforeShare = sent.length
   check('share previews the Imprint title and verified Discord destination without posting',
     previewCard.status === 200 && isDeepStrictEqual(JSON.parse(previewCard.data), { title: 'TOY Box', headline: '16 moves', detail: '6 moves to spare',
-      image: { path: root + 'v/1/art.png', alt: 'A synthetic picture' }, channel: '10', channelName: 'general' }) &&
+      image: { path: root + 'v/1/art.png', alt: 'A synthetic picture' }, look: { paper: '#f4e9cf', ink: '#33241a', pop: '#c8452f', voice: 'book' },
+      channel: '10', channelName: 'general' }) &&
     (await request(root + 'v/1/art.png')).headers['content-type'] === 'image/png')
-  check('an empty share is usable; remote artwork is not fetched',
-    JSON.parse((await previewShare(shareToken, discord, {})).data).title === 'Toy' &&
+  const bare = JSON.parse((await previewShare(shareToken)).data)
+  const cover = await request(bare.image.path)
+  check('an empty share shows the Imprint’s own title and its cover as a PNG; remote artwork is not fetched',
+    bare.title === 'Toy Box' && bare.image.path === root + 'v/1/_imp/cover.png' && bare.image.alt === 'Toy Box' &&
+    cover.status === 200 && cover.headers['content-type'] === 'image/png' && cover.data.slice(1, 4) === 'PNG' &&
     (await previewShare(shareToken, discord, { ...proposal, image: { path: 'https://example.com/remote.png', alt: 'Remote' } })).status === 400)
+  check('a page declared dark on light paper tells the shared CSS so',
+    (await request(root + 'v/1/')).data.startsWith('<!doctype html><html data-imp-theme="light"><script src="/imp.js"'))
   check('only the Activity launcher can preview: not a browser, game grant, or another player’s instance',
     (await previewShare(shareToken, web)).status === 404 &&
     (await previewShare(shareToken, 'null')).status === 404 &&
@@ -711,19 +717,19 @@ async function activity(dispatch) {
     origin: discord, value: { action: 'post', token: shareToken, channel, message, nonce: 's'.repeat(22) },
   })
   check('a caller cannot redirect the share or post an oversized recap',
-    (await postShare('12', { detail: 'A score' })).status === 403 && (await postShare('10', { detail: 'x'.repeat(401) })).status === 400 && sent.length === beforeShare)
+    (await postShare('12', { detail: 'A score', version: 1 })).status === 403 && (await postShare('10', { detail: 'x'.repeat(401), version: 1 })).status === 400 && sent.length === beforeShare)
   const posted = await postShare('10', proposal)
   const card = sent.at(-1)
   const [title, headline, detail, gallery, byline, buttons] = card.components?.[0]?.components || []
   const [sharedPlay, sharedBrowser] = buttons?.components || []
   check('one confirmed share posts a native result card to the current channel without pings',
     posted.status === 200 && JSON.parse(posted.data).shared && sent.length === beforeShare + 1 &&
-    byId.get(card.id)?.channel_id === '10' && (card.flags & 32768) === 32768 && card.components[0].type === 17 && !card.content &&
+    byId.get(card.id)?.channel_id === '10' && (card.flags & 32768) === 32768 && card.components[0].type === 17 && card.components[0].accent_color === 0xc8452f && !card.content &&
     title?.content === '**TOY Box**' && headline?.content === '# 16 moves' && detail?.content === '6 moves to spare' &&
     gallery?.items[0].media.url === web + root + 'v/1/art.png' && byline?.content === '-# Shared by <@102>' &&
     card.allowed_mentions.parse.length === 0 && card.enforce_nonce === true &&
     sharedPlay?.label === 'Open' && sharedPlay.custom_id === play.custom_id && sharedBrowser?.label === 'Browser' && sharedBrowser.url === url.href)
-  check('repeat taps are rate limited', (await postShare('10', { detail: 'Repeat' })).status === 429 && sent.length === beforeShare + 1)
+  check('repeat taps are rate limited', (await postShare('10', { detail: 'Repeat', version: 1 })).status === 429 && sent.length === beforeShare + 1)
   const beforePress = answers.length
   dispatch('INTERACTION_CREATE', {
     id: nextId(), application_id: '900', token: 'token', version: 1, guild_id: '1', channel_id: '10', type: 3,
@@ -854,7 +860,7 @@ async function activity(dispatch) {
     start + "' || repeat('A', " + pad + ") || '" + tail + "', 'UTF8'), 'base64'), chr(10), ''), '+/', '-_'), '=')))" +
     " WHERE imprint='" + imprint + "' AND version=(SELECT max(version) FROM imp.imprint_versions WHERE imprint='" + imprint + "')"])
   const largePage = await request(root)
-  const helper = '<script src="/imp.js" data-version="4"></script>'
+  const helper = '<html data-imp-theme="light"><script src="/imp.js" data-version="4"></script>'
   check('the Discord Activity serves a complete 20 MiB document with its helper',
     largePage.status === 200 && largePage.data.startsWith('<!doctype html>' + helper + '<!--') &&
     largePage.data.endsWith(tail) && Buffer.byteLength(largePage.data) === 20 * 1024 * 1024 + helper.length)

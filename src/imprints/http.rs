@@ -94,7 +94,7 @@ fn host(s: &str) -> Option<Host<'_>> {
 enum Route<'a> {
     File { slug: &'a str, version: Option<i32>, file: &'a str },
     Redirect,
-    Cover { slug: &'a str, version: i32 },
+    Cover { slug: &'a str, version: i32, png: bool },
     State { slug: &'a str },
     Error { slug: &'a str, version: i32 },
 }
@@ -124,8 +124,8 @@ fn route(path: &str) -> Option<Route<'_>> {
     } else {
         (None, rest)
     };
-    if let Some(version) = version.filter(|_| file == thumbnail::FILE) {
-        return Some(Route::Cover { slug, version });
+    if let Some(version) = version.filter(|_| file == thumbnail::FILE || file == thumbnail::PNG) {
+        return Some(Route::Cover { slug, version, png: file == thumbnail::PNG });
     }
     let file = if file.is_empty() { "index.html" } else { file };
     (file.len() < 1024 && file.split('/').all(path_part) && file.split('/').next() != Some("_imp")).then_some(Route::File { slug, version, file })
@@ -209,10 +209,16 @@ async fn serve_imprint(app: &App, request: Request, path: &str, route: Route<'_>
     let read = request.method == Method::GET || request.method == Method::HEAD;
     Ok(match route {
         Route::Redirect if read => redirect(&request, &format!("{path}/")),
-        Route::Cover { slug, version } if read => {
+        Route::Cover { slug, version, png } if read => {
             let Some(imprint) = source.resolve(app, slug).await? else { return Ok(missing()) };
             let Some(card) = db.imprint_card(&imprint.id, Some(version)).await? else { return Ok(missing()) };
-            let mut response = typed(Status::OK, "image/svg+xml", thumbnail::render(&imprint.slug, card.as_ref()));
+            let svg = thumbnail::render(&imprint.slug, card.as_ref());
+            let mut response = if png {
+                let drawn = nanocode_executor::spawn_blocking(move || crate::render::png(svg.as_bytes(), Default::default())).await;
+                typed(Status::OK, "image/png", drawn.map_err(|error| error.to_string())??)
+            } else {
+                typed(Status::OK, "image/svg+xml", svg)
+            };
             response.headers.insert("cache-control", HeaderValue::from_static("public, max-age=86400"));
             response
         }
@@ -228,7 +234,12 @@ async fn serve_imprint(app: &App, request: Request, path: &str, route: Route<'_>
             let Some((version, encoded)) = db.imprint_file(id, version, file).await? else { return Ok(missing()) };
             let bytes = BASE64.decode(encoded).map_err(|e| e.to_string())?;
             let mime = content_type(file);
-            if mime.starts_with("text/html") { typed(Status::OK, mime, with_helper(bytes, version)) } else { reply(Status::OK, mime, bytes) }
+            if mime.starts_with("text/html") {
+                let look = db.imprint_card(id, Some(version)).await?.flatten().and_then(|card| card.look);
+                typed(Status::OK, mime, with_helper(bytes, version, look.is_some_and(|look| look.light())))
+            } else {
+                reply(Status::OK, mime, bytes)
+            }
         }
         Route::State { slug } if request.method == Method::OPTIONS => {
             if source.resolve(app, slug).await?.is_none() {
@@ -402,8 +413,10 @@ pub(super) async fn read_json<T: DeserializeOwned>(mut body: Incoming) -> Result
     serde_json::from_slice(&data).map_err(|_| Status::BAD_REQUEST)
 }
 
-fn with_helper(bytes: Vec<u8>, version: i32) -> Vec<u8> {
-    let script = format!(r#"<script src="/imp.js" data-version="{version}"></script>"#);
+/// Adds window.imp and the theme for /imp.css. The page's own <html> tag, if any, adds its attributes to this one.
+fn with_helper(bytes: Vec<u8>, version: i32, light: bool) -> Vec<u8> {
+    let theme = if light { r#"<html data-imp-theme="light">"# } else { "" };
+    let script = format!(r#"{theme}<script src="/imp.js" data-version="{version}"></script>"#);
     let mut out = Vec::with_capacity(bytes.len() + script.len());
     let bytes = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&bytes);
     let start = bytes.iter().position(|b| !b.is_ascii_whitespace()).unwrap_or(0);
@@ -462,5 +475,15 @@ mod tests {
         assert!(matches!(host("a.imp.house"), Some(Host::Server("a"))));
         assert!(host("a.b.imp.house").is_none());
         assert!(host("a.imp.house.attacker.test").is_none());
+    }
+
+    #[test]
+    fn a_page_gets_the_helper_and_its_theme_after_the_doctype() {
+        let page = |html: &str, light| String::from_utf8(with_helper(html.into(), 2, light)).unwrap();
+        assert_eq!(page("<p>hi", false), r#"<!doctype html><script src="/imp.js" data-version="2"></script><p>hi"#);
+        assert_eq!(
+            page("<!DOCTYPE html>\n<html lang=en>", true),
+            "<!DOCTYPE html><html data-imp-theme=\"light\"><script src=\"/imp.js\" data-version=\"2\"></script>\n<html lang=en>"
+        );
     }
 }
