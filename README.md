@@ -76,6 +76,8 @@ The maintainer is `IMP_MAINTAINER` (a Discord user ID), in every server. A serve
    https://discord.com/oauth2/authorize?client_id=<APPLICATION_ID>&scope=bot&permissions=580817084599360
    ```
 
+   Once imp has connected, **Add App** on its Discord profile asks for the same.
+
 3. Copy `.env.example` to `.env` and set `DISCORD_TOKEN`, `IMP_MAINTAINER` (your Discord user ID; share a server with imp so it can message you) and `POSTGRES_PASSWORD` (or `DATABASE_URL` outside Docker). Then set a key for the main model: `ANTHROPIC_API_KEY` for the default, Claude, or `GEMINI_API_KEY`, `OPENAI_API_KEY` or `OPENROUTER_API_KEY` with `IMP_MODEL` set to a model it runs. An OpenRouter key alone also runs the default; a Gemini or OpenRouter key also turns on image generation. Outside Docker, imp's database user needs no superuser rights, only to own its database and to create one role (`imp_reader`) on first start: `CREATE ROLE imp LOGIN CREATEROLE PASSWORD '…'; CREATE DATABASE imp OWNER imp;`, as `postgres-init.sh` does for Docker Compose.
 
 ## Run

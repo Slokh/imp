@@ -29,6 +29,12 @@ pub fn commands() -> Value {
     json!([on_message(ASK), on_message(REMIND)])
 }
 
+/// What Discord's Add App button asks for: the bot, with the permissions the README's invite link has, in a server.
+/// Without this it adds only the commands, and imp never joins.
+pub fn install() -> Value {
+    json!({ "integration_types_config": { "0": { "oauth2_install_params": { "scopes": ["applications.commands", "bot"], "permissions": "580817084599360" } } } })
+}
+
 /// Something imp just made that its asker may want to change or call off.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Offer {
