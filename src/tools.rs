@@ -1897,8 +1897,10 @@ async fn trace(app: &App, turn: &Turn, channel: &str, request: &str) -> Result<V
     Ok(trace)
 }
 
-/// What imp did for the request that filed a report, and for the reply it answered, which is often the one that went wrong.
-async fn evidence(app: &App, turn: &Turn) -> Vec<Value> {
+/// What a report is judged by: the conversation it came from, the server's other reports, and what imp did for the
+/// request that filed it and for the reply it answered, which is often the one that went wrong. All of it is this
+/// server's, and what matters most comes first, since the end is cut when it is too long.
+async fn evidence(app: &App, turn: &Turn, report: &str) -> Vec<(&'static str, Value)> {
     let (channel, request) = (turn.channel.to_string(), turn.request.to_string());
     let mut requests = vec![request.clone()];
     if let Ok(Some(asked)) = app.db().message_in(&turn.searchable(app), &request).await
@@ -1907,14 +1909,17 @@ async fn evidence(app: &App, turn: &Turn) -> Vec<Value> {
     {
         requests.push(reply.reply_to.filter(|_| reply.bot).unwrap_or(replied));
     }
-    let mut traces = Vec::new();
-    for request in requests {
-        match trace(app, turn, &channel, &request).await {
-            Ok(trace) => traces.push(trace),
-            Err(error) => traces.push(json!({ "request": request, "error": error })),
-        }
+    let shown = |found: Result<Value, String>| found.unwrap_or_else(|error| json!({ "error": error }));
+    let mut found = Vec::new();
+    for request in &requests {
+        let around = json!({ "around": request, "limit": 40 });
+        found.push(("The conversation around a request", shown(read(app, turn, &around).await)));
     }
-    traces
+    found.push(("Other reports from this server, newest first", shown(app.db().other_feedback(&turn.guild.to_string(), report).await)));
+    for request in &requests {
+        found.push(("What imp did for a request", shown(trace(app, turn, &channel, request).await)));
+    }
+    found
 }
 
 async fn report_issue(app: &App, turn: &Turn, input: &Value) -> Result<Value, String> {
@@ -1946,7 +1951,7 @@ async fn report_issue(app: &App, turn: &Turn, input: &Value) -> Result<Value, St
     let related_to = existing.filter(|_| !follow_up).map(|id| id.to_string());
     crate::log(json!({ "event": "feedback.saved", "id": id, "request": turn.request, "follow_up": follow_up, "related_to": related_to }));
     if app.config.reports_hook.is_some() {
-        crate::reports::announce(app, &id, follow_up, report, &evidence(app, turn).await).await;
+        crate::reports::announce(app, &id, follow_up, report, &evidence(app, turn, &id).await).await;
     }
     let mut result = json!({ "id": id, "follow_up": follow_up });
     if let Some(related) = related_to {

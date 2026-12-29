@@ -1373,6 +1373,20 @@ impl Db {
         Ok(rows.last().and_then(|rows| rows.first()).map(|row| (text(row, 0), text(row, 1) == "true")))
     }
 
+    /// A server's latest reports besides this one, and how each was dealt with.
+    pub async fn other_feedback(&self, guild: &str, id: &str) -> Result<Value> {
+        let sql = "SELECT id::text, left(text, 500), left(coalesce(resolved, ''), 300), created_at::text FROM feedback
+                   WHERE guild_id = $1 AND id <> $2::bigint ORDER BY feedback.id DESC LIMIT 20";
+        let rows = self.query(SqlAccess::Read, "imp.other_feedback", sql, &[guild, id]).await?;
+        Ok(rows
+            .iter()
+            .map(|row| {
+                let resolved = Some(text(row, 2)).filter(|resolved| !resolved.is_empty());
+                serde_json::json!({ "id": text(row, 0), "text": text(row, 1), "resolved": resolved, "at": number(row, 3).map(crate::text::timestamp) })
+            })
+            .collect())
+    }
+
     pub async fn resolve_feedback(&self, guild: &str, id: i64, channel: &str, reason: &str, now: i64) -> Result<bool> {
         let reason: String = reason.chars().take(ROW_CHARS).collect();
         let rows = self
