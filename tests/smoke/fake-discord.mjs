@@ -1229,6 +1229,7 @@ async function isolation(dispatch) {
   check('each report reaches the maintainer\'s Claude with what imp did, and nothing from another server', reports.length === 2 &&
     reports.every((one) => one.token === 'Bearer fixture') && reports[0].text.includes('walrus report') && reports[1].text.includes('heron report') &&
     reports[1].text.includes(ours.report.id) && !reports[1].text.includes('walrus'))
+  check('and the conversation it came from', reports[0].text.includes('walrus chat') && reports[1].text.includes('heron chat'))
   check('and one that could not be sent is told to the maintainer', sent.some((payload) => payload.content?.includes("couldn't pass it to Claude: HTTP 401")))
 
   const listed = async (home) => {

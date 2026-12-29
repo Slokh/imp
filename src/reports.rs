@@ -41,11 +41,11 @@ impl Hook {
     }
 }
 
-/// Sends a saved report with what imp did for the requests behind it. Each try could start a second
+/// Sends a saved report with what it takes to understand it. Each try could start a second
 /// session, so it tries once; when that fails the maintainer hears it from imp instead.
-pub async fn announce(app: &App, id: &str, follow_up: bool, report: &str, traces: &[Value]) {
+pub async fn announce(app: &App, id: &str, follow_up: bool, report: &str, evidence: &[(&str, Value)]) {
     let Some(hook) = &app.config.reports_hook else { return };
-    let Err(error) = hook.send(&message(id, follow_up, report, traces)).await else { return };
+    let Err(error) = hook.send(&message(id, follow_up, report, evidence)).await else { return };
     crate::log(json!({ "event": "feedback.unsent", "id": id, "error": error }));
     let payload = json!({ "allowed_mentions": { "parse": [] }, "content": format!("Report {id} is saved, but I couldn't pass it to Claude: {error}.") });
     if let Err(error) = app.rest.send_private(app.config.maintainer, &payload).await {
@@ -53,11 +53,11 @@ pub async fn announce(app: &App, id: &str, follow_up: bool, report: &str, traces
     }
 }
 
-fn message(id: &str, follow_up: bool, report: &str, traces: &[Value]) -> String {
+fn message(id: &str, follow_up: bool, report: &str, evidence: &[(&str, Value)]) -> String {
     let kind = if follow_up { "Follow-up to report" } else { "Report" };
-    let mut text = format!("{kind} {id}\n\n{report}\n\nWhat imp did, newest request first:\n");
-    for trace in traces {
-        text.push_str(&format!("{trace}\n"));
+    let mut text = format!("{kind} {id}\n\n{report}\n");
+    for (title, found) in evidence {
+        text.push_str(&format!("\n{title}:\n{found}\n"));
     }
     text.chars().take(TEXT_CHARS).collect()
 }
@@ -76,9 +76,9 @@ mod tests {
     }
 
     #[test]
-    fn the_report_comes_first_and_long_traces_are_cut() {
-        let text = message("7", true, "search is slow", &[json!({ "transcript": "é".repeat(TEXT_CHARS) })]);
-        assert!(text.starts_with("Follow-up to report 7\n\nsearch is slow\n"));
+    fn the_report_comes_first_and_long_evidence_is_cut() {
+        let text = message("7", true, "search is slow", &[("What imp did", json!("é".repeat(TEXT_CHARS)))]);
+        assert!(text.starts_with("Follow-up to report 7\n\nsearch is slow\n\nWhat imp did:\n"));
         assert_eq!(text.chars().count(), TEXT_CHARS);
     }
 }
