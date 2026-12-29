@@ -990,9 +990,11 @@ async function maintain(dispatch, request, alexCookie, published) {
     const answer = await request(api, { cookie, value: { server, action: 'limit', usd } })
     return answer.status === 200 ? JSON.parse(answer.data) : answer.status
   }
+  // The canned replies cost a little too, where the price list can be read.
+  const about = (usd) => Math.abs(usd - 0.875) < 0.01
   const own = (view) => view.known.find(({ id }) => id === '1')
   const limits = JSON.parse((await request(api, { cookie })).data)
-  check('limits start at $1 a server and $10 in all', own(limits).limit === 1 && own(limits).spent === 0.875 && isDeepStrictEqual(limits.limit, { usd: 10, spent: 0.875 }))
+  check('limits start at $1 a server and $10 in all', own(limits).limit === 1 && limits.limit.usd === 10 && about(own(limits).spent) && about(limits.limit.spent))
   check('a limit is an amount, for a server imp knows', await cap('1', -1) === 400 && await cap('1', null) === 400 && await cap('nowhere', 1) === 409)
   const spentReply = () => sent.filter(({ content }) => content?.startsWith("I've reached my spending limit")).length
   const asked = asks.length
