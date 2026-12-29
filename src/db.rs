@@ -119,8 +119,12 @@ const SCHEMA: &[&str] = &[
        seen_at BIGINT NOT NULL,
        emojis TEXT NOT NULL DEFAULT '',
        -- The roster the session was last shown.
-       roster TEXT NOT NULL DEFAULT ''
+       roster TEXT NOT NULL DEFAULT '',
+       -- The reply chain it holds.
+       channel_id TEXT,
+       thread_id TEXT
      )",
+    "ALTER TABLE sessions ADD COLUMN IF NOT EXISTS channel_id TEXT, ADD COLUMN IF NOT EXISTS thread_id TEXT",
     "CREATE TABLE IF NOT EXISTS turns (
        request_id TEXT PRIMARY KEY,
        guild_id TEXT NOT NULL,
@@ -763,10 +767,11 @@ impl Db {
         Ok(rows.first().and_then(|row| number(row, 0)))
     }
 
-    /// Keeps which server a session belongs to, for one that hasn't built a prompt of its own.
-    pub async fn save_session(&self, guild: &str, session: &str) -> Result<()> {
-        const SQL: &str = "INSERT INTO sessions (guild_id, session, seen_at) VALUES ($1, $2, 0) ON CONFLICT (session) DO NOTHING";
-        self.query(SqlAccess::Write, "imp.save_session", SQL, &[guild, session]).await.map(drop)
+    /// Keeps which server and reply chain a session belongs to.
+    pub async fn save_session(&self, session: &str, turn: &PendingTurn) -> Result<()> {
+        const SQL: &str = "INSERT INTO sessions (guild_id, session, seen_at, channel_id, thread_id) VALUES ($1, $2, 0, $3, $4)
+             ON CONFLICT (session) DO UPDATE SET channel_id = excluded.channel_id, thread_id = excluded.thread_id";
+        self.query(SqlAccess::Write, "imp.save_session", SQL, &[&turn.guild_id, session, &turn.channel_id, &turn.thread_id]).await.map(drop)
     }
 
     pub async fn save_seen_at(&self, guild: &str, session: &str, seen_at: i64) -> Result<()> {
@@ -1655,7 +1660,7 @@ impl Db {
 
     /// What imp did for one request in a server, for imp_debug: its turn, the replies it posted, the
     /// session transcript from that request's prompt on, and the log lines that name it.
-    pub async fn trace(&self, guild: &str, request: &str, session_prefix: &str) -> Result<Value> {
+    pub async fn trace(&self, guild: &str, channel: &str, thread: &str, request: &str) -> Result<Value> {
         let turn = self
             .query(
                 SqlAccess::Read,
@@ -1674,10 +1679,7 @@ impl Db {
                 &[request, guild],
             )
             .await?;
-        let mut session = self.query(SqlAccess::Read, "imp.trace_session", TRACE_SESSION, &[session_prefix]).await?;
-        if session.is_empty() {
-            session = self.query(SqlAccess::Read, "imp.trace_holder", TRACE_HOLDER, &[request, guild]).await?;
-        }
+        let session = self.query(SqlAccess::Read, "imp.trace_session", TRACE_SESSION, &[guild, channel, thread]).await?;
         let session = session.first().map(|row| text(row, 0)).unwrap_or_default();
         let transcript =
             if session.is_empty() { Vec::new() } else { self.query(SqlAccess::Read, "imp.trace_transcript", TRACE_TRANSCRIPT, &[&session, request]).await? };
@@ -1685,7 +1687,9 @@ impl Db {
             .query(
                 SqlAccess::Read,
                 "imp.trace_events",
-                "SELECT at::text, event, left(line::text, 600) FROM events WHERE strpos(line::text, $1) > 0 ORDER BY events.at DESC LIMIT 30",
+                // Not who used the Apps menu on it, which only they see.
+                "SELECT at::text, event, left(line::text, 600) FROM events
+                 WHERE strpos(line::text, $1) > 0 AND event NOT IN ('action.used', 'action.filled') ORDER BY events.at DESC LIMIT 30",
                 &[request],
             )
             .await?;
@@ -1765,11 +1769,10 @@ fn is_word(c: char) -> bool {
     c.is_alphanumeric() || c == '_'
 }
 
-/// The newest Claude session of a reply chain found in the server (its id is the chain plus an instructions fingerprint).
-const TRACE_SESSION: &str = "SELECT id FROM nanocode.states WHERE id LIKE $1 AND strpos(id, ':') = 0 ORDER BY ord DESC LIMIT 1";
-/// Otherwise (an OpenRouter session's hashed id): the first session whose prompt held the message.
-const TRACE_HOLDER: &str = r#"SELECT holder FROM nanocode.records
- WHERE holder IN (SELECT session FROM sessions WHERE guild_id = $2) AND strpos(value, 'message_id=\"' || $1 || '\"') > 0 ORDER BY id LIMIT 1"#;
+/// The newest session of the reply chain a request ran in. A message with no turn of its own has none: other sessions
+/// that hold it may be someone's private question about it, or a channel fewer people can read.
+const TRACE_SESSION: &str = "SELECT id FROM nanocode.states WHERE id IN
+   (SELECT session FROM sessions WHERE guild_id = $1 AND channel_id = $2 AND thread_id = $3) ORDER BY ord DESC LIMIT 1";
 /// A session's transcript from the prompt that carried the message on: what imp thought,
 /// the tools it called and what they returned (both backends' record shapes).
 const TRACE_TRANSCRIPT: &str = r#"WITH entries AS (
@@ -2259,6 +2262,14 @@ mod tests {
             assert!(db.read_only(&allowed, "SELECT 1; RESET ROLE").await.is_err());
             let long = db.read_only(&allowed, "SELECT repeat('x', 100000) AS text").await.unwrap();
             assert_eq!(long.rows[0].as_str().map(str::len), Some(ROW_CHARS));
+            // These run a query given as text, which could widen what the rest of the query reads.
+            let widen = "select to_tsvector(set_config(''imp.channels'', ''1001,1002'', true))";
+            for query in [
+                format!("WITH w AS MATERIALIZED (SELECT count(*) AS n FROM ts_stat('{widen}')) SELECT m.content FROM w CROSS JOIN LATERAL (SELECT content FROM messages WHERE w.n >= 0) m"),
+                "WITH w AS MATERIALIZED (SELECT ts_rewrite('a'::tsquery, 'select ''a''::tsquery, set_config(''imp.channels'', ''1001,1002'', true)::tsquery') AS q) SELECT m.content FROM w CROSS JOIN LATERAL (SELECT content FROM messages WHERE w.q IS NOT NULL) m".to_owned(),
+            ] {
+                assert!(db.read_only(&allowed, &query).await.is_err_and(|error| error.ends_with("is not allowed")), "{query}");
+            }
             db.save_message(&message("12", "1002", "visible elsewhere", 12)).await.unwrap();
             let matched = db.read_only(&allowed, "SELECT message_id FROM matching('VISIB')").await.unwrap();
             assert_eq!(matched.rows, [serde_json::json!({ "message_id": "10" })]);

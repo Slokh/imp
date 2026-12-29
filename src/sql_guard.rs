@@ -56,6 +56,9 @@ const BLOCKED_IDENTIFIERS: &[&str] = &[
     "database_to_xml",
     "database_to_xmlschema",
     "database_to_xml_and_xmlschema",
+    // These run a query given as text, which check can't see into.
+    "ts_stat",
+    "ts_rewrite",
     "pg_advisory_lock",
     "pg_try_advisory_lock",
     "pg_advisory_lock_shared",

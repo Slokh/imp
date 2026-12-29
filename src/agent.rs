@@ -852,7 +852,6 @@ impl Agents {
         let session = session_id(channel, &turn.thread_id, model, generation);
         crate::log(json!({ "event": "turn.fresh", "request": turn.request_id, "session": session, "refusal": refusal, "model": model }));
         self.app.place(&session, channel, &turn.thread_id);
-        self.app.db().save_session(&turn.guild_id, &session).await?;
         let retry = PendingTurn { prompt: format!("{}\n{FRESH}", turn.prompt), ..turn.clone() };
         let mut live = None;
         let outcome = self.run((runtime, provider, model), &session, &format!("{}.g{generation}", turn.request_id), &retry, &mut live, running).await;
@@ -875,6 +874,7 @@ impl Agents {
         live: &mut Option<Live>,
         running: &Mutex<Running>,
     ) -> Result<Done, String> {
+        self.app.db().save_session(session, turn).await?;
         let form = menu::form(&turn.request_id);
         let request: Id = menu::answers(&turn.request_id).unwrap_or_default();
         let channel: Id = turn.channel_id.parse().unwrap_or_default();

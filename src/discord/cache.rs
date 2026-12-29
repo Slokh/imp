@@ -385,9 +385,7 @@ impl Cache {
     /// Catalogs cannot infer private thread membership from parent permissions.
     pub fn can_discover(&self, guild: &Guild, channel_id: Id, user: Id, live_roles: Option<&[Id]>) -> bool {
         let Some(channel) = guild.channels.get(&channel_id) else { return false };
-        if channel.kind == ChannelType::PrivateThread
-            || (is_thread(channel.kind) && !channel.parent_id.is_some_and(|id| guild.channels.contains_key(&id.get())))
-        {
+        if channel.kind == ChannelType::PrivateThread {
             return false;
         }
         match live_roles {
@@ -398,7 +396,12 @@ impl Cache {
 
     fn with_roles(guild: &Guild, channel_id: Id, user_id: Id, user_roles: &[Id], wanted: Permissions) -> bool {
         let Some(channel) = guild.channels.get(&channel_id) else { return false };
-        let base = channel.parent_id.filter(|_| is_thread(channel.kind)).and_then(|parent| guild.channels.get(&parent.get())).unwrap_or(channel);
+        // A thread is as open as its channel, so once that is deleted nobody can be said to read it.
+        let base = match is_thread(channel.kind) {
+            true => channel.parent_id.and_then(|parent| guild.channels.get(&parent.get())),
+            false => Some(channel),
+        };
+        let Some(base) = base else { return false };
 
         let everyone = guild.roles.get(&guild.id).map_or(Permissions::empty(), |role| role.permissions);
         let roles: Vec<(TwilightId<RoleMarker>, Permissions)> =
@@ -407,7 +410,9 @@ impl Cache {
         // The calculator drops every text permission from a voice channel, so its chat is worked out as
         // a kind that keeps them all. Discord shows that chat only to people who can connect.
         let (kind, wanted) = match base.kind {
-            ChannelType::GuildVoice | ChannelType::GuildStageVoice => (ChannelType::GuildCategory, wanted | Permissions::CONNECT),
+            ChannelType::GuildVoice | ChannelType::GuildStageVoice if wanted != Permissions::VIEW_CHANNEL => {
+                (ChannelType::GuildCategory, wanted | Permissions::CONNECT)
+            }
             kind => (kind, wanted),
         };
         PermissionCalculator::new(TwilightId::<GuildMarker>::new(guild.id), TwilightId::<UserMarker>::new(user_id), everyone, &roles)
@@ -426,34 +431,11 @@ impl Cache {
     /// member list is still loading and the audience can't be known yet.
     pub fn searchable(&self, from: Id) -> Option<Readable> {
         let Some(guild) = self.guild_of(from) else { return Some(Readable::only(None, from)) };
-        if !guild.members_ready {
-            return None;
+        let audience = self.audience(guild, from)?;
+        // Nobody seems to see a channel deleted while imp answers in it, which doesn't open the others.
+        if audience.is_empty() {
+            return Some(Readable::only(Some(guild), from));
         }
-        // Members with the same roles read the same channels, unless a channel names
-        // them in an overwrite or they own the server, so one of each role set will do.
-        let personal: HashSet<Id> = guild
-            .channels
-            .values()
-            .flat_map(|channel| channel.permission_overwrites.iter().flatten())
-            .filter(|overwrite| overwrite.kind == PermissionOverwriteType::Member)
-            .map(|overwrite| overwrite.id.get())
-            .collect();
-        let mut role_sets = HashSet::new();
-        let audience: Vec<Id> = guild
-            .members
-            .iter()
-            .filter(|(id, person)| {
-                if **id == guild.owner || personal.contains(*id) {
-                    return true;
-                }
-                let mut roles = person.roles.clone();
-                roles.sort_unstable();
-                role_sets.insert(roles)
-            })
-            .map(|(id, _)| *id)
-            .filter(|member| self.can_read(guild, from, *member))
-            .collect();
-
         let mut ids = vec![from.to_string()];
         for channel in guild.channels.values() {
             let id = channel.id.get();
@@ -465,6 +447,45 @@ impl Cache {
             }
         }
         Some(Readable { guild: guild.id.to_string(), channels: ids })
+    }
+
+    /// Whether everyone who sees `from` can see that `channel` exists.
+    pub fn shows(&self, from: Id, channel: Id) -> bool {
+        let Some(guild) = self.guild_of(from) else { return false };
+        let audience = self.audience(guild, from).unwrap_or_default();
+        from == channel || (!audience.is_empty() && audience.iter().all(|member| self.allows(guild, channel, *member, Permissions::VIEW_CHANNEL)))
+    }
+
+    /// Who sees what imp posts in a channel, or None while the member list is still loading. That takes no permission to
+    /// read its history: new messages reach everyone who sees the channel.
+    fn audience(&self, guild: &Guild, from: Id) -> Option<Vec<Id>> {
+        if !guild.members_ready {
+            return None;
+        }
+        // A voice channel's chat shows only to people who can connect.
+        let sees = match guild.channels.get(&from).map(|channel| channel.kind) {
+            Some(ChannelType::GuildVoice | ChannelType::GuildStageVoice) => Permissions::VIEW_CHANNEL | Permissions::CONNECT,
+            _ => Permissions::VIEW_CHANNEL,
+        };
+        // Members with the same roles read the same channels, unless a channel names
+        // them in an overwrite or they own the server, so one of each role set will do.
+        let personal: HashSet<Id> = guild
+            .channels
+            .values()
+            .flat_map(|channel| channel.permission_overwrites.iter().flatten())
+            .filter(|overwrite| overwrite.kind == PermissionOverwriteType::Member)
+            .map(|overwrite| overwrite.id.get())
+            .collect();
+        let mut role_sets = HashSet::new();
+        let members = guild.members.iter().filter(|(id, person)| {
+            if **id == guild.owner || personal.contains(*id) {
+                return true;
+            }
+            let mut roles = person.roles.clone();
+            roles.sort_unstable();
+            role_sets.insert(roles)
+        });
+        Some(members.map(|(id, _)| *id).filter(|member| self.allows(guild, from, *member, sees)).collect())
     }
 
     /// Channels imp can read that hold threads (text, announcement, forum and media).
@@ -923,5 +944,36 @@ mod tests {
         let cache = cache(true);
         assert_eq!(sorted(cache.searchable(GENERAL)), Some(vec![GENERAL.to_string()]));
         assert_eq!(sorted(cache.searchable(MODS)), Some(vec![GENERAL.to_string(), MODS.to_string()]));
+    }
+
+    #[test]
+    fn a_deleted_channels_threads_are_open_to_nobody() {
+        const THREAD: Id = 12;
+        let mut cache = cache(true);
+        let thread = json!({ "id": THREAD.to_string(), "type": 11, "name": "plans", "guild_id": GUILD.to_string(), "parent_id": MODS.to_string() });
+        cache.put_any(&serde_json::from_value(thread).unwrap());
+        assert!(cache.searchable(MODS).unwrap().contains("12") && !cache.searchable(GENERAL).unwrap().contains("12"));
+        cache.remove_channel(MODS);
+        assert!(!cache.searchable(GENERAL).unwrap().contains("12"));
+        assert_eq!(sorted(cache.searchable(THREAD)), Some(vec![THREAD.to_string()]));
+    }
+
+    #[test]
+    fn a_channel_shows_where_everyone_can_see_it() {
+        let cache = cache(true);
+        assert!(cache.shows(MODS, GENERAL) && cache.shows(MODS, MODS) && !cache.shows(GENERAL, MODS) && !cache.shows(GENERAL, 404));
+        assert!(!self::cache(false).shows(MODS, GENERAL));
+    }
+
+    #[test]
+    fn a_reply_is_seen_by_people_who_cannot_read_the_channels_history() {
+        let mut cache = cache(true);
+        let guild = cache.guilds.get_mut(&GUILD).unwrap();
+        guild.roles.insert(GUILD, role(GUILD, Permissions::VIEW_CHANNEL));
+        guild.roles.insert(MOD_ROLE, role(MOD_ROLE, READABLE));
+        assert_eq!(sorted(cache.searchable(GENERAL)), Some(vec![GENERAL.to_string()]));
+        // Nor may a channel whose history nobody can read draw on everything.
+        cache.guilds.get_mut(&GUILD).unwrap().roles.insert(MOD_ROLE, role(MOD_ROLE, Permissions::empty()));
+        assert_eq!(sorted(cache.searchable(GENERAL)), Some(vec![GENERAL.to_string()]));
     }
 }
