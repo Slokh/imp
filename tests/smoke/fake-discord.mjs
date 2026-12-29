@@ -80,6 +80,7 @@ const nonces = new Map()
 const deferred = []
 // Discord makes the Activity's launch command itself, and refuses an update without it.
 const commands = [{ id: '901', name: 'launch', type: 4, handler: 2 }]
+let application = {}
 const events = new Map()
 let fixtureAvatar = null
 let fixtureBlockedMember = false
@@ -177,6 +178,10 @@ const server = http.createServer((request, response) => {
       if (!sent.some((command) => command.type === 4)) return json(response, { code: 50240 }, 400)
       commands.splice(0, commands.length, ...sent)
       return json(response, commands)
+    }
+    if (request.method === 'PATCH' && url === '/applications/@me') {
+      application = { ...application, ...JSON.parse(body) }
+      return json(response, application)
     }
     if (url.startsWith('/webhooks/900/token')) {
       deferred.push({ first: request.method === 'PATCH', ...JSON.parse(body) })
@@ -1310,6 +1315,9 @@ async function gate() {
     past.push(said)
     return said
   }
+  await until(() => application.integration_types_config, 10_000)
+  const { scopes, permissions } = application.integration_types_config[0].oauth2_install_params
+  check('Add App in Discord asks for the bot too', scopes.includes('bot') && permissions === '580817084599360')
   for (let index = 0; index < 150; index++) say('20', day + index * day / 2, 'recent ' + index)
   for (let index = 0; index < 10; index++) say('20', (100 + index) * day, 'ancient ' + index)
   for (const [id, ago, content] of [['26', 5.2 * day, 'recent thread'], ['27', 200 * day, 'ancient thread']]) {

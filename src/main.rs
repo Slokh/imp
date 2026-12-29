@@ -217,6 +217,9 @@ async fn run() -> Result<(), String> {
                     if let Err(error) = commands_app.rest.register_commands(application, &actions::commands()).await {
                         log(json!({ "event": "commands.unregistered", "error": error.to_string() }));
                     }
+                    if let Err(error) = commands_app.rest.set_application(&actions::install()).await {
+                        log(json!({ "event": "install.unset", "error": error.to_string() }));
+                    }
                 });
                 nanocode_executor::spawn(async move {
                     match emojis_app.rest.application_emojis(application).await {

@@ -77,6 +77,8 @@ The maintainer is `IMP_MAINTAINER` (a Discord user ID), in every server. A serve
    https://discord.com/oauth2/authorize?client_id=<APPLICATION_ID>&scope=bot&permissions=580817084599360
    ```
 
+   Once imp has connected, **Add App** on its Discord profile asks for the same.
+
 3. Copy `.env.example` to `.env` and set `DISCORD_TOKEN`, `IMP_MAINTAINER` (your Discord user ID; share a server with imp so it can message you) and `POSTGRES_PASSWORD` (or `DATABASE_URL` outside Docker). Then set a key for the main model: `ANTHROPIC_API_KEY` for the default, Claude, or `GEMINI_API_KEY`, `OPENAI_API_KEY` or `OPENROUTER_API_KEY` with `IMP_MODEL` set to a model it runs. An OpenRouter key alone also runs the default; a Gemini or OpenRouter key also turns on image generation. Outside Docker, imp's database user needs no superuser rights, only to own its database and to create one role (`imp_reader`) on first start: `CREATE ROLE imp LOGIN CREATEROLE PASSWORD '…'; CREATE DATABASE imp OWNER imp;`, as `postgres-init.sh` does for Docker Compose.
 
 ## Run
@@ -180,6 +182,52 @@ CI reconciles the Cloudflare tunnel, ingress rules and proxied apex/wildcard CNA
 The Watch workflow checks [/health](https://imp.house/health) from outside the host, about every 15 minutes. It fails when imp is down or has lost Discord or its database. The workflow then opens an issue assigned to the repository's owner and closes it once imp is back, so each outage sends one GitHub notification.
 
 `scripts/prod.sh`, `scripts/debug.sh` and `scripts/revise.sh` need `IMP_NAMESPACE` in the environment (`IMP_INSTANCE` is optional; without it they look the host up by tag).
+
+### Restore the database
+
+AWS Backup snapshots the Postgres disk daily at 07:00 UTC and keeps each snapshot for 14 days, so a restore can lose about a day. On December 29, 2026 a nightly snapshot was restored onto a temporary machine with these steps: Postgres answered in just over two minutes, every table could be read, and its messages and turns matched production's up to the snapshot. Starting imp on a restored disk, and swapping one into production, haven't been tried.
+
+Never boot from a snapshot or start imp on the copy: it would answer Discord as a second imp. Attach the snapshot as a second disk on a clean machine that accepts no connections, and start only Postgres.
+
+```bash
+# The newest snapshot of the Postgres disk
+aws ec2 describe-snapshots --owner-ids self --filters Name=volume-id,Values=<postgres-volume> Name=status,Values=completed \
+  --query 'sort_by(Snapshots,&StartTime)[-1].[SnapshotId,StartTime]' --output text
+# A security group with no way in, and only HTTPS out
+aws ec2 create-security-group --group-name imp-restore-test --description "imp restore test, temporary" --vpc-id <vpc>
+aws ec2 authorize-security-group-egress --group-id <group> --ip-permissions 'IpProtocol=tcp,FromPort=443,ToPort=443,IpRanges=[{CidrIp=0.0.0.0/0}]'
+aws ec2 revoke-security-group-egress --group-id <group> --ip-permissions 'IpProtocol=-1,IpRanges=[{CidrIp=0.0.0.0/0}]'
+# A clean Amazon Linux 2023 x86_64 machine; terminating it deletes both disks
+aws ec2 run-instances --image-id <al2023-ami> --instance-type t3a.medium --subnet-id <subnet> --security-group-ids <group> \
+  --instance-initiated-shutdown-behavior terminate --metadata-options HttpTokens=required,HttpEndpoint=enabled \
+  --block-device-mappings '[{"DeviceName":"/dev/xvda","Ebs":{"VolumeType":"gp3","Encrypted":true,"DeleteOnTermination":true}},{"DeviceName":"/dev/sdf","Ebs":{"SnapshotId":"<snapshot>","VolumeType":"gp3","Encrypted":true,"DeleteOnTermination":true}}]' \
+  --user-data file://userdata.sh
+```
+
+`userdata.sh` runs as root and prints to the serial console. Print only counts and times there:
+
+```bash
+#!/bin/bash
+exec >/dev/console 2>&1
+shutdown -h +90   # removes the machine even if you forget
+mkdir -p /restore && mount -t ext4 -o nosuid,nodev,noexec /dev/disk/by-uuid/<filesystem-uuid> /restore
+dnf install -y -q docker && systemctl start docker
+docker run -d --name pg --network none -e PGDATA=/var/lib/postgresql/data/pgdata -v /restore/imp:/var/lib/postgresql/data postgres:17-alpine
+until docker exec pg pg_isready -q -U postgres; do sleep 1; done
+docker exec pg psql -U postgres -d imp -c 'select count(*), max(created_at) from imp.messages'
+docker exec pg sh -c 'pg_dump -U postgres -d imp > /dev/null' && echo dump ok
+docker exec pg pg_amcheck -U postgres -d imp --install-missing --heapallindexed && echo amcheck ok
+docker stop -t 60 pg
+```
+
+Read the results, then remove the machine and, once it has terminated, its security group:
+
+```bash
+aws ec2 get-console-output --instance-id <instance> --latest --query Output --output text
+aws ec2 terminate-instances --instance-ids <instance>
+aws ec2 wait instance-terminated --instance-ids <instance>
+aws ec2 delete-security-group --group-id <group>
+```
 
 ## Development
 
