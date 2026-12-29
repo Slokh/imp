@@ -1504,7 +1504,7 @@ async fn own_message(app: &App, turn: &Turn, input: &Value) -> Result<Value, Str
         Some("delete") => app.rest.delete(channel, message).await.map_err(|error| error.to_string())?,
         Some("edit") => {
             let content = string(input, "text").ok_or("text is required to edit")?;
-            let content = crate::agent::fix_links(app, &turn.guild.to_string(), &text::strip_prompt_tags(content)).await;
+            let content = crate::agent::fix_links(app, &turn.guild.to_string(), &crate::math::plain(&text::strip_prompt_tags(content))).await;
             app.rest.rewrite(channel, message, &content).await.map_err(|error| error.to_string())?;
         }
         _ => return Err("action must be edit, delete or forward".into()),
