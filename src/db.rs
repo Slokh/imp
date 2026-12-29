@@ -365,7 +365,7 @@ pub struct Schedule {
     pub on_message: Option<OnMessage>,
 }
 
-/// What a message trigger waits for: a message in a channel, from someone, containing some text or with a kind of file.
+/// What a message trigger waits for: a message in a channel, from someone, containing some text, or sharing a kind of file or a link to a site.
 #[derive(Clone, Debug, PartialEq, serde::Deserialize, serde::Serialize)]
 pub struct OnMessage {
     pub channel_id: String,
@@ -376,6 +376,9 @@ pub struct OnMessage {
     /// File name endings, lowercase and without the dot: one of the message's files has one.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub files: Vec<String>,
+    /// Sites, such as printables.com: the message links to one. With files too, either will do.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub links: Vec<String>,
     /// Reactions to add to each matching message, with no turn: votes on what people post.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub react: Vec<String>,
@@ -383,23 +386,32 @@ pub struct OnMessage {
 
 impl OnMessage {
     pub fn narrow(&self) -> bool {
-        self.from.is_some() || self.contains.is_some() || !self.files.is_empty()
+        self.from.is_some() || self.contains.is_some() || self.shares()
     }
 
-    /// Whether to add its reactions. One for a whole channel leaves out the talk: replies, and what's said to imp.
-    pub fn reacts(&self, message: &Message, addressed: bool) -> bool {
-        self.matches(message) && (self.narrow() || !(addressed || message.reply_to.is_some()))
+    fn shares(&self) -> bool {
+        !self.files.is_empty() || !self.links.is_empty()
     }
 
     pub fn matches(&self, message: &Message) -> bool {
         message.channel_id == self.channel_id
             && self.from.as_ref().is_none_or(|from| *from == message.author_id)
             && self.contains.as_ref().is_none_or(|text| message.content.to_lowercase().contains(&text.to_lowercase()))
-            && (self.files.is_empty()
-                || message.attachments.iter().any(|file| {
-                    let name = file.name.to_lowercase();
-                    self.files.iter().any(|ending| name.strip_suffix(ending.as_str()).is_some_and(|stem| stem.ends_with('.')))
-                }))
+            && (!self.shares() || self.has_file(message) || self.has_link(message))
+    }
+
+    fn has_file(&self, message: &Message) -> bool {
+        message.attachments.iter().any(|file| {
+            let name = file.name.to_lowercase();
+            self.files.iter().any(|ending| name.strip_suffix(ending.as_str()).is_some_and(|stem| stem.ends_with('.')))
+        })
+    }
+
+    fn has_link(&self, message: &Message) -> bool {
+        let words = message.content.split(|c: char| c.is_whitespace() || "<>()[]\"".contains(c));
+        words
+            .filter_map(crate::web::page_url)
+            .any(|(_, host)| self.links.iter().any(|site| host.strip_suffix(site.as_str()).is_some_and(|rest| rest.is_empty() || rest.ends_with('.'))))
     }
 }
 
@@ -1901,6 +1913,7 @@ mod trigger_tests {
             from: from.map(Into::into),
             contains: contains.map(Into::into),
             files: Vec::new(),
+            links: Vec::new(),
             react: Vec::new(),
         };
         assert!(on(Some("7"), None).matches(&message));
@@ -1916,11 +1929,20 @@ mod trigger_tests {
         }
         assert!(!prints.matches(&message));
 
-        let reply = Message { reply_to: Some("8".into()), ..file("a.stl") };
-        assert!(prints.reacts(&reply, true));
-        assert!(on(None, None).reacts(&message, false));
-        assert!(!on(None, None).reacts(&message, true));
-        assert!(!on(None, None).reacts(&reply, false));
+        let shared = OnMessage { links: vec!["printables.com".into()], ..prints };
+        let said = |content: &str| Message { content: content.into(), ..message.clone() };
+        assert!(shared.matches(&file("a.stl")));
+        for (content, matched) in [
+            ("this one https://www.Printables.com/model/1-dragon", true),
+            ("[dragon](https://printables.com/model/1)", true),
+            ("<https://printables.com>", true),
+            ("https://notprintables.com/model/1", false),
+            ("https://example.com/printables.com", false),
+            ("printables.com is good", false),
+            ("i want a 3d printer now", false),
+        ] {
+            assert_eq!(shared.matches(&said(content)), matched, "{content}");
+        }
     }
 }
 

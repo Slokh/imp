@@ -268,7 +268,7 @@ fn output(found: Found, page: Option<String>) -> ToolOutput {
     ToolOutput::json(&json!({ "answer": found.answer.trim(), "sources": sources }))
 }
 
-fn domain(value: &str) -> Option<String> {
+pub fn domain(value: &str) -> Option<String> {
     let value = value.trim().trim_start_matches("https://").trim_start_matches("http://");
     let host = value.split('/').next().unwrap_or_default().to_ascii_lowercase();
     (!host.is_empty() && host.len() <= 253 && host.contains('.') && host.chars().all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-')).then_some(host)

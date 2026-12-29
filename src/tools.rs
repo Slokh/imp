@@ -559,7 +559,8 @@ fn definitions() -> Vec<(&'static str, &'static str, Value)> {
                             "from": { "type": "string", "description": "Only messages from this person (name, @mention or user id)." },
                             "contains": { "type": "string", "description": "Only messages containing this text (case-insensitive)." },
                             "files": { "type": "array", "items": { "type": "string" }, "maxItems": 20, "description": "Only messages with a file of one of these types, such as [\"stl\", \"3mf\"]." },
-                            "react": { "type": "array", "items": { "type": "string" }, "maxItems": 5, "description": "Add these emojis to every matching message, with no turn, no prompt and no cooldown, until cancelled or expires_in_days. For votes on what people post, such as a queue. With no from, contains or files it covers every post in the channel except replies and messages to you." },
+                            "links": { "type": "array", "items": { "type": "string" }, "maxItems": 20, "description": "Only messages linking to one of these sites, such as [\"printables.com\", \"makerworld.com\"]. With files too, either is enough." },
+                            "react": { "type": "array", "items": { "type": "string" }, "maxItems": 5, "description": "Add these emojis to every matching message, with no turn, no prompt and no cooldown, until cancelled or expires_in_days. For votes on what people post, such as a queue. Pick files and links that only real entries have, so chat in the channel is left alone; anyone can put a text-only idea up by adding the emoji themselves." },
                         },
                     },
                     "before_poll_ends": { "type": "string", "description": "For create, instead of at: a poll's message id or link; runs when it closes, or before_minutes before." },
@@ -2065,10 +2066,15 @@ fn message_trigger(app: &App, turn: &Turn, on: &Value) -> Result<crate::db::OnMe
         given.take(most).map(str::to_owned).collect()
     };
     let files = list("files", 20).iter().map(|ending| ending.trim_start_matches(['*', '.']).to_lowercase()).filter(|ending| !ending.is_empty()).collect();
+    let mut links = Vec::new();
+    for site in list("links", 20) {
+        let host = crate::web::domain(&site).ok_or_else(|| format!("{site} is not a site, such as printables.com"))?;
+        links.push(host.strip_prefix("www.").unwrap_or(&host).to_owned());
+    }
     let contains = on["contains"].as_str().map(str::trim).filter(|text| !text.is_empty()).map(|text| text.chars().take(100).collect());
-    let on = crate::db::OnMessage { channel_id, from, contains, files, react: list("react", 5) };
-    if !on.narrow() && on.react.is_empty() {
-        return Err("on_message needs from, contains or files, or it would fire on every message".into());
+    let on = crate::db::OnMessage { channel_id, from, contains, files, links, react: list("react", 5) };
+    if !on.narrow() {
+        return Err("on_message needs from, contains, files or links, or it would fire on every message".into());
     }
     Ok(on)
 }
