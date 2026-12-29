@@ -7,8 +7,6 @@ pub const SCHEMA: &[&str] = &[
     "CREATE TABLE IF NOT EXISTS imprint_servers (
         guild TEXT PRIMARY KEY, subdomain TEXT NOT NULL UNIQUE
     )",
-    // What earlier versions counted publishes in.
-    "ALTER TABLE imprint_servers DROP COLUMN IF EXISTS day, DROP COLUMN IF EXISTS published",
     // The subdomain is the server's id: random, so it says nothing of the server, and never changed. The vanity is the name its admins picked.
     "ALTER TABLE imprint_servers ALTER COLUMN subdomain SET DEFAULT 's-' || left(replace(gen_random_uuid()::text, '-', ''), 16), ADD COLUMN IF NOT EXISTS vanity TEXT UNIQUE",
     "CREATE TABLE IF NOT EXISTS imprints (
