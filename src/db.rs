@@ -162,8 +162,16 @@ const SCHEMA: &[&str] = &[
     // The role whose members are imp's admins there, besides whoever runs the server (App::admin).
     "ALTER TABLE servers ADD COLUMN IF NOT EXISTS admin_role TEXT NOT NULL DEFAULT ''",
     // What imp may spend there in a day (UTC), in USD, and in every server together (Db::left_today).
-    "ALTER TABLE servers ADD COLUMN IF NOT EXISTS day_usd DOUBLE PRECISION NOT NULL DEFAULT 1",
-    "INSERT INTO settings (key, value) VALUES ('day_usd', '10') ON CONFLICT DO NOTHING",
+    "ALTER TABLE servers ADD COLUMN IF NOT EXISTS day_usd DOUBLE PRECISION NOT NULL DEFAULT 10",
+    "INSERT INTO settings (key, value) VALUES ('day_usd', '50') ON CONFLICT DO NOTHING",
+    // They began at $1 and $10. Raises those once, and leaves what the maintainer has changed.
+    "DO $$ BEGIN
+       IF (SELECT column_default FROM information_schema.columns WHERE table_schema = current_schema() AND table_name = 'servers' AND column_name = 'day_usd') = '1' THEN
+         UPDATE servers SET day_usd = 10 WHERE day_usd = 1;
+         UPDATE settings SET value = '50' WHERE key = 'day_usd' AND value = '10';
+         ALTER TABLE servers ALTER COLUMN day_usd SET DEFAULT 10;
+       END IF;
+     END $$",
     // discord.messages exposes sent_at as this expression, so discord_sql's time filters need indexes on it.
     "CREATE INDEX IF NOT EXISTS messages_author_sent ON messages (author_id, (to_timestamp(created_at / 1000.0)))",
     "CREATE INDEX IF NOT EXISTS messages_sent ON messages ((to_timestamp(created_at / 1000.0)))",
@@ -1970,10 +1978,10 @@ mod tests {
         let sum = db.query(SqlAccess::Read, "test.sum", "SELECT sum(usd)::text FROM spend WHERE at >= 86400000", &[]).await.unwrap();
         let sum: f64 = text(&sum[0], 0).parse().unwrap();
         db.save_day_limit("g1", sum + 0.5).await.unwrap();
-        assert_eq!(left(86_400_500).await, [0.5, 1.0]);
+        assert_eq!(left(86_400_500).await, [0.5, 10.0]);
         db.save_day_limit("", sum + 0.25).await.unwrap();
         assert_eq!(left(86_400_500).await, [0.25, 0.25]);
-        assert_eq!(left(2 * 86_400_000).await[1], 1.0, "a new day starts from nothing");
+        assert_eq!(left(2 * 86_400_000).await[1], ((sum + 0.25) * 1e4).round() / 1e4, "a new day starts from nothing");
         assert!(!db.save_day_limit("nowhere", 1.0).await.unwrap());
 
         let total = "SELECT round(sum(usd)::numeric, 4)::text, count(*)::text FROM spend";
