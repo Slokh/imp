@@ -89,26 +89,32 @@ async fn visible(app: &App, guild: Id, user: Id, roles: &[Id]) -> Result<Option<
 }
 
 // The library token keeps Discord OAuth credentials out of subsequent API requests. It lasts as long as an
-// Imprint's grant, so there is a home to return to; every use rechecks the live Activity and the member's channels.
-pub(super) fn token(imprints: &Imprints, user: Id, instance: &str, now: i64) -> String {
-    imprints.sign(CONTEXT, &format!("{user}.{instance}"), now + GRANT_SECONDS)
+// Imprint's grant, so there is a home to return to; every use rechecks that the live Activity is in the token's server,
+// and the member's channels.
+pub(super) fn token(imprints: &Imprints, user: Id, guild: Id, instance: &str, now: i64) -> String {
+    imprints.sign(CONTEXT, &format!("{user}.{guild}.{instance}"), now + GRANT_SECONDS)
 }
 
-fn user(imprints: &Imprints, token: &str, instance: &str, now: i64) -> Option<Id> {
-    let (user, bound) = imprints.verify(CONTEXT, token, now)?.split_once('.')?;
-    (bound == instance).then(|| user.parse().ok())?
+/// The user and server of a token, when it is for this instance.
+fn verify(imprints: &Imprints, token: &str, instance: &str, now: i64) -> Option<(Id, Id)> {
+    let (user, rest) = imprints.verify(CONTEXT, token, now)?.split_once('.')?;
+    let (guild, bound) = rest.split_once('.')?;
+    (bound == instance).then_some((user.parse().ok()?, guild.parse().ok()?))
 }
 
-pub(super) async fn request(app: &App, imprints: &Imprints, application: Id, guild: Id, body: Incoming) -> Result<Reply, String> {
+pub(super) async fn request(app: &App, imprints: &Imprints, application: Id, body: Incoming) -> Result<Reply, String> {
     let Ok(input) = read_json::<Input>(body).await else {
         return Ok(failure(Status::BAD_REQUEST, "Invalid library request."));
     };
     if !share::valid_instance(&input.instance) || input.imprint.as_deref().is_some_and(|id| !imprint_id(id)) {
         return Ok(failure(Status::BAD_REQUEST, "Invalid library request."));
     }
-    let Some(user) = user(imprints, &input.token, &input.instance, now() / 1000) else {
+    let Some((user, guild)) = verify(imprints, &input.token, &input.instance, now() / 1000) else {
         return Ok(failure(Status::UNAUTHORIZED, "Reopen the library in Discord."));
     };
+    if !app.active(guild) {
+        return Ok(missing());
+    }
     let (instance, member) = timeout(TIMEOUT, join(app.rest.activity_instance(application, &input.instance), app.rest.member(guild, user)))
         .await
         .map_err(|_| "Discord is taking too long. Try again.")?;

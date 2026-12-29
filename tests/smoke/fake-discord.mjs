@@ -83,6 +83,8 @@ const commands = [{ id: '901', name: 'launch', type: 4, handler: 2 }]
 let application = {}
 const events = new Map()
 let fixtureAvatar = null
+// The modes that open Activities.
+const launches = mode === 'activity' || mode === 'isolation'
 let fixtureBlockedMember = false
 let fixtureExchanges = 0
 let fixtureIdentities = 0
@@ -91,7 +93,7 @@ const server = http.createServer((request, response) => {
   request.on('data', (chunk) => (body += chunk))
   request.on('end', () => {
     const url = request.url ?? ''
-    if (mode === 'activity' && request.method === 'POST' && url === '/oauth2/token') {
+    if (launches && request.method === 'POST' && url === '/oauth2/token') {
       fixtureExchanges++
       const form = new URLSearchParams(body)
       const code = form.get('code')
@@ -106,19 +108,20 @@ const server = http.createServer((request, response) => {
       }
       return json(response, { access_token: 'fixture-' + code.split('-').at(-1) })
     }
-    if (mode === 'activity' && url === '/users/@me') {
+    if (launches && url === '/users/@me') {
       fixtureIdentities++
-      const id = { 'Bearer fixture-alex': '102', 'Bearer fixture-sam': '101', 'Bearer fixture-visitor': '777', 'Bearer fixture-owner': '999' }[request.headers.authorization]
+      const id = { 'Bearer fixture-alex': '102', 'Bearer fixture-sam': '101', 'Bearer fixture-kim': '103', 'Bearer fixture-visitor': '777', 'Bearer fixture-owner': '999' }[request.headers.authorization]
       if (id) return json(response, { id, username: 'player', global_name: 'Player', avatar: id === '102' ? fixtureAvatar : null })
       response.writeHead(401)
       return response.end('{}')
     }
-    if (mode === 'activity' && url.startsWith('/applications/900/activity-instances/')) {
+    if (launches && url.startsWith('/applications/900/activity-instances/')) {
       const instance = url.split('/').at(-1)
       const location = {
         'i-current': { kind: 'gc', guild_id: '1', channel_id: '10', users: ['101', '102'] },
         'i-other-player': { kind: 'gc', guild_id: '1', channel_id: '10', users: ['101'] },
         'i-wrong-server': { kind: 'gc', guild_id: '2', channel_id: '10', users: ['102'] },
+        'i-second': { kind: 'gc', guild_id: '2', channel_id: '20', users: ['102', '103'] },
         'i-readonly': { kind: 'gc', guild_id: '1', channel_id: '13', users: ['102'] },
       }[instance]
       if (!location) return (response.writeHead(404), response.end('{}'))
@@ -129,6 +132,11 @@ const server = http.createServer((request, response) => {
       if (user && !fixtureBlockedMember) return json(response, { ...member(user, user.id === '101' ? ['5'] : []), user: { ...user, username: 'player', avatar: user.id === '102' ? fixtureAvatar : null }, nick: 'Toy Player' })
       response.writeHead(404)
       return response.end('{}')
+    }
+    const asked = mode === 'isolation' && url.match(/^\/guilds\/(\d+)\/members\/(\d+)$/)
+    if (asked) {
+      const found = guilds.find((one) => one.id === asked[1])?.members.find((one) => one.user.id === asked[2])
+      return found ? json(response, found) : (response.writeHead(404), response.end('{}'))
     }
     if (request.method === 'GET' && url === '/files/notes.txt') {
       response.writeHead(200, { 'content-type': 'text/plain' })
@@ -526,21 +534,21 @@ const confirm = async (asked, user) => {
   return edits.slice(before).find((edit) => edit.id === payload.id).content
 }
 
-async function activity(dispatch) {
-  const web = 'https://open.imp.house', discord = 'https://900.discordsays.com'
-  const check = (what, held) => { out({ check: what, held }); if (!held) process.exit(1) }
-  const request = (path, { origin = web, grant, value, cookie, host = 'open.imp.house' } = {}) => new Promise((resolve, reject) => {
-    const req = http.request({
-      hostname: '127.0.0.1', port: Number(process.env.IMP_WEB_PORT || 7980), path, method: value ? 'POST' : 'GET',
-      headers: { host, origin, ...(cookie ? { cookie } : {}), ...(grant ? { authorization: 'Bearer ' + grant } : {}), ...(value ? { 'content-type': 'application/json' } : {}) },
-    }, (res) => {
-      let data = ''
-      res.on('data', chunk => data += chunk)
-      res.on('end', () => resolve({ status: res.statusCode, headers: res.headers, data }))
-    })
-    req.on('error', reject)
-    req.end(value ? JSON.stringify(value) : undefined)
+const web = 'https://open.imp.house', discord = 'https://900.discordsays.com'
+const request = (path, { origin = web, grant, value, cookie, host = 'open.imp.house' } = {}) => new Promise((resolve, reject) => {
+  const req = http.request({
+    hostname: '127.0.0.1', port: Number(process.env.IMP_WEB_PORT || 7980), path, method: value ? 'POST' : 'GET',
+    headers: { host, origin, ...(cookie ? { cookie } : {}), ...(grant ? { authorization: 'Bearer ' + grant } : {}), ...(value ? { 'content-type': 'application/json' } : {}) },
+  }, (res) => {
+    let data = ''
+    res.on('data', chunk => data += chunk)
+    res.on('end', () => resolve({ status: res.statusCode, headers: res.headers, data }))
   })
+  req.on('error', reject)
+  req.end(value ? JSON.stringify(value) : undefined)
+})
+async function activity(dispatch) {
+  const check = (what, held) => { out({ check: what, held }); if (!held) process.exit(1) }
   const open = await request('/')
   check('the launcher is embeddable by Discord only, and the apex by nobody', open.status === 200 &&
     open.data.includes('<title>imp</title>') && open.headers['content-security-policy'].includes('frame-ancestors https://discord.com') &&
@@ -568,7 +576,7 @@ async function activity(dispatch) {
   const [openWeb, ...extras] = basic.components[0].components
   const plain = new URL(openWeb.url)
   const plainPage = await request(plain.pathname, { host: plain.hostname })
-  check('even in the pilot, a plain Imprint has only a direct Open link',
+  check('a plain Imprint has only a direct Open link',
     openWeb.label === 'Open' && openWeb.style === 5 && extras.length === 0 && plain.pathname === '/i/toy/' &&
     plainPage.status === 200 && plainPage.data.includes('<p>first</p>'))
   const reply = await publish('publish-revision as an activity', basic)
@@ -612,7 +620,7 @@ async function activity(dispatch) {
   const state = root + '_imp/state'
   check('anonymous visitors cannot write shared state', (await request(state, { value: { op: 'set', key: 'score', value: 4 } })).status === 401)
   const browser = (name, target = imprint) => request('/api/session', { value: { entry: 'web', code: 'web-' + name, verifier: 'a'.repeat(43), imprint: target } })
-  check('a non-member cannot sign in to the pilot', (await browser('visitor')).status === 403)
+  check('a non-member cannot sign in', (await browser('visitor')).status === 403)
   check('an unknown Imprint cannot get a player grant', (await browser('alex', 'a'.repeat(22))).status === 404)
   const signed = await browser('alex')
   check('web gets a grant for the generated Imprint but not a Discord token', signed.status === 200 && JSON.parse(signed.data).imprint === imprint && !('accessToken' in JSON.parse(signed.data)) && !('shareToken' in JSON.parse(signed.data)))
@@ -676,7 +684,7 @@ async function activity(dispatch) {
     JSON.parse((await privateLoad(other)).data) === null &&
     (await privateSave(other, { level: 8 })).status === 200 &&
     JSON.stringify(JSON.parse((await request(state, { grant, value: { op: 'list' } })).data)) === '{"score":4}')
-  const embedded = await request('/api/session', { origin: discord, value: { entry: 'activity', code: 'embedded-alex', instance: 'i-current' } })
+  const embedded = await request('/api/session', { origin: discord, value: { entry: 'activity', code: 'embedded-alex', instance: 'i-current', server: '1' } })
   check('Activity opens the Imprint linked on the correct Discord reply',
     embedded.status === 200 && JSON.parse(embedded.data).imprint === imprint && JSON.parse(embedded.data).accessToken === 'fixture-alex' &&
     JSON.parse(embedded.data).profile?.displayName === 'Toy Player')
@@ -692,9 +700,9 @@ async function activity(dispatch) {
     JSON.parse((await privateLoad(grant)).data) === null &&
     JSON.parse((await privateLoad(other)).data).level === 8 &&
     JSON.parse((await request(state, { grant, value: { op: 'get', key: 'score' } })).data) === 4)
-  const noLaunch = await request('/api/session', { origin: discord, value: { entry: 'activity', code: 'embedded-sam', instance: 'i-current' } })
+  const noLaunch = await request('/api/session', { origin: discord, value: { entry: 'activity', code: 'embedded-sam', instance: 'i-current', server: '1' } })
   check('an Activity join without a game click gets the library, not another player’s game', JSON.parse(noLaunch.data).library === true && !JSON.parse(noLaunch.data).imprint)
-  const shareLink = (code, target) => request('/api/session', { origin: discord, value: { entry: 'activity', code, instance: 'i-current', imprint: target } })
+  const shareLink = (code, target) => request('/api/session', { origin: discord, value: { entry: 'activity', code, instance: 'i-current', server: '1', imprint: target } })
   const fromLink = await shareLink('embedded-sam', imprint)
   check('a shared Activity link opens the right Imprint without pressing the original Play button',
     fromLink.status === 200 && JSON.parse(fromLink.data).imprint === imprint && JSON.parse(fromLink.data).grant.split('.')[1] === other.split('.')[1])
@@ -704,7 +712,7 @@ async function activity(dispatch) {
     (await shareLink('embedded-sam', 'invalid')).status === 400)
 
   const joined = async (instance) => JSON.parse((await request('/api/session', {
-    origin: discord, value: { entry: 'activity', code: 'embedded-alex', imprint, instance },
+    origin: discord, value: { entry: 'activity', code: 'embedded-alex', imprint, instance, server: '1' },
   })).data).shareToken
   const shareToken = await joined('i-current')
   const proposal = { title: 'TOY Box', headline: '16 moves', detail: '6 moves to spare', action: 'open',
@@ -757,7 +765,7 @@ async function activity(dispatch) {
     data: { component_type: 2, custom_id: sharedPlay.custom_id, id: 1 },
   })
   await until(() => answers.length > beforePress, 5_000)
-  const fromCard = await request('/api/session', { origin: discord, value: { entry: 'activity', code: 'embedded-sam', instance: 'i-current' } })
+  const fromCard = await request('/api/session', { origin: discord, value: { entry: 'activity', code: 'embedded-sam', instance: 'i-current', server: '1' } })
   check('the shared card’s Play button launches the correct Discord Activity',
     answers.at(-1).type === 12 && fromCard.status === 200 && JSON.parse(fromCard.data).imprint === imprint)
   const server = url.hostname.split('.')[0]
@@ -816,7 +824,7 @@ async function activity(dispatch) {
   await until(() => answers.length > beforeLibrary, 5_000)
   const identityStart = fixtureIdentities
   const libraryLogin = async instance => JSON.parse((await request('/api/session', {
-    origin: discord, value: { entry: 'activity', code: 'embedded-alex', instance },
+    origin: discord, value: { entry: 'activity', code: 'embedded-alex', instance, server: '1' },
   })).data)
   const session = await libraryLogin('i-current')
   check('the library launch exchanges OAuth once and defers listing until the SDK authenticates',
@@ -1229,6 +1237,47 @@ async function isolation(dispatch) {
     const kinds = ['chat', 'memory', 'store', 'schedule', 'state', 'error'].filter((kind) => !read.some(([, one]) => one.result.includes(own + ' ' + kind)))
     check('and each reads its own: ' + kinds, kinds.length === 0 && read.some(([tool, one]) => tool === 'time_zone' && one.result.includes(zone)))
   }
+
+  // Each server's Activities open only there, even for Alex, who is in both.
+  const activityIn = async (home) => {
+    const { posts } = await use(home, 'publish', { folder: 'toy', name: 'party', activity: true })
+    return posts.at(-1).components[0].components[0]
+  }
+  const [play, theirPlay] = [await activityIn('10'), await activityIn('20')]
+  const [party, theirParty] = [play, theirPlay].map((button) => button.custom_id.split(':')[1])
+  check('every server can publish Activities', play.label === 'Play' && theirPlay.label === 'Play' && party !== theirParty)
+  const enter = (name, server, imprint, instance = server === '2' ? 'i-second' : 'i-current') =>
+    request('/api/session', { origin: discord, value: { entry: 'activity', code: 'embedded-' + name, instance, server, imprint } })
+  const browse = (name, imprint) => request('/api/session', { value: { entry: 'web', code: 'web-' + name, verifier: 'a'.repeat(43), imprint } })
+  check('members open their own server’s Activity', (await enter('sam', '1', party)).status === 200 && (await enter('kim', '2', theirParty)).status === 200 &&
+    (await browse('sam', party)).status === 200 && (await browse('kim', theirParty)).status === 200)
+  check('an Activity in one server cannot open the other’s Imprint, even for a member of both',
+    (await enter('alex', '1', theirParty)).status === 404 && (await enter('alex', '2', party)).status === 404)
+  check('nor can someone outside a server, whatever server they claim', (await enter('kim', '1', party)).status === 403 && (await enter('sam', '2', theirParty)).status === 403 &&
+    (await browse('kim', party)).status === 403 && (await browse('sam', theirParty)).status === 403)
+  check('an Activity outside any server opens nothing', (await enter('alex', null, party)).status === 403 && (await enter('alex', undefined, party)).status === 403)
+  const pressed = answers.length
+  dispatch('INTERACTION_CREATE', {
+    id: nextId(), application_id: '900', token: 'token', version: 1, guild_id: '2', channel_id: '20', type: 3,
+    channel: { id: '20', type: 0 }, member: { ...member(alex), permissions: '0' }, message: byId.get(theirs.chat.id),
+    locale: 'en-US', guild_locale: 'en-US', app_permissions: '0', entitlements: [], authorizing_integration_owners: {}, context: 0,
+    data: { component_type: 2, custom_id: theirPlay.custom_id, id: 1 },
+  })
+  await until(() => answers.length > pressed, 5_000)
+  const [here, there] = [JSON.parse((await enter('alex', '1')).data), JSON.parse((await enter('alex', '2')).data)]
+  check('Play in one server picks nothing in the other', answers.at(-1).type === 12 && there.imprint === theirParty && here.library === true && !here.imprint)
+  const shelf = (token, instance, imprint) => request('/api/activity-library', { origin: discord, value: { token, instance, imprint } })
+  const theirToken = JSON.parse((await enter('kim', '2')).data).libraryToken
+  const [ourShelf, theirShelf] = [await shelf(here.libraryToken, 'i-current'), await shelf(theirToken, 'i-second')]
+  const ids = (reply) => JSON.parse(reply.data).imprints.map((item) => item.id)
+  check('each library lists only its own server', JSON.parse(ourShelf.data).server.name === 'Test Server' && JSON.parse(theirShelf.data).server.name === 'Other Server' &&
+    ids(ourShelf).length === 2 && ids(theirShelf).length === 2 && !ids(ourShelf).some((id) => ids(theirShelf).includes(id)))
+  check('and opens only its own', (await shelf(here.libraryToken, 'i-current', party)).status === 200 && (await shelf(here.libraryToken, 'i-current', theirParty)).status === 404)
+  const mismatched = JSON.parse((await enter('alex', '1', undefined, 'i-second')).data).libraryToken
+  check('a library checks with Discord where its Activity is', (await shelf(mismatched, 'i-second')).status === 403)
+  const strayShare = JSON.parse((await enter('alex', '1', party, 'i-second')).data).shareToken
+  check('nor can an Imprint be shared into the other server',
+    (await request('/api/share', { origin: discord, value: { action: 'preview', token: strayShare, message: { version: 1 } } })).status === 403)
 
   const number = (did) => did.result.match(/\\*"id\\*":\\*"?(\d+)/)?.[1]
   const [memory, schedule, report] = [theirs.memory, theirs.schedule, theirs.report].map(number)

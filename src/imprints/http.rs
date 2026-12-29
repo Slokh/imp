@@ -327,13 +327,13 @@ async fn serve_imprint(app: &App, request: Request, path: &str, route: Route<'_>
     })
 }
 
-pub(super) async fn mounted(app: &App, request: Request, guild: crate::discord::Id) -> Result<Reply, String> {
+pub(super) async fn mounted(app: &App, request: Request) -> Result<Reply, String> {
     let path = request.target.split('?').next().unwrap_or_default().to_owned();
     let Some((id, rest)) = path.strip_prefix("/_imprint/").and_then(|path| path.split_once('/')) else { return Ok(missing()) };
     if !launcher::imprint_id(id) {
         return Ok(missing());
     }
-    let Some(imprint) = app.db().imprint_open(&guild.to_string(), id).await? else { return Ok(missing()) };
+    let Some((_, imprint)) = app.db().imprint_open(id).await? else { return Ok(missing()) };
     if let Some(player) = rest.strip_prefix("_imp/avatar/") {
         if !matches!(request.method, Method::GET | Method::HEAD) || !launcher::player_id(player) {
             return Ok(missing());

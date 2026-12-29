@@ -473,7 +473,7 @@ async function activityEntry() {
   const { code } = await sdk.commands.authorize({ client_id: config.application, response_type: 'code', scope: ['identify'], prompt: 'none' });
   if (!code) throw new Error('Discord didn’t authorize the Activity.');
   const shared = imprintId(sdk.customId) ? sdk.customId : undefined;
-  const session = await api('session', { entry: 'activity', code, imprint: shared, instance: sdk.instanceId });
+  const session = await api('session', { entry: 'activity', code, imprint: shared, instance: sdk.instanceId, server: sdk.guildId });
   const { user } = await sdk.commands.authenticate({ access_token: session.accessToken });
   if (!session.library) return openImprint(session);
   const input = { token: session.libraryToken, instance: sdk.instanceId };

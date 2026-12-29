@@ -7,13 +7,6 @@ set -euo pipefail
 [[ "$IMP_NAMESPACE" =~ ^[a-z0-9]([a-z0-9-]*[a-z0-9])?$ ]]
 [[ "$DST" =~ ^[a-zA-Z0-9./:_-]+$ ]]
 [[ "$IMP_MAINTAINER" =~ ^[1-9][0-9]*$ ]]
-activity_guild=${IMP_ACTIVITY_GUILD:-}
-if [[ -n "$activity_guild" || -n "${IMP_DISCORD_CLIENT_SECRET:-}" ]]; then
-  [[ "$activity_guild" =~ ^[1-9][0-9]{0,19}$ && -n "${IMP_DISCORD_CLIENT_SECRET:-}" ]] || {
-    echo "Set both IMP_ACTIVITY_GUILD and IMP_DISCORD_CLIENT_SECRET to enable Activities." >&2
-    exit 1
-  }
-fi
 
 temp=$(mktemp -d)
 trap 'rm -rf "$temp"' EXIT
@@ -55,7 +48,7 @@ EOF_KEY
 encrypted=$(python3 scripts/cloudflare.py | openssl pkeyutl -encrypt -pubin -inkey "$temp/host.pem" \
   -pkeyopt rsa_padding_mode:oaep -pkeyopt rsa_oaep_md:sha256 -pkeyopt rsa_mgf1_md:sha256 | base64 -w0)
 activity_encrypted=
-if [[ -n "$activity_guild" ]]; then
+if [[ -n "${IMP_DISCORD_CLIENT_SECRET:-}" ]]; then
   activity_encrypted=$(printf '%s' "$IMP_DISCORD_CLIENT_SECRET" | openssl pkeyutl -encrypt -pubin -inkey "$temp/host.pem" \
     -pkeyopt rsa_padding_mode:oaep -pkeyopt rsa_oaep_md:sha256 -pkeyopt rsa_mgf1_md:sha256 | base64 -w0)
 fi
@@ -84,12 +77,12 @@ fi
 # Secret-backed environment variables are read only when a pod starts. Use the
 # reconciled Secret's version so rerunning the same image also loads changes.
 activity_revision=disabled
-if [[ -n '$activity_guild' ]]; then
+if [[ -n '$activity_encrypted' ]]; then
   if ! activity_revision=\$(
     printf '%s' '$activity_encrypted' | base64 -d |
       openssl pkeyutl -decrypt -inkey "\$work/key" -pkeyopt rsa_padding_mode:oaep -pkeyopt rsa_oaep_md:sha256 -pkeyopt rsa_mgf1_md:sha256 |
-      k create secret generic imp-activity --from-literal=IMP_ACTIVITY_GUILD='$activity_guild' \
-        --from-file=IMP_DISCORD_CLIENT_SECRET=/dev/stdin --dry-run=client -o yaml |
+      k create secret generic imp-activity --from-file=IMP_DISCORD_CLIENT_SECRET=/dev/stdin \
+        --dry-run=client -o yaml |
       k apply --server-side --field-manager=imp-deploy -f - -o jsonpath='{.metadata.resourceVersion}'
   ) 2>/dev/null; then
     echo "Could not install the Activity credentials." >&2

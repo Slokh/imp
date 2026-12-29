@@ -1,7 +1,7 @@
 use nanocode::durability::{SqlAccess, SqlRow, SqlStatement};
 use serde_json::Value;
 
-use crate::db::Db;
+use crate::{db::Db, discord::Id};
 
 pub const SCHEMA: &[&str] = &[
     "CREATE TABLE IF NOT EXISTS imprint_servers (
@@ -148,16 +148,16 @@ impl Db {
         Ok(saved.last().and_then(|rows| rows.first()).and_then(|row| Some((imprint(row), entry(row, 4).parse().ok()?))))
     }
 
-    /// An Imprint in a server imp is on in; the lookups by address answer the same way.
-    pub async fn imprint_open(&self, guild: &str, id: &str) -> Result<Option<Imprint>, String> {
+    /// An Imprint and its server, when imp is on in that server; the lookups by address answer the same way.
+    pub async fn imprint_open(&self, id: &str) -> Result<Option<(Id, Imprint)>, String> {
         self.query(
             SqlAccess::Read,
             "imprints.open",
-            select_imprint!(" FROM imprints i JOIN imprint_servers g ON g.guild=i.guild JOIN servers s ON s.guild_id=g.guild AND s.approved AND s.removed_at IS NULL WHERE i.id=$1 AND i.guild=$2"),
-            &[id, guild],
+            select_imprint!(", i.guild FROM imprints i JOIN imprint_servers g ON g.guild=i.guild JOIN servers s ON s.guild_id=g.guild AND s.approved AND s.removed_at IS NULL WHERE i.id=$1"),
+            &[id],
         )
         .await
-        .map(|rows| rows.first().map(imprint))
+        .map(|rows| rows.first().and_then(|row| Some((entry(row, 4).parse().ok()?, imprint(row)))))
     }
 
     /// The card of one version, or the latest. The outer None means there is no such version.

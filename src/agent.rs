@@ -751,9 +751,7 @@ impl Agents {
             };
             let buttons = match (&failed, &offer, imprint) {
                 _ if confirm.is_some() => Buttons::Row(actions::row(confirm.as_slice())),
-                (_, _, Some(imprint)) => {
-                    Buttons::Row(actions::open_row(&imprint, guild.is_some_and(|guild| crate::imprints::launcher::available(&self.app, guild))))
-                }
+                (_, _, Some(imprint)) => Buttons::Row(actions::open_row(&imprint, crate::imprints::launcher::enabled(&self.app))),
                 (Some(_), _, None) => Buttons::Failed,
                 (None, Some(offer), None) => Buttons::Row(actions::offer_row(offer)),
                 (None, None, None) if library => Buttons::Library,
