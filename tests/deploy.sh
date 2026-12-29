@@ -47,7 +47,7 @@ kubectl_fixture() {
       if [[ "$*" == *'-f -'* ]]; then
         local secret
         secret=$(cat)
-        if [[ "$secret" == imp-activity ]]; then
+        if [[ "$secret" == imp-activity || "$secret" == imp-reports ]]; then
           [[ "$*" == *"-o jsonpath={.metadata.resourceVersion}"* ]] || return 1
           printf '%s' "$REVISION"
         fi
@@ -65,7 +65,7 @@ unset work
 for activities in disabled enabled; do
   secret=fixture-secret
   [[ $activities == enabled ]] || secret=
-  export IMP_DISCORD_CLIENT_SECRET=$secret COMMANDS="$temp/commands-$activities"
+  export IMP_DISCORD_CLIENT_SECRET=$secret IMP_REPORTS_HOOK=$secret COMMANDS="$temp/commands-$activities"
   bash scripts/deploy.sh >/dev/null
   bash -n "$COMMANDS"
   grep -Fq 'work=/run/imp-deploy/fixture-key' "$COMMANDS"
@@ -85,11 +85,13 @@ apply_fixture() {
 
 apply_fixture disabled ''
 grep -Fqx '        imp.house/activity-config: "disabled"' "$ROLLOUT/applied.yaml"
+grep -Fqx '        imp.house/reports-config: "disabled"' "$ROLLOUT/applied.yaml"
 grep -Fqx '              value: "456"' "$ROLLOUT/applied.yaml"
 apply_fixture enabled 42
 grep -Fqx '        imp.house/activity-config: "42"' "$ROLLOUT/applied.yaml"
 apply_fixture enabled 43
 grep -Fqx '        imp.house/activity-config: "43"' "$ROLLOUT/applied.yaml"
+grep -Fqx '        imp.house/reports-config: "43"' "$ROLLOUT/applied.yaml"
 if apply_fixture enabled '' 2>/dev/null; then
   echo 'Applied an Activity rollout with no configuration version' >&2
   exit 1

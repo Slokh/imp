@@ -168,6 +168,7 @@ jobs:
         env:
           IMP_CLOUDFLARE_API_TOKEN: ${{ secrets.IMP_CLOUDFLARE_API_TOKEN }}
           IMP_DISCORD_CLIENT_SECRET: ${{ secrets.IMP_DISCORD_CLIENT_SECRET }}
+          IMP_REPORTS_HOOK: ${{ secrets.IMP_REPORTS_HOOK }}
         run: |
           if [ -z "$IMP_CLOUDFLARE_API_TOKEN" ]; then
             echo "::error::Set the repository secret IMP_CLOUDFLARE_API_TOKEN to deploy"

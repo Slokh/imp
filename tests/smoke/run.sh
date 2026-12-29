@@ -26,6 +26,9 @@ sleep 1
 if [ "$mode" = buttons ] || [ "$mode" = imprints ] || [ "$mode" = activity ] || [ "$mode" = isolation ] || [ "$mode" = gate ] || [ "$mode" = turns ]; then
   export ANTHROPIC_API_KEY=none IMP_ANTHROPIC_URL="http://127.0.0.1:$port/v1/messages"
 fi
+if [ "$mode" = isolation ]; then
+  export IMP_REPORTS_HOOK="http://127.0.0.1:$port/reports fixture"
+fi
 if [ "$mode" = turns ]; then
   export OPENROUTER_API_KEY=none IMP_OPENROUTER_MODELS_URL="http://127.0.0.1:$port/openrouter/models"
 fi

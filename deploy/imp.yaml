@@ -15,6 +15,7 @@ spec:
     metadata:
       annotations:
         imp.house/activity-config: "__IMP_ACTIVITY_REVISION__"
+        imp.house/reports-config: "__IMP_REPORTS_REVISION__"
       labels:
         app: imp
     spec:
@@ -36,6 +37,9 @@ spec:
                 name: imp-env
             - secretRef:
                 name: imp-activity
+                optional: true
+            - secretRef:
+                name: imp-reports
                 optional: true
           resources:
             limits:
