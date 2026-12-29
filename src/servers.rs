@@ -1,6 +1,6 @@
 //! Which servers imp is on in. Anyone can invite it, but it reads, keeps and says nothing in a server until the
-//! maintainer approves it, asked in a direct message. The maintainer can suspend one later and resume it (the console
-//! does both). After imp is removed from one, its data goes in a week.
+//! maintainer approves it, asked in a direct message. Then it says hello there, before it keeps anything. The maintainer
+//! can suspend one later and resume it (the console does both). After imp is removed from one, its data goes in a week.
 
 use std::sync::Arc;
 
@@ -106,10 +106,47 @@ async fn left(app: &Arc<App>, guild: Id, name: Option<String>) {
     });
 }
 
-/// Turns imp on in a server, new or suspended, and reads what it hasn't. False when imp isn't in it any more.
-pub async fn approve(app: &Arc<App>, guild: Id) -> Result<bool, String> {
-    if !app.db().approve_server(&guild.to_string()).await? {
-        return Ok(false);
+/// What imp says in a server before it keeps anything there. Two weeks is `KEPT` and room for backups made until then.
+const HELLO: &str = "Hi, I'm imp, an AI bot. Mention me or reply to me and I'll answer. I can dig up old conversations, look things up, set reminders, run polls, and make little games and pages.\n\n\
+    I'm now saving this server's full message history, old and new, from every channel I can see. When I answer, I only search channels that everyone reading can already see. \
+    If I'm removed, everything I kept for this server is deleted within about two weeks.";
+
+/// Says hello in a new server, or gives why it couldn't. Discord posts it once if this runs again within a few minutes.
+async fn greet(app: &App, guild: Id) -> Result<(), &'static str> {
+    let channel = {
+        let cache = app.cache();
+        if cache.guild(guild).is_none() {
+            return Err("I can't see that server right now. If I'm still in it, approve it again in a few minutes.");
+        }
+        cache.hello_channel(guild)
+    };
+    let Some(channel) = channel else {
+        return Err("I can't post in any text channel there, so I couldn't tell people what I keep. Let me post in one, then approve it again.");
+    };
+    let payload = json!({ "allowed_mentions": { "parse": [] }, "content": HELLO, "enforce_nonce": true, "nonce": format!("h{guild}") });
+    if let Err(error) = app.rest.send(channel, &payload, &[]).await {
+        crate::log(json!({ "event": "server.ungreeted", "guild": guild, "channel": channel, "error": error.to_string() }));
+        return Err("I couldn't post there to tell people what I keep, so I'm still off. Approve it again to retry.");
+    }
+    crate::log(json!({ "event": "server.greeted", "guild": guild, "channel": channel }));
+    Ok(())
+}
+
+/// Turns imp on in a server, new or suspended, and reads what it hasn't. A new one gets a hello first. Gives why when it stays off.
+pub async fn approve(app: &Arc<App>, guild: Id) -> Result<Result<(), &'static str>, String> {
+    const GONE: &str = "I'm not in that server any more.";
+    let id = guild.to_string();
+    match app.db().server_was_on(&id).await? {
+        None => return Ok(Err(GONE)),
+        Some(true) => {}
+        Some(false) => {
+            if let Err(why) = greet(app, guild).await {
+                return Ok(Err(why));
+            }
+        }
+    }
+    if !app.db().approve_server(&id).await? {
+        return Ok(Err(GONE));
     }
     crate::log(json!({ "event": "server.approved", "guild": guild }));
     // During an outage it goes on when Discord says the server is back.
@@ -121,7 +158,7 @@ pub async fn approve(app: &Arc<App>, guild: Id) -> Result<bool, String> {
             archive::catch_up(&app, guild).await;
         });
     }
-    Ok(true)
+    Ok(Ok(()))
 }
 
 /// Turns imp off in a server and keeps its data. False when it wasn't on there.
@@ -145,14 +182,17 @@ pub async fn pressed(used: &Used<'_>, content: &str, button: &str) {
     if used.user != app.config.maintainer {
         return used.say("Only imp's maintainer can do that.").await;
     }
-    let (done, said, refused) = match action {
-        "approve" => (approve(app, guild).await, "Approved. I'm reading its history now.", "I'm not in that server any more."),
-        "forget" => (app.db().expire_server(&guild.to_string()).await, "Deleting it all now.", "I'm back in that server, or its data is already gone."),
+    let (done, said) = match action {
+        "approve" => (approve(app, guild).await, "Approved. I said hello there, and I'm reading its history now."),
+        "forget" => {
+            let expired = app.db().expire_server(&guild.to_string()).await;
+            (expired.map(|due| due.then_some(()).ok_or("I'm back in that server, or its data is already gone.")), "Deleting it all now.")
+        }
         _ => return,
     };
     match done {
-        Ok(true) => {}
-        Ok(false) => return used.say(refused).await,
+        Ok(Ok(())) => {}
+        Ok(Err(why)) => return used.say(why).await,
         Err(error) => {
             crate::log(json!({ "event": "server.unsaved", "guild": guild, "error": error }));
             return used.say("That didn't save. Try again in a minute.").await;
