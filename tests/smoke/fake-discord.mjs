@@ -1446,8 +1446,6 @@ async function gate() {
   await wait(500)
   const [hello] = hellos()
   check('imp says hello where joins show, before it reads or keeps anything', quiet && hello.channel_id === '22' && hello.content.includes('full message history') && hello.content.includes('within about three weeks'))
-  // Its busiest channel has a mark from when reads stopped early, which says nothing about its start.
-  sql("ALTER TABLE imp.channels ADD COLUMN IF NOT EXISTS read_to BIGINT; INSERT INTO imp.channels (id, guild_id, name, kind, read_to) VALUES ('20', '2', 'general', 'text', " + Date.now() + ')')
   // The first read never gets its second page.
   let stuck = false
   paging = () => stuck = true

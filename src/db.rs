@@ -319,15 +319,6 @@ const SCHEMA: &[&str] = &[
     "DELETE FROM boundaries WHERE until < (extract(epoch FROM now()) * 1000)::bigint",
     // imp's own polls and events, until one closes or starts (awaited.rs).
     "CREATE TABLE IF NOT EXISTS awaited (id TEXT PRIMARY KEY, poll BOOLEAN NOT NULL, guild_id TEXT NOT NULL, channel_id TEXT NOT NULL, author_id TEXT NOT NULL, due_at BIGINT NOT NULL, plan BOOLEAN NOT NULL)",
-    // What earlier versions kept and nothing reads now.
-    "DROP TABLE IF EXISTS chimes",
-    "DROP TABLE IF EXISTS memory_uses",
-    "ALTER TABLE servers DROP COLUMN IF EXISTS ambient, DROP COLUMN IF EXISTS ambient_paused",
-    "ALTER TABLE channels DROP COLUMN IF EXISTS read_to",
-    "DELETE FROM boundaries WHERE kind = 'no_unprompted'",
-    "DELETE FROM turns WHERE status = 'pending' AND request_id LIKE 'a%'",
-    "DROP TABLE IF EXISTS mercator_runs",
-    "ALTER TABLE turns DROP COLUMN IF EXISTS cost_usd, DROP COLUMN IF EXISTS tool_cost_usd",
 ];
 
 /// A poll or event of imp's that it comes back to when it closes or starts.
