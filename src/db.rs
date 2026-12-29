@@ -374,7 +374,7 @@ pub struct Schedule {
     pub on_message: Option<OnMessage>,
 }
 
-/// What a message trigger waits for: a message in a channel, from someone or containing some text.
+/// What a message trigger waits for: a message in a channel, from someone, containing some text or with a kind of file.
 #[derive(Clone, Debug, PartialEq, serde::Deserialize, serde::Serialize)]
 pub struct OnMessage {
     pub channel_id: String,
@@ -382,13 +382,33 @@ pub struct OnMessage {
     pub from: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub contains: Option<String>,
+    /// File name endings, lowercase and without the dot: one of the message's files has one.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub files: Vec<String>,
+    /// Reactions to add to each matching message, with no turn: votes on what people post.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub react: Vec<String>,
 }
 
 impl OnMessage {
+    pub fn narrow(&self) -> bool {
+        self.from.is_some() || self.contains.is_some() || !self.files.is_empty()
+    }
+
+    /// Whether to add its reactions. One for a whole channel leaves out the talk: replies, and what's said to imp.
+    pub fn reacts(&self, message: &Message, addressed: bool) -> bool {
+        self.matches(message) && (self.narrow() || !(addressed || message.reply_to.is_some()))
+    }
+
     pub fn matches(&self, message: &Message) -> bool {
         message.channel_id == self.channel_id
             && self.from.as_ref().is_none_or(|from| *from == message.author_id)
             && self.contains.as_ref().is_none_or(|text| message.content.to_lowercase().contains(&text.to_lowercase()))
+            && (self.files.is_empty()
+                || message.attachments.iter().any(|file| {
+                    let name = file.name.to_lowercase();
+                    self.files.iter().any(|ending| name.strip_suffix(ending.as_str()).is_some_and(|stem| stem.ends_with('.')))
+                }))
     }
 }
 
@@ -1885,13 +1905,31 @@ mod trigger_tests {
             id: "9".into(),
             reply_to: None,
         };
-        let on =
-            |from: Option<&str>, contains: Option<&str>| OnMessage { channel_id: "1".into(), from: from.map(Into::into), contains: contains.map(Into::into) };
+        let on = |from: Option<&str>, contains: Option<&str>| OnMessage {
+            channel_id: "1".into(),
+            from: from.map(Into::into),
+            contains: contains.map(Into::into),
+            files: Vec::new(),
+            react: Vec::new(),
+        };
         assert!(on(Some("7"), None).matches(&message));
         assert!(on(None, Some("game night")).matches(&message));
         assert!(!on(Some("8"), None).matches(&message));
         assert!(!on(Some("7"), Some("movie")).matches(&message));
-        assert!(!OnMessage { channel_id: "2".into(), from: Some("7".into()), contains: None }.matches(&message));
+        assert!(!OnMessage { channel_id: "2".into(), ..on(Some("7"), None) }.matches(&message));
+
+        let prints = OnMessage { files: vec!["stl".into(), "gcode.3mf".into()], ..on(None, None) };
+        let file = |name: &str| Message { attachments: vec![Attachment { name: name.into(), size: 1, kind: None, url: String::new() }], ..message.clone() };
+        for (name, matched) in [("Dragon.STL", true), ("a.gcode.3mf", true), ("a.3mf", false), ("nostl", false), ("stl.png", false)] {
+            assert_eq!(prints.matches(&file(name)), matched, "{name}");
+        }
+        assert!(!prints.matches(&message));
+
+        let reply = Message { reply_to: Some("8".into()), ..file("a.stl") };
+        assert!(prints.reacts(&reply, true));
+        assert!(on(None, None).reacts(&message, false));
+        assert!(!on(None, None).reacts(&message, true));
+        assert!(!on(None, None).reacts(&reply, false));
     }
 }
 

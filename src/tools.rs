@@ -60,6 +60,7 @@ fn output_schema(name: &str) -> Value {
             "channel": { "type": "string" },
             "message_id": { "type": "string" },
             "reply_to": { "type": ["string", "null"] },
+            "reactions": { "type": "object", "additionalProperties": { "type": "integer" }, "description": "From discord_read with reactions: how many people used each emoji, not counting you." },
             "text": { "type": "string", "description": "The message, or for search a snippet with matches in **bold**." },
             "url": { "type": "string" },
         },
@@ -167,7 +168,7 @@ fn output_schema(name: &str) -> Value {
         }
         "schedule" => json!({ "type": "object", "properties": {
             "id": { "type": "string" },
-            "due": { "type": "string" },
+            "due": { "type": ["string", "null"], "description": "Null for one that goes on until cancelled." },
             "channel": { "type": "string" },
             "ping": { "type": "array", "items": { "type": "string" }, "description": "User ids the post may ping besides whoever scheduled it." },
             "schedules": { "type": "array", "items": { "type": "object" } },
@@ -298,6 +299,7 @@ fn definitions() -> Vec<(&'static str, &'static str, Value)> {
                     "before": { "type": "string", "description": "A message_id or ISO time; read messages before it." },
                     "after": { "type": "string", "description": "A message_id or ISO time; read messages after it." },
                     "limit": { "type": "integer", "minimum": 1, "maximum": RESULT_LIMIT },
+                    "reactions": { "type": "boolean", "description": "Also count each message's reactions now, such as votes in a queue." },
                 },
             }),
         ),
@@ -556,6 +558,8 @@ fn definitions() -> Vec<(&'static str, &'static str, Value)> {
                             "channel": { "type": "string", "description": "The channel to watch (name, #mention or id); this one when left out." },
                             "from": { "type": "string", "description": "Only messages from this person (name, @mention or user id)." },
                             "contains": { "type": "string", "description": "Only messages containing this text (case-insensitive)." },
+                            "files": { "type": "array", "items": { "type": "string" }, "maxItems": 20, "description": "Only messages with a file of one of these types, such as [\"stl\", \"3mf\"]." },
+                            "react": { "type": "array", "items": { "type": "string" }, "maxItems": 5, "description": "Add these emojis to every matching message, with no turn, no prompt and no cooldown, until cancelled or expires_in_days. For votes on what people post, such as a queue. With no from, contains or files it covers every post in the channel except replies and messages to you." },
                         },
                     },
                     "before_poll_ends": { "type": "string", "description": "For create, instead of at: a poll's message id or link; runs when it closes, or before_minutes before." },
@@ -904,7 +908,32 @@ async fn read(app: &App, turn: &Turn, input: &Value) -> Result<Value, String> {
     };
 
     let name = app.cache().guild_of(target).and_then(|guild| guild.channel_name(target).map(str::to_owned));
-    Ok(json!({ "channel": name, "messages": messages.iter().map(|message| view(app, message, &message.content)).collect::<Vec<_>>() }))
+    let mut shown: Vec<Value> = messages.iter().map(|message| view(app, message, &message.content)).collect();
+    // Reactions aren't archived: Discord counts them, for up to 100 messages at once.
+    if input["reactions"].as_bool() == Some(true)
+        && let Some(newest) = messages.iter().filter_map(|message| message.id.parse::<Id>().ok()).max()
+    {
+        let found = app.rest.messages(target, Some(newest + 1)).await.map_err(|error| error.to_string())?;
+        for one in &mut shown {
+            if let Some(live) = found.iter().find(|live| one["message_id"].as_str() == Some(live.id.to_string().as_str())) {
+                one["reactions"] = votes(&live.reactions);
+            }
+        }
+    }
+    Ok(json!({ "channel": name, "messages": shown }))
+}
+
+/// How many people used each emoji, leaving out imp's own.
+fn votes(reactions: &[twilight_model::channel::message::Reaction]) -> Value {
+    use twilight_model::channel::message::EmojiReactionType;
+    let counted = reactions.iter().map(|reaction| {
+        let emoji = match &reaction.emoji {
+            EmojiReactionType::Custom { name, id, .. } => name.clone().unwrap_or_else(|| id.to_string()),
+            EmojiReactionType::Unicode { name } => name.clone(),
+        };
+        (emoji, json!(reaction.count.saturating_sub(u64::from(reaction.me))))
+    });
+    Value::Object(counted.collect())
 }
 
 async fn react(app: &App, turn: &Turn, input: &Value) -> Result<Value, String> {
@@ -2031,11 +2060,17 @@ fn message_trigger(app: &App, turn: &Turn, on: &Value) -> Result<crate::db::OnMe
         }
         None => None,
     };
+    let list = |key: &str, most: usize| -> Vec<String> {
+        let given = on[key].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::trim).filter(|item| !item.is_empty());
+        given.take(most).map(str::to_owned).collect()
+    };
+    let files = list("files", 20).iter().map(|ending| ending.trim_start_matches(['*', '.']).to_lowercase()).filter(|ending| !ending.is_empty()).collect();
     let contains = on["contains"].as_str().map(str::trim).filter(|text| !text.is_empty()).map(|text| text.chars().take(100).collect());
-    if from.is_none() && contains.is_none() {
-        return Err("on_message needs from or contains, or it would fire on every message".into());
+    let on = crate::db::OnMessage { channel_id, from, contains, files, react: list("react", 5) };
+    if !on.narrow() && on.react.is_empty() {
+        return Err("on_message needs from, contains or files, or it would fire on every message".into());
     }
-    Ok(crate::db::OnMessage { channel_id, from, contains })
+    Ok(on)
 }
 
 /// The time a schedule anchored to a poll's end or an event's start runs, less before_minutes.
@@ -2057,6 +2092,8 @@ async fn anchor(app: &App, turn: &Turn, input: &Value) -> Result<Option<i64>, St
     }
     Ok(None)
 }
+/// When a message trigger that goes on until cancelled is due.
+const ENDLESS: i64 = i64::MAX;
 const YEAR_MS: i64 = 366 * 24 * 3_600_000;
 
 async fn schedule(app: &App, turn: &Turn, input: &Value) -> Result<Value, String> {
@@ -2111,6 +2148,9 @@ async fn schedule(app: &App, turn: &Turn, input: &Value) -> Result<Value, String
             if due < now - 60_000 || due > now + YEAR_MS {
                 return Err(format!("at must be between now ({}) and a year from now", text::timestamp(now)));
             }
+            // Reacting costs nothing, so it goes on until someone cancels it.
+            let reacts = on_message.as_ref().filter(|on| !on.react.is_empty());
+            let endless = reacts.is_some() && !input["expires_in_days"].is_i64();
             let live = watch.as_ref().is_some_and(|watch| watch.op == crate::watch::Op::Live);
             let (every, expires) = if live {
                 let (every, lasts) = crate::watch::live_timing(input["every_minutes"].as_i64(), input["expires_in_hours"].as_i64())?;
@@ -2128,7 +2168,7 @@ async fn schedule(app: &App, turn: &Turn, input: &Value) -> Result<Value, String
                     None => None,
                 };
                 let days = input["expires_in_days"].as_i64().unwrap_or(crate::watch::DEFAULT_DAYS).clamp(1, crate::watch::MAX_DAYS);
-                (every, (watch.is_some() || on_message.is_some()).then(|| due.max(now) + days * 24 * 3_600_000))
+                (every, (watch.is_some() || (on_message.is_some() && !endless)).then(|| due.max(now) + days * 24 * 3_600_000))
             };
             // A live watch is checked once now, so a wrong path shows up before anything is posted.
             let preview = match (&watch, live) {
@@ -2144,9 +2184,14 @@ async fn schedule(app: &App, turn: &Turn, input: &Value) -> Result<Value, String
             let prompt = match string(input, "prompt") {
                 Some(prompt) => prompt,
                 None if live => "live dashboard",
+                None if reacts.is_some() => "add reactions",
                 None => return Err("prompt is required to create".into()),
             };
-            let target = target(app, turn, input).await?;
+            // Its reactions go where the messages are, so that is where the asker has to be able to post.
+            let target = match reacts {
+                Some(on) => target(app, turn, &json!({ "channel": on.channel_id })).await?,
+                None => target(app, turn, input).await?,
+            };
             let people = pings(app, turn, input)?;
             if let Some(parent) = &parent
                 && let Some(other) = people.iter().find(|person| **person != parent.author_id && !parent.pings.contains(person))
@@ -2162,7 +2207,7 @@ async fn schedule(app: &App, turn: &Turn, input: &Value) -> Result<Value, String
                 author_id: &author_id,
                 author_name: &author_name,
                 // A message trigger is due when it expires, so the tick can end it.
-                due_at: if on_message.is_some() { expires.unwrap_or(now) } else { due.max(now) },
+                due_at: if on_message.is_some() { expires.unwrap_or(ENDLESS) } else { due.max(now) },
                 every_ms: every,
                 prompt: &prompt.chars().take(1000).collect::<String>(),
                 watch: watch.as_ref(),
@@ -2179,7 +2224,7 @@ async fn schedule(app: &App, turn: &Turn, input: &Value) -> Result<Value, String
             turn.note_made(Made::Schedule, &id, &author_id);
             let name = app.cache().guild_of(target).and_then(|guild| guild.channel_name(target).map(str::to_owned));
             Ok(
-                json!({ "id": id, "due": text::timestamp(new.due_at), "expires": expires.map(text::timestamp), "channel": name, "ping": people, "preview": preview }),
+                json!({ "id": id, "due": (new.due_at != ENDLESS).then(|| text::timestamp(new.due_at)), "expires": expires.map(text::timestamp), "channel": name, "ping": people, "preview": preview }),
             )
         }
         Some("list") => {
@@ -2193,7 +2238,7 @@ async fn schedule(app: &App, turn: &Turn, input: &Value) -> Result<Value, String
                         "id": schedule.id,
                         "channel": name,
                         "by": schedule.author_name,
-                        "due": text::timestamp(schedule.due_at),
+                        "due": (schedule.due_at != ENDLESS).then(|| text::timestamp(schedule.due_at)),
                         "every_minutes": schedule.every_ms.map(|every| every / 60_000),
                         "post": schedule.post,
                         "on_message": schedule.on_message,
