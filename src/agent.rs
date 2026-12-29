@@ -1111,8 +1111,8 @@ impl Agents {
     }
 
     /// Fires the message triggers a new message matches: each at most once per cooldown,
-    /// posting as written or running a turn that sees the message.
-    pub async fn on_message(self: &Arc<Self>, message: &crate::db::Message) {
+    /// posting as written or running a turn that sees the message. One that only reacts does so every time.
+    pub async fn on_message(self: &Arc<Self>, message: &crate::db::Message, addressed: bool) {
         if message.bot {
             return;
         }
@@ -1124,6 +1124,12 @@ impl Agents {
         for schedule in triggers {
             let Some(on) = &schedule.on_message else { continue };
             let Ok(channel) = schedule.channel_id.parse::<Id>() else { continue };
+            if !on.react.is_empty() {
+                if schedule.due_at > now && on.reacts(message, addressed) {
+                    self.react_to(channel, &schedule, message, &on.react, now).await;
+                }
+                continue;
+            }
             if !on.matches(message) || schedule.due_at <= now || (!schedule.post && self.app.spent(&message.guild_id).await) {
                 continue;
             }
@@ -1151,6 +1157,30 @@ impl Agents {
                 self.run_schedule(channel, &schedule, None, Some(seen), now).await;
             }
         }
+    }
+
+    /// Adds a trigger's reactions to a message, unless whoever wrote it asked imp not to.
+    async fn react_to(&self, channel: Id, schedule: &crate::db::Schedule, message: &crate::db::Message, emojis: &[String], now: i64) {
+        let Ok(id) = message.id.parse::<Id>() else { return };
+        let kind = crate::memory::Kind::NoReact;
+        match self.app.db().boundaries(&message.guild_id, std::slice::from_ref(&message.author_id), now).await {
+            Ok(found) if crate::memory::refusal(&found, Some(&message.author_id), kind, now).is_none() => {}
+            _ => return,
+        }
+        let mut failed = None;
+        // In order, so every message shows them the same way round.
+        for emoji in emojis {
+            if let Err(error) = self.app.rest.react(channel, id, emoji).await {
+                failed = Some(error.to_string());
+                break;
+            }
+        }
+        // One deleted meanwhile isn't a failure.
+        if failed.as_ref().is_some_and(|error| error.contains("returned 404")) {
+            return;
+        }
+        crate::log(json!({ "event": "trigger.reacted", "schedule": schedule.id, "message": message.id, "error": failed }));
+        self.schedule_outcome(channel, &schedule.guild_id, &schedule.id, failed.as_deref()).await;
     }
 
     /// Sends a post schedule's text as written, with no model turn. It may ping whoever

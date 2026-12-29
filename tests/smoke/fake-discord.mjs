@@ -64,6 +64,7 @@ function remember(value) {
 
 const sent = []
 const deleted = []
+const reacted = []
 const answers = []
 const edits = []
 const opened = []
@@ -219,6 +220,7 @@ const server = http.createServer((request, response) => {
       return json(response, event[1] ? events.get(event[1]) : [...events.values()])
     }    if (request.method === 'PUT' && url.includes('/reactions/')) {
       out({ rest: 'react', url: decodeURIComponent(url) })
+      reacted.push(decodeURIComponent(url))
       return empty(response)
     }
     if (request.method === 'POST' && url.endsWith('/messages')) {
@@ -1232,6 +1234,19 @@ async function isolation(dispatch) {
   check('and the conversation it came from', reports[0].text.includes('walrus chat') && reports[1].text.includes('heron chat'))
   check('and one that could not be sent is told to the maintainer', sent.some((payload) => payload.content?.includes("couldn't pass it to Claude: HTTP 401")))
   const known = await use('10', 'report_issue', { text: 'heron again', unasked: true })
+  await use('10', 'schedule', { action: 'create', on_message: { channel: 'random', files: ['.STL'], react: ['👍', '👎'] } })
+  const file = (name) => ({ attachments: [{ id: '1', filename: name, size: 1, url: 'http://127.0.0.1/' + name, proxy_url: 'http://127.0.0.1/' + name }] })
+  const votes = [{ count: 3, count_details: { burst: 0, normal: 3 }, me: true, me_burst: false, burst_colors: [], emoji: { id: null, name: '👍' } }]
+  const print = message(nextId(), '12', alex, 'print this', { ...file('dragon.stl'), reactions: votes })
+  const others12 = [message(nextId(), '12', alex, 'nice'), message(nextId(), '12', alex, 'look', file('dragon.png')), message(nextId(), '22', alex, 'elsewhere', file('b.stl'))]
+  for (const one of [print, ...others12]) dispatch('MESSAGE_CREATE', one)
+  await until(() => reacted.length > 1, 5_000)
+  await wait(500)
+  check('a posted print file gets its votes in order, and nothing else does', isDeepStrictEqual(reacted, ['👍', '👎'].map((emoji) => '/channels/12/messages/' + print.id + '/reactions/' + emoji + '/@me')))
+  past.unshift(print)
+  const queue = await use('10', 'discord_read', { channel: 'random', reactions: true })
+  check('and its votes can be read, without imp\'s own', queue.result.includes('👍') && /👍\\*":2/.test(queue.result))
+  past.shift()
   check('a report nobody asked for shows what is known in this server first, and files nothing', reports.length === 2 && known.result.includes('heron report') && !known.all.includes('walrus'))
 
   const listed = async (home) => {
