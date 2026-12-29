@@ -1458,6 +1458,13 @@ async function turns(dispatch) {
   check('two people in one chain each get one reply under their own message', replies('3001') === 1 && replies('3002') === 1 && status('3002') === 'delivered')
   check('and the first one\'s follow-up joins their turn', replies('3003') === 0 && status('3003') === 'steered')
 
+  dispatch('MESSAGE_CREATE', message('3020', '10', alex, '<@900> long private one'))
+  await until(() => status('3020') === 'delivered', 20_000)
+  const later = sent.filter((payload) => payload.channel_id === '10' && !payload.message_reference).at(-1).id
+  dispatch('MESSAGE_CREATE', message('3021', '10', alex, '<@900> and then', under(later)))
+  await until(() => status('3021') === 'delivered', 20_000)
+  check('replying to the second message of a long reply stays in its conversation', sql("SELECT thread_id FROM imp.turns WHERE request_id = '3021'") === '3020')
+
   const searches = () => asks.filter((ask) => !ask.stream).length
   blanks = 1
   let before = searches()

@@ -452,7 +452,8 @@ pub const ROW_CHARS: usize = 8_000;
 
 const SAVE: &str = "INSERT INTO messages (id, guild_id, channel_id, author_id, author_name, bot, content, attachments, reply_to, created_at)
      VALUES ($1, $2, $3, $4, $5, $6::boolean, $7, $8::jsonb, NULLIF($9, ''), $10::bigint)
-     ON CONFLICT (id) DO UPDATE SET content = excluded.content, attachments = excluded.attachments, author_name = excluded.author_name
+     ON CONFLICT (id) DO UPDATE SET content = excluded.content, attachments = excluded.attachments, author_name = excluded.author_name,
+       reply_to = coalesce(messages.reply_to, excluded.reply_to)
      RETURNING (xmax = 0)::text";
 
 /// Everything kept for server $1. A session's states and owners are named after it, some with a suffix (":cells"), and
@@ -2084,6 +2085,12 @@ mod tests {
             assert_eq!(ids(db.search(&general, &filter("game nights")).await.unwrap()), ["1"]);
 
             assert!(!db.save_message(&message("1", "general", "board game night moved to friday", 1)).await.unwrap());
+            // A later part of a reply is linked to the one before it whether Discord's echo of it is saved first or last.
+            let part = |reply_to: Option<&str>| Message { reply_to: reply_to.map(Into::into), ..message("2", "general", "lunch is at noon", 2) };
+            for saved in [part(Some("1")), part(None)] {
+                db.save_message(&saved).await.unwrap();
+                assert_eq!(db.message("g1", "2").await.unwrap().unwrap().reply_to.as_deref(), Some("1"));
+            }
             assert!(db.search(&general, &filter("friday")).await.unwrap()[0].1.contains("**friday**"));
             assert!(db.search(&general, &filter("thursday")).await.unwrap().is_empty());
 
