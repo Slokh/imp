@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 use super::{
     TIMEOUT,
     card::{Card, Fields},
-    failure, imprint_id, json_reply, opaque, read_json,
+    failure, imprint_id, json_reply, opaque, playable, read_json,
 };
 use crate::{
     agent::now,
@@ -58,7 +58,7 @@ pub(super) fn destination(activity: &Value, application: Id, guild: Id, user: Id
     location["channel_id"].as_str()?.parse().ok()
 }
 
-pub(super) async fn request(app: &App, imprints: &Imprints, application: Id, guild: Id, body: Incoming) -> Result<Reply, String> {
+pub(super) async fn request(app: &App, imprints: &Imprints, application: Id, body: Incoming) -> Result<Reply, String> {
     let share: Share = match read_json(body).await {
         Ok(share) => share,
         Err(status) => return Ok(failure(status, "Invalid share request.")),
@@ -69,6 +69,9 @@ pub(super) async fn request(app: &App, imprints: &Imprints, application: Id, gui
     let at = now();
     let Some((id, user, instance)) = verify(imprints, token, at / 1000) else {
         return Ok(failure(Status::UNAUTHORIZED, "Reopen the Activity in Discord to share."));
+    };
+    let Some((guild, imprint)) = playable(app, id).await? else {
+        return Ok(failure(Status::NOT_FOUND, "That Imprint isn't available."));
     };
     let Ok(Ok(activity)) = timeout(TIMEOUT, app.rest.activity_instance(application, instance)).await else {
         return Ok(failure(Status::FORBIDDEN, "Discord couldn't verify this Activity session."));
@@ -85,9 +88,6 @@ pub(super) async fn request(app: &App, imprints: &Imprints, application: Id, gui
             .map(str::to_owned)
     }) else {
         return Ok(failure(Status::FORBIDDEN, "Can't post in this channel."));
-    };
-    let Some(imprint) = app.db().imprint_open(&guild.to_string(), id).await?.filter(|imprint| imprint.activity) else {
-        return Ok(failure(Status::NOT_FOUND, "That Imprint isn't available."));
     };
     let (confirmed, nonce, message) = match share {
         Share::Preview { message, .. } => {

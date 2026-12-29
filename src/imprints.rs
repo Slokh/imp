@@ -110,12 +110,7 @@ async fn visible(app: &App, turn: &Turn, guild: &str) -> Result<Vec<db::LibraryE
 pub async fn list(app: &App, turn: &Turn, input: &Value) -> Result<Value, String> {
     let guild = server_of(app, turn)?;
     let library = if launcher::enabled(app) { Some(format!("{}/", origin(&app.db().imprint_address(&guild).await?.0))) } else { None };
-    if input["library"].as_bool() == Some(true)
-        && turn.asker.is_none()
-        && turn.request != 0
-        && guild.parse().is_ok_and(|id| launcher::available(app, id))
-        && library.is_some()
-    {
+    if input["library"].as_bool() == Some(true) && turn.asker.is_none() && turn.request != 0 && library.is_some() {
         *turn.library.lock().expect("library lock") = true;
         return Ok(json!({ "library_button": true }));
     }
@@ -192,8 +187,8 @@ pub async fn publish(app: &App, turn: &Turn, input: &Value) -> Result<Value, Str
     let channel = turn.channel.to_string();
     let chain = turn.root.file_name().and_then(|path| path.to_str()).ok_or("Invalid workspace path")?;
     let activity = input["activity"].as_bool();
-    if activity == Some(true) && !guild.parse().is_ok_and(|guild| launcher::available(app, guild)) {
-        return Err("Discord Activities aren't available in this server. Publish as a browser Imprint instead.".into());
+    if activity == Some(true) && !launcher::enabled(app) {
+        return Err("Discord Activities are off. Publish as a browser Imprint instead.".into());
     }
     let request = turn.request.to_string();
     let author = app.db().message(&guild, &request).await?.filter(|m| m.channel_id == channel && !m.bot);

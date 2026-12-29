@@ -16,8 +16,8 @@ port=${PORT:-7979}
 if [ "$mode" = imprints ] || [ "$mode" = activity ] || [ "$mode" = isolation ] || [ "$mode" = gate ]; then
   export IMP_WEB_PORT=${IMP_WEB_PORT:-7980}
 fi
-if [ "$mode" = activity ]; then
-  export IMP_ACTIVITY_GUILD=1 IMP_DISCORD_CLIENT_SECRET=activity-fixture
+if [ "$mode" = activity ] || [ "$mode" = isolation ]; then
+  export IMP_DISCORD_CLIENT_SECRET=activity-fixture
 fi
 export IMP_PID=$data/imp.pid
 PORT=$port node fake-discord.mjs > "$data/discord.log" &

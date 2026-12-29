@@ -19,14 +19,17 @@ use nanocode_http::{
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use super::http::{failure, json_reply, missing, read_json, typed};
+use super::{
+    db::Imprint,
+    http::{failure, json_reply, missing, read_json, typed},
+};
 use crate::{agent::now, app::App, db::Db, discord::Id, text};
 
 pub const WEB: &str = "https://open.imp.house";
 const TIMEOUT: Duration = Duration::from_secs(5);
 
 pub fn enabled(app: &App) -> bool {
-    app.imprints.get().is_some() && app.config.activity_guild.is_some() && app.config.discord_client_secret.is_some()
+    app.imprints.get().is_some() && app.config.discord_client_secret.is_some()
 }
 
 pub fn imprint_id(id: &str) -> bool {
@@ -37,8 +40,9 @@ pub(super) fn player_id(player: &str) -> bool {
     player.len() == 43 && opaque(player)
 }
 
-pub fn available(app: &App, guild: Id) -> bool {
-    enabled(app) && app.config.activity_guild == Some(guild)
+/// An Imprint published as an Activity, and its server.
+async fn playable(app: &App, id: &str) -> Result<Option<(Id, Imprint)>, String> {
+    Ok(app.db().imprint_open(id).await?.filter(|(_, imprint)| imprint.activity))
 }
 
 fn first_party(mut reply: Reply, ancestors: &str) -> Reply {
@@ -54,16 +58,15 @@ fn first_party(mut reply: Reply, ancestors: &str) -> Reply {
 
 pub(super) async fn serve(app: &Arc<App>, request: Request) -> Result<Reply, String> {
     let path = request.target.split('?').next().unwrap_or_default();
-    let Some(guild) = app.config.activity_guild else { return Ok(missing()) };
     if path.starts_with("/_imprint/") {
-        return super::http::mounted(app, request, guild).await;
+        return super::http::mounted(app, request).await;
     }
     // Discord frames the root, and an Imprint or library page frames its own view. Nothing frames the rest.
     let ancestors = match path {
         "/" => "https://discord.com https://*.discord.com https://*.discordsays.com".to_owned(),
         "/embed" => {
             let Some(id) = web::query(&request.target, "imprint").filter(|id| imprint_id(id)) else { return Ok(missing()) };
-            let Some(imprint) = app.db().imprint_open(&guild.to_string(), id).await?.filter(|imprint| imprint.activity) else { return Ok(missing()) };
+            let Some((_, imprint)) = playable(app, id).await? else { return Ok(missing()) };
             crate::imprints::origin(&imprint.subdomain)
         }
         "/library" => {
@@ -75,10 +78,10 @@ pub(super) async fn serve(app: &Arc<App>, request: Request) -> Result<Reply, Str
         }
         _ => "'none'".into(),
     };
-    serve_inner(app, request, guild).await.map(|reply| first_party(reply, &ancestors))
+    serve_inner(app, request).await.map(|reply| first_party(reply, &ancestors))
 }
 
-async fn serve_inner(app: &Arc<App>, request: Request, guild: Id) -> Result<Reply, String> {
+async fn serve_inner(app: &Arc<App>, request: Request) -> Result<Reply, String> {
     let path = request.target.split('?').next().unwrap_or_default();
     if matches!(request.method, Method::GET | Method::HEAD) {
         let asset = match path {
@@ -132,9 +135,7 @@ async fn serve_inner(app: &Arc<App>, request: Request, guild: Id) -> Result<Repl
                 Ok(input) if imprint_id(&input.imprint) => input,
                 _ => return Ok(failure(Status::BAD_REQUEST, "Invalid Imprint.")),
             };
-            if !app.db().imprint_open(&guild.to_string(), &input.imprint).await?.is_some_and(|imprint| imprint.activity) {
-                return Ok(missing());
-            }
+            let Some((guild, _)) = playable(app, &input.imprint).await? else { return Ok(missing()) };
             let Ok(Ok(member)) = timeout(TIMEOUT, app.rest.member(guild, user)).await else {
                 return Ok(failure(Status::FORBIDDEN, "Only members of the Discord server can play together."));
             };
@@ -175,12 +176,17 @@ async fn serve_inner(app: &Arc<App>, request: Request, guild: Id) -> Result<Repl
                 }
                 entry => entry,
             };
-            let (code, verifier, requested, instance) = match entry {
+            let (code, verifier, requested, place) = match entry {
                 Entry::Web { code, verifier, imprint } if web && valid_web_code(&code, &verifier) && imprint_id(&imprint) => {
-                    (code, Some(verifier), Some(imprint), String::new())
+                    (code, Some(verifier), Some(imprint), None)
                 }
-                Entry::Activity { code, imprint, instance } if activity && imprint.as_deref().is_none_or(imprint_id) && share::valid_instance(&instance) => {
-                    (code, None, imprint, instance)
+                Entry::Activity { code, imprint, instance, server }
+                    if activity && imprint.as_deref().is_none_or(imprint_id) && share::valid_instance(&instance) =>
+                {
+                    let Some(server) = server.and_then(|server| server.parse::<Id>().ok()) else {
+                        return Ok(failure(Status::FORBIDDEN, "Open this inside a Discord server."));
+                    };
+                    (code, None, imprint, Some((instance, server)))
                 }
                 _ => return Ok(failure(Status::BAD_REQUEST, "Invalid Discord sign-in")),
             };
@@ -190,18 +196,22 @@ async fn serve_inner(app: &Arc<App>, request: Request, guild: Id) -> Result<Repl
             let Ok(identity) = exchange(app, application, secret, &code, verifier.as_deref()).await else {
                 return Ok(failure(Status::UNAUTHORIZED, "Discord sign-in didn't go through. Try again."));
             };
-            let selection = requested.or_else(|| activity.then(|| app.launched(guild, identity.user)).flatten());
+            // The player's Discord client says which server the Activity is in, so it decides only which Imprints fit
+            // there. Who may open one is checked against the Imprint's own server.
+            let selection = requested.or_else(|| place.as_ref().and_then(|(_, server)| app.launched(*server, identity.user)));
             let Some(id) = selection.as_deref() else {
+                let Some((instance, server)) = place else { return Ok(missing()) };
                 // Discord verifies the roster alongside the member check after SDK authentication.
-                let ticket = library::token(imprints, identity.user, &instance, now() / 1000);
+                let ticket = library::token(imprints, identity.user, server, &instance, now() / 1000);
                 return Ok(json_reply(&json!({ "library": true, "accessToken": identity.token, "libraryToken": ticket })));
             };
-            let Some(imprint) = app.db().imprint_open(&guild.to_string(), id).await?.filter(|imprint| imprint.activity) else { return Ok(missing()) };
+            let fits = |owner: Id| place.as_ref().is_none_or(|(_, server)| *server == owner);
+            let Some((guild, imprint)) = playable(app, id).await?.filter(|(owner, _)| fits(*owner)) else { return Ok(missing()) };
             let Ok(Ok(member)) = timeout(TIMEOUT, app.rest.member(guild, identity.user)).await else {
                 return Ok(failure(Status::FORBIDDEN, "Only members of the Discord server can play together."));
             };
             let mut session = session(app, imprints, id, identity.user, Some(identity.profile), &member).await?;
-            if activity {
+            if let Some((instance, _)) = place {
                 // Only the trusted launcher receives this; it passes it to Discord's SDK in memory.
                 session["accessToken"] = json!(identity.token);
                 session["shareToken"] = json!(share::token(imprints, id, identity.user, &instance, now() / 1000));
@@ -212,8 +222,8 @@ async fn serve_inner(app: &Arc<App>, request: Request, guild: Id) -> Result<Repl
             web::remember(&mut reply, imprints, identity.user, now() / 1000);
             reply
         }
-        (Method::POST, "/api/activity-library") if activity => library::request(app, imprints, application, guild, request.body).await?,
-        (Method::POST, "/api/share") if activity => share::request(app, imprints, application, guild, request.body).await?,
+        (Method::POST, "/api/activity-library") if activity => library::request(app, imprints, application, request.body).await?,
+        (Method::POST, "/api/share") if activity => share::request(app, imprints, application, request.body).await?,
         _ => missing(),
     })
 }
@@ -230,6 +240,7 @@ enum Entry {
         code: String,
         imprint: Option<String>,
         instance: String,
+        server: Option<String>,
     },
     Library {
         code: String,

@@ -136,11 +136,13 @@ A version is at most 20 MiB and 128 files and folders. A server can publish as m
 
 An Imprint can also be published as a Discord Activity: ask imp for one, or ask it to republish an existing game as one. **Play** opens it inside Discord and **Browser** opens it on the web, with the same files and shared state. **Library** opens the library in Discord. Both launchers sign the player in with Discord and tell the page their display name, username and avatar, never their account ID, credentials or session cookie. Discord's proxy can block external CDNs, so keep an Activity's dependencies in its folder.
 
-To turn Activities on for one server, in the [Discord Developer Portal](https://discord.com/developers/applications) for the bot's application:
+They work in every server imp is on in. An Activity opens only the Imprints of the server it runs in, and only for that server's members. To turn them on, in the [Discord Developer Portal](https://discord.com/developers/applications) for the bot's application:
 
 1. Enable Activities, select Web, iOS and Android under Supported Platforms, and map the Activity URL `/` to `open.imp.house` (no separate service or DNS record).
 2. Under OAuth2, register `https://open.imp.house/oauth/callback`.
-3. Set the repository variable `IMP_ACTIVITY_GUILD` to the server's ID, and store the OAuth2 client secret as the Actions secret `IMP_DISCORD_CLIENT_SECRET` (not the bot token). Set both before a deploy to turn Activities on; remove both and redeploy to turn them off.
+3. Store the OAuth2 client secret as the Actions secret `IMP_DISCORD_CLIENT_SECRET` (not the bot token), then deploy. Remove it and redeploy to turn Activities off.
+
+Until Discord verifies the application, it [launches Activities only in servers with fewer than 25 members](https://support-dev.discord.com/hc/en-us/articles/26576097154199). In a larger one, **Browser** still works.
 
 The Discord SDK bundle is pinned and checked in, so Cargo and the running bot don't need Node or a CDN. Regenerate it from `src/imprints/launcher-ui` with `npm ci --ignore-scripts && npm run --silent bundle > discord-sdk.mjs`, and keep the bundled package's license.
 

@@ -363,12 +363,12 @@ async fn pressed(agents: &Arc<Agents>, used: &Used<'_>, message: Id, text: &str,
     let (name, rest) = custom_id.split_once(':').unwrap_or((custom_id, ""));
     match name {
         "play" | "library" => {
-            if !crate::imprints::launcher::available(used.app, used.guild) {
+            if !crate::imprints::launcher::enabled(used.app) {
                 return used.say("The library isn't available.").await;
             }
             let imprint = (name == "play").then(|| rest.to_owned());
             if let Some(id) = &imprint
-                && !used.app.db().imprint_open(&used.guild.to_string(), id).await.is_ok_and(|imprint| imprint.is_some_and(|imprint| imprint.activity))
+                && !used.app.db().imprint_open(id).await.is_ok_and(|found| found.is_some_and(|(guild, imprint)| guild == used.guild && imprint.activity))
             {
                 return used.say("That Imprint isn't available.").await;
             }

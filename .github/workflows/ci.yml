@@ -167,7 +167,6 @@ jobs:
       - name: Reconcile the tunnel and roll out on the host
         env:
           IMP_CLOUDFLARE_API_TOKEN: ${{ secrets.IMP_CLOUDFLARE_API_TOKEN }}
-          IMP_ACTIVITY_GUILD: ${{ vars.IMP_ACTIVITY_GUILD }}
           IMP_DISCORD_CLIENT_SECRET: ${{ secrets.IMP_DISCORD_CLIENT_SECRET }}
         run: |
           if [ -z "$IMP_CLOUDFLARE_API_TOKEN" ]; then
@@ -193,8 +192,10 @@ jobs:
           grep -Fq 'imp design system' "$RUNNER_TEMP/design-viewer"
           curl --fail --silent --show-error --max-time 10 https://imp.house/imp-tokens.json | jq -e '.themes.dark.ink'
       - name: Check the imp launcher when enabled
-        if: ${{ vars.IMP_ACTIVITY_GUILD != '' }}
+        env:
+          ENABLED: ${{ secrets.IMP_DISCORD_CLIENT_SECRET != '' }}
         run: |
+          [ "$ENABLED" = true ] || exit 0
           curl --fail --silent --show-error --max-time 10 --retry 12 --retry-all-errors --retry-delay 10 \
             -D "$RUNNER_TEMP/launcher-headers" -o "$RUNNER_TEMP/launcher-landing" https://open.imp.house/
           grep -qi '^x-robots-tag: noindex' "$RUNNER_TEMP/launcher-headers"

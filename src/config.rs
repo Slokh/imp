@@ -77,7 +77,6 @@ pub struct Config {
     /// The zone for people who have none set or guessed, such as America/New_York.
     pub time_zone: String,
     pub web_port: Option<u16>,
-    pub activity_guild: Option<u64>,
     pub discord_client_secret: Option<String>,
 }
 
@@ -158,10 +157,6 @@ impl Config {
             web_port: match number("IMP_WEB_PORT", 0)? {
                 0 => None,
                 port => Some(u16::try_from(port).map_err(|_| "IMP_WEB_PORT must be at most 65535")?),
-            },
-            activity_guild: match number("IMP_ACTIVITY_GUILD", 0)? {
-                0 => None,
-                guild => Some(guild),
             },
             discord_client_secret: env("IMP_DISCORD_CLIENT_SECRET").filter(|secret| !secret.is_empty()),
             thinking: env("IMP_THINKING").unwrap_or_else(|| "low".to_owned()).parse().map_err(|error| format!("IMP_THINKING: {error}"))?,

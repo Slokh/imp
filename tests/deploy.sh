@@ -62,9 +62,10 @@ kubectl_fixture() {
 export -f aws openssl python3 kubectl_fixture
 export IMP_NAMESPACE=sample IMP_INSTANCE=fixture DST=registry.example/imp:fixture IMP_MAINTAINER=456
 unset work
-for guild in '' 123; do
-  export IMP_ACTIVITY_GUILD=$guild IMP_DISCORD_CLIENT_SECRET=${guild:+fixture-secret}
-  export COMMANDS="$temp/commands-${guild:-disabled}"
+for activities in disabled enabled; do
+  secret=fixture-secret
+  [[ $activities == enabled ]] || secret=
+  export IMP_DISCORD_CLIENT_SECRET=$secret COMMANDS="$temp/commands-$activities"
   bash scripts/deploy.sh >/dev/null
   bash -n "$COMMANDS"
   grep -Fq 'work=/run/imp-deploy/fixture-key' "$COMMANDS"
@@ -85,11 +86,11 @@ apply_fixture() {
 apply_fixture disabled ''
 grep -Fqx '        imp.house/activity-config: "disabled"' "$ROLLOUT/applied.yaml"
 grep -Fqx '              value: "456"' "$ROLLOUT/applied.yaml"
-apply_fixture 123 42
+apply_fixture enabled 42
 grep -Fqx '        imp.house/activity-config: "42"' "$ROLLOUT/applied.yaml"
-apply_fixture 123 43
+apply_fixture enabled 43
 grep -Fqx '        imp.house/activity-config: "43"' "$ROLLOUT/applied.yaml"
-if apply_fixture 123 '' 2>/dev/null; then
+if apply_fixture enabled '' 2>/dev/null; then
   echo 'Applied an Activity rollout with no configuration version' >&2
   exit 1
 fi
