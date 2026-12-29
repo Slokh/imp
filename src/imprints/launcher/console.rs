@@ -63,12 +63,11 @@ pub(super) async fn serve(app: &Arc<App>, imprints: &Imprints, request: Request)
             let Ok(guild) = order.server.parse() else { return Ok(failure(Status::BAD_REQUEST, "Invalid request")) };
             let done = match order.action {
                 Action::Approve => servers::approve(app, guild).await?,
-                Action::Suspend => servers::suspend(app, guild).await?,
+                Action::Suspend => servers::suspend(app, guild).await?.then_some(()).ok_or("That server has changed. Reload to see it as it is now."),
             };
-            Ok(if done {
-                json_reply(&view(app, &request.target).await?)
-            } else {
-                failure(Status::CONFLICT, "That server has changed. Reload to see it as it is now.")
+            Ok(match done {
+                Ok(()) => json_reply(&view(app, &request.target).await?),
+                Err(why) => failure(Status::CONFLICT, why),
             })
         }
         _ => Ok(missing()),

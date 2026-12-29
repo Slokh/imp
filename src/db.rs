@@ -780,6 +780,13 @@ impl Db {
         self.query(SqlAccess::Write, "imp.add_server", "INSERT INTO servers (guild_id) VALUES ($1) ON CONFLICT DO NOTHING", &[guild]).await.map(drop)
     }
 
+    /// Whether a server was ever approved. None when imp isn't in it any more.
+    pub async fn server_was_on(&self, guild: &str) -> Result<Option<bool>> {
+        let sql = "SELECT (approved OR suspended)::text FROM servers WHERE guild_id = $1 AND removed_at IS NULL";
+        let rows = self.query(SqlAccess::Read, "imp.server_was_on", sql, &[guild]).await?;
+        Ok(rows.first().map(|row| text(row, 0) == "true"))
+    }
+
     /// False when imp isn't in it any more.
     pub async fn approve_server(&self, guild: &str) -> Result<bool> {
         let sql = "UPDATE servers SET approved = true, suspended = false WHERE guild_id = $1 AND removed_at IS NULL RETURNING guild_id";

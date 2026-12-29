@@ -73,6 +73,10 @@ const archived = []
 /// The channels whose messages were read, a page each, and what happens instead of answering one that isn't the newest.
 const pages = []
 let paging = null
+/// What happens once a message is posted, before imp hears that it was.
+let posted = null
+/// Discord posts a message with a nonce it has just seen only once.
+const nonces = new Map()
 const deferred = []
 // Discord makes the Activity's launch command itself, and refuses an update without it.
 const commands = [{ id: '901', name: 'launch', type: 4, handler: 2 }]
@@ -203,17 +207,20 @@ const server = http.createServer((request, response) => {
       const files = multipart ? [...body.matchAll(/filename="([^"]+)"/g)].map((match) => match[1]) : []
       const fileText = multipart ? body.split('\r\n\r\n').slice(2).map((part) => part.split('\r\n--')[0]).join(' | ') : ''
       if (payload.components && JSON.stringify(payload.components).includes(REFUSED)) return (response.writeHead(400), response.end('{"message":"Invalid Form Body"}'))
+      if (payload.enforce_nonce && nonces.has(payload.nonce)) return json(response, { id: nonces.get(payload.nonce) })
       out({ rest: 'send', channel: url.split('/')[2], reply_to: payload.message_reference?.message_id, content: payload.content, components: payload.components, poll: payload.poll?.question?.text, mentions: payload.allowed_mentions, files, fileText: fileText.slice(0, 200) })
       sent.push(payload)
       payload.channel_id = url.split('/')[2]
       const id = nextId()
       payload.id = id
+      if (payload.enforce_nonce) nonces.set(payload.nonce, id)
       // Discord echoes the bot's own messages through the gateway, so imp archives its replies.
       const reference = payload.message_reference?.message_id
       const own = message(id, url.split('/')[2], bot, payload.content ?? '', { flags: payload.flags ?? 0, components: payload.components ?? [], ...(reference ? { message_reference: { message_id: reference, channel_id: url.split('/')[2], guild_id: guildOf(url.split('/')[2]) }, type: 19 } : {}) })
       dispatchAll?.('MESSAGE_CREATE', own)
       // The poll closes within the run, whatever its length.
       if (payload.poll) byId.set(id, { ...own, poll: { ...payload.poll, answers: payload.poll.answers.map((answer, index) => ({ answer_id: index + 1, ...answer })), expiry: new Date(Date.now() + 5_000).toISOString(), results: { is_finalized: true, answer_counts: [{ id: 1, count: 2, me_voted: false }, { id: 2, count: 1, me_voted: false }] } } })
+      if (posted?.(payload)) return
       return json(response, { id, poll: byId.get(id).poll })
     }
     out({ rest: 'unhandled', method: request.method, url })
@@ -985,6 +992,7 @@ async function maintain(dispatch, request, alexCookie, published) {
   await until(() => sql("SELECT count(*) FROM imp.servers WHERE guild_id = '2'") === '1', 5_000)
   check('a new server waits in the console, and can’t be suspended', JSON.parse((await request(api, { cookie })).data).known.find(({ id }) => id === '2').state === 'waiting' && await order('2', 'suspend') === 409)
   check('approving it there turns it on', await order('2', 'approve') === 'approved' && (await use('20', 'server_store', { action: 'list' })).posts.length > 0)
+  check('imp says hello in the new one, not in the one it resumed', sent.filter(({ content }) => content?.startsWith("Hi, I'm imp")).map(({ channel_id }) => channel_id).join() === '20')
   guilds.pop()
   dispatch('GUILD_DELETE', { id: '2' })
   await until(() => sql("SELECT removed_at IS NOT NULL FROM imp.servers WHERE guild_id = '2'") === 't', 5_000)
@@ -1249,14 +1257,19 @@ async function gate() {
   const dispatch = (t, d) => dispatchAll(t, d)
   const sql = (query) => execFileSync('psql', [process.env.DATABASE_URL, '-v', 'ON_ERROR_STOP=1', '-Atqc', query]).toString().trim()
   const count = (table, column = 'guild_id') => Number(sql('SELECT count(*) FROM imp.' + table + ' WHERE ' + column + " = '2'"))
+  const kept = () => Number(sql("SELECT count(*) FROM imp.messages WHERE guild_id = '2' AND NOT bot"))
+  const approvals = () => sql("SELECT approved FROM imp.servers WHERE guild_id = '2'")
+  const hellos = () => sent.filter((payload) => payload.content?.startsWith("Hi, I'm imp"))
+  const kill = () => process.kill(Number(readFileSync(process.env.IMP_PID, 'utf8')), 'SIGKILL')
   const direct = () => sent.filter((payload) => payload.channel_id === '70')
   const button = (payload) => payload.components[0].components[0].custom_id
+  const click = (user, payload) => dispatch('INTERACTION_CREATE', {
+    id: nextId(), application_id: '900', type: 3, token: 'token', version: 1, channel_id: '70', channel: { id: '70', type: 1 }, user, message: byId.get(payload.id),
+    data: { custom_id: button(payload), component_type: 2 }, locale: 'en-US', app_permissions: '0', entitlements: [], authorizing_integration_owners: {}, context: 1,
+  })
   const press = async (user, payload) => {
     const before = answers.length
-    dispatch('INTERACTION_CREATE', {
-      id: nextId(), application_id: '900', type: 3, token: 'token', version: 1, channel_id: '70', channel: { id: '70', type: 1 }, user, message: byId.get(payload.id),
-      data: { custom_id: button(payload), component_type: 2 }, locale: 'en-US', app_permissions: '0', entitlements: [], authorizing_integration_owners: {}, context: 1,
-    })
+    click(user, payload)
     await until(() => answers.length > before, 5_000)
     return answers.at(-1)
   }
@@ -1287,13 +1300,39 @@ async function gate() {
   const early = message(idAt(0), '20', alex, 'early')
   check('nor does its message menu work', (await interact('2', '20', kim, 2, { id: '1', name: 'Ask imp', type: 3, target_id: early.id, resolved: { messages: { [early.id]: early } } })).data.content.includes('approve'))
 
-  check('only the maintainer approves', (await press(alex, asking)).type === 4 && sql("SELECT approved FROM imp.servers WHERE guild_id = '2'") === 'f')
+  check('only the maintainer approves', (await press(alex, asking)).type === 4 && approvals() === 'f')
+
+  const opens = (one, deny) => {
+    one.permission_overwrites = deny ? [{ id: '2', type: 0, allow: '0', deny: SEND.toString() }] : []
+    dispatch('CHANNEL_UPDATE', one)
+  }
+  for (const one of added.channels) opens(one, true)
+  const refused = await press(owner, asking)
+  check('where imp can say hello nowhere, it stays off', refused.type === 4 && refused.data.content.includes("can't post") && sent.length === 1 && approvals() === 'f')
+  for (const one of added.channels) opens(one, false)
+  added.system_channel_id = '22'
+  dispatch('GUILD_UPDATE', added)
+  // imp stops right after its hello, before it knows it was posted.
+  const [talking] = sockets
+  let quiet = false
+  posted = () => {
+    quiet = !pages.some((id) => ['20', '22', '26', '27'].includes(id)) && !count('messages') && !count('channels') && approvals() === 'f'
+    kill()
+    return true
+  }
+  click(owner, asking)
+  await until(() => hellos().length === 1 && !sockets.has(talking) && sockets.size, 30_000)
+  posted = null
+  await wait(500)
+  const [hello] = hellos()
+  check('imp says hello where joins show, before it reads or keeps anything', quiet && hello.channel_id === '22' && hello.content.includes('full message history') && hello.content.includes('within about three weeks'))
   // Its busiest channel has a mark from when reads stopped early, which says nothing about its start.
   sql("ALTER TABLE imp.channels ADD COLUMN IF NOT EXISTS read_to BIGINT; INSERT INTO imp.channels (id, guild_id, name, kind, read_to) VALUES ('20', '2', 'general', 'text', " + Date.now() + ')')
   // The first read never gets its second page.
   let stuck = false
   paging = () => stuck = true
   const approved = await press(owner, asking)
+  check('approving again says hello no second time', hellos().length === 1)
   check('approving takes the button away', approved.type === 7 && approved.data.content.includes('Approved') && !approved.data.components.length)
   const live = (content) => {
     const said = message(idAt(0), '20', alex, content, { timestamp: new Date().toISOString().replace('Z', '000+00:00') })
@@ -1303,10 +1342,10 @@ async function gate() {
   const marked = () => Number(sql("SELECT count(*) FROM imp.channels WHERE guild_id = '2' AND archived_to IS NOT NULL"))
   await until(() => stuck, 15_000)
   dispatch('MESSAGE_CREATE', live('said during the first read'))
-  await until(() => count('messages') === 101, 5_000)
+  await until(() => kept() === 101, 5_000)
   check('a read cut short is not marked as done', marked() === 0)
   const [before] = sockets
-  process.kill(Number(readFileSync(process.env.IMP_PID, 'utf8')), 'SIGKILL')
+  kill()
   live('said while imp was down')
   let arrived = false
   paging = () => {
@@ -1314,14 +1353,14 @@ async function gate() {
     arrived = true
   }
   await until(() => !sockets.has(before) && marked() === 4, 30_000)
-  check('a restart reads everything from the start, threads too', arrived && count('messages') === 165 && sql("SELECT count(*) FROM imp.messages WHERE content LIKE 'ancient%'") === '11')
+  check('a restart reads everything from the start, threads too', arrived && kept() === 165 && sql("SELECT count(*) FROM imp.messages WHERE content LIKE 'ancient%'") === '11')
 
   paging = null
   pages.length = 0
   live('said between connections')
   dispatch('READY', ready())
   for (const one of guilds) dispatch('GUILD_CREATE', one)
-  await until(() => count('messages') === 166 && pages.includes('22'), 15_000)
+  await until(() => kept() === 166 && pages.includes('22'), 15_000)
   await wait(500)
   check('after that only what was missed is read: ' + pages, pages.filter((id) => id === '20').length === 1 && !pages.includes('26') && !pages.includes('27'))
 
@@ -1346,6 +1385,7 @@ async function gate() {
   dispatch('GUILD_CREATE', added)
   await wait(500)
   check('added back in time, it goes on', (await page(url)).status === 200 && (await use('20', 'server_store', { action: 'get', key: 'scores' })).result.includes('walrus'))
+  check('restarts, reconnects and coming back say no hello', hellos().length === 1)
   check('and the old button deletes nothing', (await press(owner, gone)).type === 4 && count('store') === 1)
 
   dispatch('GUILD_DELETE', { id: '2' })

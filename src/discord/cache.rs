@@ -82,6 +82,8 @@ pub struct Guild {
     pub icon: Option<String>,
     pub emojis: Vec<String>,
     owner: Id,
+    /// Where Discord says who joined, if the server picked a channel for that.
+    system: Option<Id>,
     roles: HashMap<Id, Role>,
     channels: HashMap<Id, Channel>,
     members: HashMap<Id, Person>,
@@ -114,6 +116,7 @@ impl Cache {
                         icon: guild.icon.map(|hash| hash.to_string()),
                         emojis: emojis(&guild.emojis),
                         owner: guild.owner_id.get(),
+                        system: guild.system_channel_id.map(|id| id.get()),
                         roles: guild.roles.iter().map(|role| (role.id.get(), role.clone())).collect(),
                         channels: HashMap::new(),
                         members: HashMap::new(),
@@ -134,6 +137,7 @@ impl Cache {
                     guild.name.clone_from(&update.name);
                     guild.icon = update.icon.map(|hash| hash.to_string());
                     guild.owner = update.owner_id.get();
+                    guild.system = update.system_channel_id.map(|id| id.get());
                 }
             }
             DispatchEvent::GuildEmojisUpdate(update) => {
@@ -354,6 +358,18 @@ impl Cache {
             _ => Permissions::SEND_MESSAGES,
         };
         self.allows(guild, channel_id, user_id, Permissions::VIEW_CHANNEL | send)
+    }
+
+    /// Where imp introduces itself: the channel Discord says who joined in, or else the text channel the most people
+    /// read, the oldest of several. None when it can't post in any.
+    pub fn hello_channel(&self, guild: Id) -> Option<Id> {
+        let (me, guild) = (self.me?, self.guilds.get(&guild)?);
+        if let Some(system) = guild.system.filter(|id| self.can_post(guild, *id, me)) {
+            return Some(system);
+        }
+        let texts = guild.channels.values().filter(|channel| channel.kind == ChannelType::GuildText).map(|channel| channel.id.get());
+        let readers = |id: Id| guild.members.keys().filter(|member| self.can_read(guild, id, **member)).count();
+        texts.filter(|id| self.can_post(guild, *id, me)).max_by_key(|id| (readers(*id), std::cmp::Reverse(*id)))
     }
 
     /// Whether this person can delete others' messages in the channel.
@@ -759,6 +775,7 @@ mod tests {
             icon: None,
             emojis: Vec::new(),
             owner: 99,
+            system: None,
             roles: HashMap::from([(GUILD, role(GUILD, READABLE)), (MOD_ROLE, role(MOD_ROLE, Permissions::empty()))]),
             channels: HashMap::from([(GENERAL, channel(GENERAL, "general", None)), (MODS, channel(MODS, "mods", Some(MOD_ROLE)))]),
             members: (100..200).map(|id| (id, member(Vec::new()))).chain([(5, member(vec![MOD_ROLE])), (6, member(vec![MOD_ROLE]))]).collect(),
@@ -790,6 +807,22 @@ mod tests {
             assert!(!cache.can_read(guild, MODS, 100), "hidden from everyone else");
             assert!(cache.readable_by_me(guild).contains(&MODS));
         }
+    }
+
+    #[test]
+    fn hello_goes_where_joins_show_or_where_the_most_people_read() {
+        const OLD_MODS: Id = 9;
+        let mut cache = cache(true);
+        assert_eq!(cache.hello_channel(GUILD), None, "it can post nowhere");
+        let guild = cache.guilds.get_mut(&GUILD).unwrap();
+        guild.roles.insert(GUILD, role(GUILD, READABLE | Permissions::SEND_MESSAGES));
+        guild.channels.insert(OLD_MODS, channel(OLD_MODS, "old-mods", Some(MOD_ROLE)));
+        guild.channels.insert(12, channel(12, "random", None));
+        assert_eq!(cache.hello_channel(GUILD), Some(GENERAL));
+        cache.guilds.get_mut(&GUILD).unwrap().system = Some(12);
+        assert_eq!(cache.hello_channel(GUILD), Some(12));
+        cache.guilds.get_mut(&GUILD).unwrap().system = Some(404);
+        assert_eq!(cache.hello_channel(GUILD), Some(GENERAL));
     }
 
     fn sorted(readable: Option<Readable>) -> Option<Vec<String>> {
