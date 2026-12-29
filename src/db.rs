@@ -474,6 +474,13 @@ const DELETE_SERVER: &[&str] = &[
        (SELECT id FROM channels WHERE guild_id = $1 UNION SELECT channel_id FROM turns WHERE guild_id = $1)",
     "DELETE FROM workspaces.nanocode_workspace_heads WHERE split_part(workspace, '/', 3) IN
        (SELECT id FROM channels WHERE guild_id = $1 UNION SELECT channel_id FROM turns WHERE guild_id = $1)",
+    // Log lines name their server, or something in it. One that names neither can't be told apart, and goes at 30 days.
+    "DELETE FROM events WHERE id IN (
+       SELECT id FROM events WHERE line->>'guild' = $1
+       UNION ALL SELECT e.id FROM events e JOIN channels c ON c.id = e.line->>'channel' WHERE c.guild_id = $1
+       UNION ALL SELECT e.id FROM events e JOIN turns t ON t.request_id = e.line->>'request' WHERE t.guild_id = $1
+       UNION ALL SELECT e.id FROM events e JOIN messages m ON m.id = e.line->>'message' WHERE m.guild_id = $1
+       UNION ALL SELECT e.id FROM events e JOIN schedules p ON p.id::text = e.line->>'schedule' WHERE p.guild_id = $1)",
     "DELETE FROM messages WHERE guild_id = $1",
     "DELETE FROM sessions WHERE guild_id = $1",
     "DELETE FROM turns WHERE guild_id = $1",
@@ -2031,6 +2038,20 @@ mod tests {
         ] {
             db.query(SqlAccess::Write, "imp.test", sql, &[]).await.unwrap();
         }
+        // A log line for each way to name a server, and one that names none.
+        for guild in ["g1", "g2"] {
+            for sql in [
+                "INSERT INTO messages (id, guild_id, channel_id, author_id, author_name, bot, content, attachments, created_at) VALUES ('log-m-' || $1, $1, 'c', 'u', 'n', false, '', '[]', 1)",
+                "INSERT INTO turns (request_id, guild_id, channel_id, status, created_at, thread_id) VALUES ('log-t-' || $1, $1, 'c', 'delivered', 1, 't')",
+                "INSERT INTO schedules (guild_id, channel_id, author_id, author_name, due_at, prompt, created_at) VALUES ($1, 'c', 'u', 'n', 1, 'log', 1)",
+                "INSERT INTO events (at, event, line) SELECT 1, 'test.' || $1, line FROM (VALUES (jsonb_build_object('guild', $1)), (jsonb_build_object('channel', replace($1, 'g', 'test-'))),
+                   (jsonb_build_object('request', 'log-t-' || $1)), (jsonb_build_object('message', 'log-m-' || $1)),
+                   ((SELECT jsonb_build_object('schedule', max(id)) FROM schedules WHERE guild_id = $1))) lines (line)",
+            ] {
+                db.query(SqlAccess::Write, "imp.test", sql, &[guild]).await.unwrap();
+            }
+        }
+        db.save_event(1, "test.nobody", "{}").await.unwrap();
         // Every table with a server's rows, and how many of them each server has.
         let tables = "SELECT c.table_name, c.column_name,
                (xpath('//n/text()', query_to_xml(format('SELECT count(*) AS n FROM %I WHERE %I = %L', c.table_name, c.column_name, 'g1'), false, true, '')))[1]::text,
@@ -2047,6 +2068,9 @@ mod tests {
         for ((table, ours, others), (_, _, had)) in count().await.iter().zip(&before) {
             assert_eq!((ours.as_str(), others), ("0", had), "{table}");
         }
+        let lines = "SELECT string_agg(event, ' ' ORDER BY event) FROM events WHERE event LIKE 'test.%'";
+        let lines = text(&db.query(SqlAccess::Read, "imp.test", lines, &[]).await.unwrap()[0], 0);
+        assert_eq!(lines, "test.g2 test.g2 test.g2 test.g2 test.g2 test.nobody");
         let left = "SELECT string_agg(name, ' ' ORDER BY name) FROM (
                SELECT 'state ' || id AS name FROM nanocode.states WHERE id LIKE 'test-%' UNION ALL SELECT 'owner ' || id FROM nanocode.owners WHERE id LIKE 'test-%'
                UNION ALL SELECT 'record ' || key FROM nanocode.records WHERE key LIKE 'test-%' UNION ALL SELECT 'head ' || workspace FROM workspaces.nanocode_workspace_heads WHERE workspace LIKE '/imp/test-%'

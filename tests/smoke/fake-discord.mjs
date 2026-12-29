@@ -1490,6 +1490,7 @@ async function gate() {
   const emptied = () => {
     const left = [['messages'], ['channels'], ['sessions'], ['turns'], ['store'], ['imprints', 'guild'], ['imprint_servers', 'guild']].filter((table) => count(...table)).join()
     check('leaves nothing: ' + left, !left && sql("SELECT count(*) FROM workspaces.nanocode_workspace_heads WHERE workspace LIKE '/imp/2_/%'") === '0')
+    check('nor its log lines, but that it was deleted', sql("SELECT string_agg(DISTINCT event, ' ') FROM imp.events WHERE line->>'guild' = '2' AND event NOT IN ('server.asked', 'server.forgotten')") === 'server.deleted')
   }
   await use('10', 'server_store', { action: 'set', key: 'scores', value: 'heron' })
   const firsts = () => sql("SELECT (SELECT count(*) FROM imp.messages WHERE guild_id = '1') || ' ' || (SELECT count(*) FROM imp.sessions WHERE guild_id = '1') || ' ' || (SELECT count(*) FROM imp.store WHERE guild_id = '1')")
