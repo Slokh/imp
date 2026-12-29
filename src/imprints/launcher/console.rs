@@ -15,9 +15,8 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::{WEB, failure, json_reply, library, missing, read_json, typed, web};
-use crate::{agent::now, app::App, db::Db, imprints::Imprints, servers};
+use crate::{agent::now, app::App, db::Db, imprints::Imprints, servers, spend::DAY};
 
-const DAY: i64 = 24 * 3_600_000;
 /// How far back failures are kept (events in db.rs).
 const FAILURES: i64 = 30 * DAY;
 
@@ -30,8 +29,11 @@ pub(super) fn owns(path: &str) -> bool {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Order {
+    /// Empty for the limit all servers share.
     server: String,
     action: Action,
+    /// The daily limit to set.
+    usd: Option<f64>,
 }
 
 #[derive(Deserialize)]
@@ -39,6 +41,7 @@ struct Order {
 enum Action {
     Approve,
     Suspend,
+    Limit,
 }
 
 pub(super) async fn serve(app: &Arc<App>, imprints: &Imprints, request: Request) -> Result<Reply, String> {
@@ -60,10 +63,22 @@ pub(super) async fn serve(app: &Arc<App>, imprints: &Imprints, request: Request)
                 Ok(order) => order,
                 Err(status) => return Ok(failure(status, "Invalid request")),
             };
+            const CHANGED: &str = "That server has changed. Reload to see it as it is now.";
+            if let Action::Limit = order.action {
+                let Some(usd) = order.usd.filter(|usd| usd.is_finite() && *usd >= 0.0) else {
+                    return Ok(failure(Status::BAD_REQUEST, "A limit is a number of dollars, 0 or more."));
+                };
+                if !app.db().save_day_limit(&order.server, usd).await? {
+                    return Ok(failure(Status::CONFLICT, CHANGED));
+                }
+                crate::log(json!({ "event": "limit.changed", "guild": order.server, "usd": usd }));
+                return Ok(json_reply(&view(app, &request.target).await?));
+            }
             let Ok(guild) = order.server.parse() else { return Ok(failure(Status::BAD_REQUEST, "Invalid request")) };
             let done = match order.action {
+                Action::Limit => unreachable!("handled above"),
                 Action::Approve => servers::approve(app, guild).await?,
-                Action::Suspend => servers::suspend(app, guild).await?.then_some(()).ok_or("That server has changed. Reload to see it as it is now."),
+                Action::Suspend => servers::suspend(app, guild).await?.then_some(()).ok_or(CHANGED),
             };
             Ok(match done {
                 Ok(()) => json_reply(&view(app, &request.target).await?),
@@ -84,7 +99,8 @@ async fn view(app: &App, target: &str) -> Result<Value, String> {
     for row in &failures {
         failed.entry(cell(row, 0)).or_default().push(json!({ "event": cell(row, 1), "count": number(row, 2), "last": number(row, 3) }));
     }
-    let known = db.console_servers().await?;
+    let known = db.console_servers(&(today * DAY).to_string()).await?;
+    let whole = db.console_limit(&(today * DAY).to_string()).await?;
     let known = known.iter().map(|row| {
         let id = cell(row, 0);
         let removed = cell(row, 3).parse::<i64>().ok();
@@ -96,11 +112,12 @@ async fn view(app: &App, target: &str) -> Result<Value, String> {
         };
         json!({
             "id": id, "state": state, "about": library::identity(app, id.parse().unwrap_or_default()), "address": cell(row, 4),
-            "goes": removed.map(|at| at + servers::KEPT), "failures": failed.remove(id).unwrap_or_default(),
+            "limit": dollars(row, 5), "spent": dollars(row, 6), "goes": removed.map(|at| at + servers::KEPT), "failures": failed.remove(id).unwrap_or_default(),
         })
     });
     view["known"] = known.collect();
     view["today"] = (today * DAY).into();
+    view["limit"] = json!({ "usd": whole.first().map(|row| dollars(row, 0)), "spent": whole.first().map(|row| dollars(row, 1)) });
     // What no server is known for: imp's own upkeep, and lines that don't say.
     view["failures"] = failed.into_values().flatten().collect();
     Ok(view)
@@ -111,6 +128,10 @@ fn cell(row: &SqlRow, index: usize) -> &str {
 }
 
 fn number(row: &SqlRow, index: usize) -> i64 {
+    cell(row, index).parse().unwrap_or_default()
+}
+
+fn dollars(row: &SqlRow, index: usize) -> f64 {
     cell(row, index).parse().unwrap_or_default()
 }
 
@@ -130,9 +151,17 @@ impl Db {
         self.query(SqlAccess::Read, "imp.console_failures", sql, &[from]).await
     }
 
-    async fn console_servers(&self) -> Result<Vec<SqlRow>, String> {
-        let sql = "SELECT s.guild_id, s.approved::text, s.suspended::text, s.removed_at::text, COALESCE(i.vanity, i.subdomain)
+    /// Every server, with its daily limit and what it spent since `day`.
+    async fn console_servers(&self, day: &str) -> Result<Vec<SqlRow>, String> {
+        let sql = "SELECT s.guild_id, s.approved::text, s.suspended::text, s.removed_at::text, COALESCE(i.vanity, i.subdomain), s.day_usd::text,
+               (SELECT coalesce(sum(usd), 0)::text FROM spend WHERE spend.guild_id = s.guild_id AND at >= $1::bigint)
              FROM servers s LEFT JOIN imprint_servers i ON i.guild = s.guild_id";
-        self.query(SqlAccess::Read, "imp.console_servers", sql, &[]).await
+        self.query(SqlAccess::Read, "imp.console_servers", sql, &[day]).await
+    }
+
+    /// The daily limit all servers share, and what they spent since `day`.
+    async fn console_limit(&self, day: &str) -> Result<Vec<SqlRow>, String> {
+        let sql = "SELECT value, (SELECT coalesce(sum(usd), 0)::text FROM spend WHERE at >= $1::bigint) FROM settings WHERE key = 'day_usd'";
+        self.query(SqlAccess::Read, "imp.console_limit", sql, &[day]).await
     }
 }

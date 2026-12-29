@@ -31,7 +31,7 @@ use crate::{
     discord::{Id, components, rest::File},
     llm::Usage,
     menu,
-    spend::{Call, Cost, Kind, OPENROUTER, Spend},
+    spend::{Call, Cost, DAY, Kind, OPENROUTER, Spend},
     text, tools, web,
 };
 
@@ -115,6 +115,11 @@ pub fn retry_after(error: &str) -> Duration {
     });
     seconds.map_or(RETRY_AFTER, |seconds| Duration::from_secs(seconds.clamp(5, 180)))
 }
+/// Answers someone in a server that spent its limit for today (UTC), without the model.
+fn spent_reply(now: i64) -> String {
+    format!("I've reached my spending limit for today. I'll be back <t:{}:R>.", (now - now % DAY + DAY) / 1000)
+}
+
 /// How long a turn runs before its message gets 👀.
 const EYES: Duration = Duration::from_secs(20);
 /// Failures in a row that end a schedule.
@@ -529,7 +534,10 @@ impl Agents {
             }
             control
         };
-        if let Some(control) = control {
+        // Past the day's limit a follow-up gets its own turn, which says so, rather than keeping this one going.
+        if let Some(control) = control
+            && !self.app.spent(&stored.guild_id).await
+        {
             if control.steer_with_id(turn.request_id.clone(), input(&turn.prompt, &turn.images)).await.is_ok() {
                 let _ = self.app.rest.react(channel, request, "👀").await;
                 return;
@@ -670,13 +678,21 @@ impl Agents {
                 continue;
             }
 
+            // A schedule's turn was checked when it came due (tick), and there is nobody to tell.
+            let spent = schedule_of(&turn.request_id).is_none() && self.app.spent(&turn.guild_id).await;
             running.lock().expect("running lock").web_budget = Arc::default();
             // Discord itself shows that an answer to a form is on its way.
             let typing = (!menu::asked_in_form(&turn.request_id)).then(|| self.typing(channel));
             let (eyes, eyed) = self.eyes(channel, &turn.request_id);
             let model = &self.app.config.model;
             let main = (&self.runtime, self.app.config.provider(model), model.id());
-            let mut outcome = self.run(main, &session, &turn.request_id, &turn, &mut live, &running).await;
+            let mut outcome = if spent {
+                crate::log(json!({ "event": "turn.spent", "request": turn.request_id }));
+                let _ = self.app.db().unsee(&turn.guild_id, &session).await;
+                Ok(Done { text: spent_reply(now()), ..Done::default() })
+            } else {
+                self.run(main, &session, &turn.request_id, &turn, &mut live, &running).await
+            };
             // A failed turn leaves its durable operation unfinished, and nanocode then refuses every
             // later operation in that session, a retry of the same turn included. So a turn that
             // can't finish where it is reruns once in a fresh session: on the fallback model when
@@ -745,7 +761,7 @@ impl Agents {
             };
             let text = if matches!(&buttons, Buttons::Row(_)) && text.trim().is_empty() && files.is_empty() { "Done.".to_owned() } else { text };
             let posted = self.deliver(channel, &turn, &text, files, buttons).await;
-            if failed.is_none() && posted.as_ref().is_ok_and(|posted| !posted.is_empty()) {
+            if failed.is_none() && !spent && posted.as_ref().is_ok_and(|posted| !posted.is_empty()) {
                 menu::remove(&self.app, channel, menu::replaces(&turn.request_id)).await;
             }
             let refused = posted.err();
@@ -1035,7 +1051,14 @@ impl Agents {
         crate::awaited::tick(&self.app, now).await;
         crate::servers::tick(&self.app, now).await;
         let guilds = self.app.active_ids();
-        let due = match self.app.db().due_schedules(&guilds, now).await {
+        let spent = match self.app.db().left_today(now).await {
+            Ok(left) => left.into_iter().filter(|(_, left)| *left <= 0.0).map(|(guild, _)| guild).collect(),
+            Err(error) => {
+                crate::log(json!({ "event": "limit.unread", "error": error }));
+                Vec::new()
+            }
+        };
+        let due = match self.app.db().due_schedules(&guilds, &spent, now).await {
             Ok(due) => due,
             Err(error) => return crate::log(json!({ "event": "schedule.unread", "error": error })),
         };
@@ -1087,7 +1110,7 @@ impl Agents {
         for schedule in triggers {
             let Some(on) = &schedule.on_message else { continue };
             let Ok(channel) = schedule.channel_id.parse::<Id>() else { continue };
-            if !on.matches(message) || schedule.due_at <= now {
+            if !on.matches(message) || schedule.due_at <= now || (!schedule.post && self.app.spent(&message.guild_id).await) {
                 continue;
             }
             let cooldown = schedule.every_ms.unwrap_or(TRIGGER_COOLDOWN);

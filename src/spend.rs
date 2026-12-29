@@ -11,6 +11,9 @@ use crate::{
     llm::{Usage, list_price, openrouter_id},
 };
 
+/// A day of spending, in UTC: every limit is for one.
+pub const DAY: i64 = 24 * 3_600_000;
+
 pub const ANTHROPIC: &str = "anthropic";
 pub const GOOGLE: &str = "google";
 pub const MERCATOR: &str = "mercator";

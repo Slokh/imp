@@ -263,7 +263,8 @@ impl Mercator {
         let total: f64 = quote["totalAmount"].as_str().and_then(|total| total.parse().ok()).ok_or("Mercator's quote had no total")?;
         let spent_turn = *turn.mercator_spent.lock().expect("mercator spent lock");
         let spent_day = app.db().mercator_spent_since(crate::agent::now() - 24 * 3_600_000).await.unwrap_or(0.0);
-        let limit = max.min(self.run_cap).min(self.turn_cap - spent_turn).min(self.day_cap - spent_day);
+        let left = app.db().left_today(crate::agent::now()).await?.get(&turn.guild.to_string()).copied().unwrap_or(0.0);
+        let limit = max.min(left).min(self.run_cap).min(self.turn_cap - spent_turn).min(self.day_cap - spent_day);
         if total > limit {
             let why = if total > max {
                 format!("the quote is {total} USD, over max_spend {max}")

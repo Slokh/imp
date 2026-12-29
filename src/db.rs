@@ -1,4 +1,4 @@
-use std::sync::Arc;
+use std::{collections::HashMap, sync::Arc};
 
 use nanocode::durability::{Sql, SqlAccess, SqlRow, SqlStatement};
 use nanocode_store_sql::{PgConnection, PgOptions};
@@ -9,7 +9,7 @@ use crate::{
     discord::cache::Readable,
     llm::Usage,
     memory::{Boundary, Kind, Member, Memory},
-    spend::{Call, Spend},
+    spend::{Call, DAY, Spend},
     watch::Watch,
 };
 
@@ -161,6 +161,9 @@ const SCHEMA: &[&str] = &[
     "ALTER TABLE servers ADD COLUMN IF NOT EXISTS removed_at BIGINT",
     // The role whose members are imp's admins there, besides whoever runs the server (App::admin).
     "ALTER TABLE servers ADD COLUMN IF NOT EXISTS admin_role TEXT NOT NULL DEFAULT ''",
+    // What imp may spend there in a day (UTC), in USD, and in every server together (Db::left_today).
+    "ALTER TABLE servers ADD COLUMN IF NOT EXISTS day_usd DOUBLE PRECISION NOT NULL DEFAULT 1",
+    "INSERT INTO settings (key, value) VALUES ('day_usd', '10') ON CONFLICT DO NOTHING",
     // discord.messages exposes sent_at as this expression, so discord_sql's time filters need indexes on it.
     "CREATE INDEX IF NOT EXISTS messages_author_sent ON messages (author_id, (to_timestamp(created_at / 1000.0)))",
     "CREATE INDEX IF NOT EXISTS messages_sent ON messages ((to_timestamp(created_at / 1000.0)))",
@@ -272,6 +275,7 @@ const SCHEMA: &[&str] = &[
        basis TEXT
      )",
     "CREATE INDEX IF NOT EXISTS spend_guild ON spend (guild_id, at)",
+    "CREATE INDEX IF NOT EXISTS spend_at ON spend (at)",
     "CREATE INDEX IF NOT EXISTS spend_request ON spend (request_id)",
     // The server store: JSON values imp keeps under keys it names (bets, leaderboards, queues). Like a memory,
     // a key is readable from the channels that can read the one it was made in.
@@ -609,7 +613,7 @@ impl Db {
     }
 
     /// How far each channel of a server is archived.
-    pub async fn read_marks(&self, guild: &str) -> Result<std::collections::HashMap<String, i64>> {
+    pub async fn read_marks(&self, guild: &str) -> Result<HashMap<String, i64>> {
         let rows = self
             .query(SqlAccess::Read, "imp.read_marks", "SELECT id, archived_to::text FROM channels WHERE guild_id = $1 AND archived_to IS NOT NULL", &[guild])
             .await?;
@@ -736,6 +740,12 @@ impl Db {
         .map(drop)
     }
 
+    /// Notes that a session never saw its last prompt, so the next one says it all again.
+    pub async fn unsee(&self, guild: &str, session: &str) -> Result<()> {
+        const SQL: &str = "UPDATE sessions SET seen_at = 0, emojis = '', roster = '' WHERE guild_id = $1 AND session = $2";
+        self.query(SqlAccess::Write, "imp.unsee", SQL, &[guild, session]).await.map(drop)
+    }
+
     /// Fails when the database can't answer.
     pub async fn ping(&self) -> Result<()> {
         self.query(SqlAccess::Read, "imp.ping", "SELECT 1::text", &[]).await.map(drop)
@@ -846,7 +856,7 @@ impl Db {
     }
 
     /// How often each custom emoji id appears in a server's messages since the given time (ms).
-    pub async fn emoji_counts(&self, guild: &str, since: i64) -> Result<std::collections::HashMap<String, u64>> {
+    pub async fn emoji_counts(&self, guild: &str, since: i64) -> Result<HashMap<String, u64>> {
         let rows = self
             .query(
                 SqlAccess::Read,
@@ -1247,6 +1257,25 @@ impl Db {
         self.query(SqlAccess::Write, "imp.drop_unknown_spend", SQL, &[guild, call]).await.map(drop)
     }
 
+    /// What each server may still spend today, in USD: what is left of its own limit, or of all servers' if that is less.
+    pub async fn left_today(&self, now: i64) -> Result<HashMap<String, f64>> {
+        let sql = "WITH today AS (SELECT guild_id, sum(usd) AS usd FROM spend WHERE at >= $1::bigint GROUP BY guild_id)
+             SELECT servers.guild_id, least(day_usd - coalesce(today.usd, 0),
+               (SELECT value::double precision FROM settings WHERE key = 'day_usd') - (SELECT coalesce(sum(usd), 0) FROM today))::text
+             FROM servers LEFT JOIN today ON today.guild_id = servers.guild_id";
+        let rows = self.query(SqlAccess::Read, "imp.left_today", sql, &[&(now - now % DAY).to_string()]).await?;
+        Ok(rows.iter().filter_map(|row| Some((text(row, 0), text(row, 1).parse().ok()?))).collect())
+    }
+
+    /// Sets what a server may spend in a day, or all of them together when `guild` is empty. False when there is no such server.
+    pub async fn save_day_limit(&self, guild: &str, usd: f64) -> Result<bool> {
+        if guild.is_empty() {
+            return self.save_setting("day_usd", &usd.to_string()).await.map(|()| true);
+        }
+        let sql = "UPDATE servers SET day_usd = $2::double precision WHERE guild_id = $1 RETURNING guild_id";
+        self.query(SqlAccess::Write, "imp.save_day_limit", sql, &[guild, &usd.to_string()]).await.map(|rows| !rows.is_empty())
+    }
+
     /// What Mercator runs cost since a time, over every server: the daily cap is the whole bot's.
     pub async fn mercator_spent_since(&self, after: i64) -> Result<f64> {
         let rows = self
@@ -1365,10 +1394,13 @@ impl Db {
         Ok(!rows.is_empty())
     }
 
-    /// The schedules due in these servers.
-    pub async fn due_schedules(&self, guilds: &[String], now: i64) -> Result<Vec<Schedule>> {
-        const SQL: &str = select_schedule!("WHERE guild_id = ANY($1::text[]) AND due_at <= $2::bigint ORDER BY schedules.due_at LIMIT 20");
-        let rows = self.query(SqlAccess::Read, "imp.due_schedules", SQL, &[&array(guilds), &now.to_string()]).await?;
+    /// The schedules due in these servers. In those that spent their day's limit, one that may start a turn waits.
+    pub async fn due_schedules(&self, guilds: &[String], spent: &[String], now: i64) -> Result<Vec<Schedule>> {
+        const SQL: &str = select_schedule!(
+            "WHERE guild_id = ANY($1::text[]) AND due_at <= $2::bigint
+             AND (guild_id <> ALL($3::text[]) OR post OR on_message IS NOT NULL OR watch::jsonb->>'op' = 'live') ORDER BY schedules.due_at LIMIT 20"
+        );
+        let rows = self.query(SqlAccess::Read, "imp.due_schedules", SQL, &[&array(guilds), &now.to_string(), &array(spent)]).await?;
         Ok(rows.iter().map(to_schedule).collect())
     }
 
@@ -1928,6 +1960,22 @@ mod tests {
 
         // Deleting a server keeps its dollars and days, and nothing that says whose they were.
         save(&Spend::new(db, &turn("other", "g2")), "", Kind::Image, Usage::default(), Cost::Unknown).await;
+        // A server stops at its own limit, or at the one all share.
+        db.add_server("g1").await.unwrap();
+        db.add_server("g2").await.unwrap();
+        let left = async |now| {
+            let left = db.left_today(now).await.unwrap();
+            ["g1", "g2"].map(|guild| (left[guild] * 1e4).round() / 1e4)
+        };
+        let sum = db.query(SqlAccess::Read, "test.sum", "SELECT sum(usd)::text FROM spend WHERE at >= 86400000", &[]).await.unwrap();
+        let sum: f64 = text(&sum[0], 0).parse().unwrap();
+        db.save_day_limit("g1", sum + 0.5).await.unwrap();
+        assert_eq!(left(86_400_500).await, [0.5, 1.0]);
+        db.save_day_limit("", sum + 0.25).await.unwrap();
+        assert_eq!(left(86_400_500).await, [0.25, 0.25]);
+        assert_eq!(left(2 * 86_400_000).await[1], 1.0, "a new day starts from nothing");
+        assert!(!db.save_day_limit("nowhere", 1.0).await.unwrap());
+
         let total = "SELECT round(sum(usd)::numeric, 4)::text, count(*)::text FROM spend";
         let before = db.query(SqlAccess::Read, "imp.test_total", total, &[]).await.unwrap();
         assert_eq!(before[0], [Some("1.0500".to_owned()), Some("9".to_owned())]);
@@ -2201,18 +2249,19 @@ mod tests {
             let id = db.add_schedule(&new, 1).await.unwrap();
             db.add_schedule(&NewSchedule { channel: "1002", due_at: 300, every_ms: None, ..new }, 1).await.unwrap();
             assert_eq!(db.schedules(&allowed).await.unwrap().len(), 1);
-            let due = db.due_schedules(&servers, 150).await.unwrap();
+            let due = db.due_schedules(&servers, &[], 150).await.unwrap();
             assert_eq!((due.len(), due[0].every_ms, due[0].prompt.as_str()), (1, Some(50), "standup"));
             assert_eq!(due[0].pings, ["7", "8"]);
+            assert!(db.due_schedules(&servers, &servers, 150).await.unwrap().is_empty(), "one that needs the model waits in a server that spent its limit");
             assert!(db.claim_schedule(&due[0], Some(200)).await.unwrap());
             assert!(!db.claim_schedule(&due[0], Some(200)).await.unwrap());
-            assert!(db.due_schedules(&servers, 150).await.unwrap().is_empty());
-            let later = db.due_schedules(&servers, 400).await.unwrap();
+            assert!(db.due_schedules(&servers, &[], 150).await.unwrap().is_empty());
+            let later = db.due_schedules(&servers, &[], 400).await.unwrap();
             assert_eq!(later.len(), 2);
             assert!(db.claim_schedule(&later[1], None).await.unwrap());
             assert!(!db.cancel_schedule(&id, &Readable::of(&["1002"])).await.unwrap());
             assert!(db.cancel_schedule(&id, &allowed).await.unwrap());
-            assert!(db.due_schedules(&servers, i64::MAX).await.unwrap().is_empty());
+            assert!(db.due_schedules(&servers, &[], i64::MAX).await.unwrap().is_empty());
             let watch = crate::watch::Watch {
                 url: "https://example.com/p".into(),
                 path: Some("a.b".into()),
@@ -2222,7 +2271,7 @@ mod tests {
             };
             let id = db.add_schedule(&NewSchedule { watch: Some(&watch), expires_at: Some(900), ..new }, 1).await.unwrap();
             db.watched("g1", &id, "4").await.unwrap();
-            let saved = db.due_schedules(&servers, 150).await.unwrap().remove(0);
+            let saved = db.due_schedules(&servers, &[], 150).await.unwrap().remove(0);
             assert_eq!((saved.watch.as_ref(), saved.last_value.as_deref(), saved.expires_at), (Some(&watch), Some("4"), Some(900)));
             assert!(db.end_schedule("g1", &id).await.unwrap());
             assert!(!db.end_schedule("g1", &id).await.unwrap());
@@ -2307,8 +2356,8 @@ mod tests {
             assert!(db.schedules(&elsewhere).await.unwrap().is_empty());
             assert!(!db.cancel_schedule(&id, &elsewhere).await.unwrap());
             assert!(!db.end_schedule("g2", &id).await.unwrap());
-            assert!(db.due_schedules(&["g2".to_owned()], i64::MAX).await.unwrap().is_empty());
-            assert_eq!(db.due_schedules(&servers, i64::MAX).await.unwrap().len(), 1);
+            assert!(db.due_schedules(&["g2".to_owned()], &[], i64::MAX).await.unwrap().is_empty());
+            assert_eq!(db.due_schedules(&servers, &[], i64::MAX).await.unwrap().len(), 1);
 
             // Each server's settings are its own.
             db.add_server("g1").await.unwrap();

@@ -3,10 +3,10 @@
 use nanocode::durability::SqlAccess;
 use serde_json::{Value, json};
 
-use super::DAY;
 use crate::{
     db::Db,
     llm::{Usage, list_price},
+    spend::DAY,
 };
 
 macro_rules! sums {
