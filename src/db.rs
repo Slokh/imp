@@ -110,7 +110,6 @@ const SCHEMA: &[&str] = &[
      )",
     "CREATE INDEX IF NOT EXISTS messages_channel ON messages (channel_id, created_at)",
     // The newest messages of a server or a person, from some channels: with the channel in the index, those elsewhere are skipped without being read.
-    "DROP INDEX IF EXISTS messages_author",
     "CREATE INDEX IF NOT EXISTS messages_newest ON messages (guild_id, created_at, channel_id)",
     "CREATE INDEX IF NOT EXISTS messages_newest_by ON messages (author_id, created_at, channel_id)",
     "CREATE INDEX IF NOT EXISTS messages_search ON messages USING GIN (search)",
@@ -167,14 +166,6 @@ const SCHEMA: &[&str] = &[
     // What imp may spend there in a day (UTC), in USD, and in every server together (Db::left_today).
     "ALTER TABLE servers ADD COLUMN IF NOT EXISTS day_usd DOUBLE PRECISION NOT NULL DEFAULT 10",
     "INSERT INTO settings (key, value) VALUES ('day_usd', '50') ON CONFLICT DO NOTHING",
-    // They began at $1 and $10. Raises those once, and leaves what the maintainer has changed.
-    "DO $$ BEGIN
-       IF (SELECT column_default FROM information_schema.columns WHERE table_schema = current_schema() AND table_name = 'servers' AND column_name = 'day_usd') = '1' THEN
-         UPDATE servers SET day_usd = 10 WHERE day_usd = 1;
-         UPDATE settings SET value = '50' WHERE key = 'day_usd' AND value = '10';
-         ALTER TABLE servers ALTER COLUMN day_usd SET DEFAULT 10;
-       END IF;
-     END $$",
     // discord.messages exposes sent_at as this expression, so discord_sql's time filters need indexes on it.
     "CREATE INDEX IF NOT EXISTS messages_author_sent ON messages (author_id, (to_timestamp(created_at / 1000.0)))",
     "CREATE INDEX IF NOT EXISTS messages_sent ON messages ((to_timestamp(created_at / 1000.0)))",

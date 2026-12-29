@@ -154,7 +154,7 @@ To anyone else it's a page that doesn't exist. Sign in at `https://open.imp.hous
 
 ### Reports
 
-People report problems and wishes by telling imp, and `scripts/debug.sh feedback` lists them. imp can also pass each one to Claude Code the moment it is saved (`src/reports.rs`): it starts a [scheduled task](https://code.claude.com/docs/en/routines#add-an-api-trigger) through the task's API trigger, with the report, the conversation around it, the server's other reports and what imp did for the request behind it, and makes no model call itself. If that fails, imp sends the maintainer a direct message, and the report is still in the list.
+People report problems and wishes by telling imp, and imp files a report itself when it can't do what someone wants. `scripts/debug.sh feedback` lists them. imp can also pass each one to Claude Code the moment it is saved (`src/reports.rs`): it starts a [scheduled task](https://code.claude.com/docs/en/routines#add-an-api-trigger) through the task's API trigger, with the report, the conversation around it, the server's other reports and what imp did for the request behind it, and makes no model call itself. If that fails, imp sends the maintainer a direct message, and the report is still in the list.
 
 Anyone in a server can write a report, so the task's prompt should treat it as data, and the task should have no connectors. To turn it on, set `IMP_REPORTS_HOOK` to the trigger's Fire URL, a space and its token; for the deployed instance that is an Actions secret, read at the next deploy. Remove it and redeploy to turn it off.
 
