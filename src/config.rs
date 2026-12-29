@@ -78,6 +78,8 @@ pub struct Config {
     pub time_zone: String,
     pub web_port: Option<u16>,
     pub discord_client_secret: Option<String>,
+    /// Where new reports go (reports.rs); they only stay in the database without it.
+    pub reports_hook: Option<crate::reports::Hook>,
 }
 
 impl Config {
@@ -159,6 +161,7 @@ impl Config {
                 port => Some(u16::try_from(port).map_err(|_| "IMP_WEB_PORT must be at most 65535")?),
             },
             discord_client_secret: env("IMP_DISCORD_CLIENT_SECRET").filter(|secret| !secret.is_empty()),
+            reports_hook: env("IMP_REPORTS_HOOK").filter(|hook| !hook.is_empty()).map(|hook| crate::reports::Hook::parse(&hook)).transpose()?,
             thinking: env("IMP_THINKING").unwrap_or_else(|| "low".to_owned()).parse().map_err(|error| format!("IMP_THINKING: {error}"))?,
         };
         let (claude, gemini, openai) = (config.anthropic_key.is_some(), config.gemini_key.is_some(), config.openai_key.is_some());

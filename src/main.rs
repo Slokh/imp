@@ -17,6 +17,7 @@ mod mercator;
 mod postgres;
 mod reader;
 mod render;
+mod reports;
 mod servers;
 mod settings;
 mod spend;

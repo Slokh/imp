@@ -88,11 +88,18 @@ const launches = mode === 'activity' || mode === 'isolation'
 let fixtureBlockedMember = false
 let fixtureExchanges = 0
 let fixtureIdentities = 0
+const reports = []
 const server = http.createServer((request, response) => {
   let body = ''
   request.on('data', (chunk) => (body += chunk))
   request.on('end', () => {
     const url = request.url ?? ''
+    if (url === '/reports') {
+      reports.push({ token: request.headers.authorization, text: JSON.parse(body).text })
+      // The second one fails, so imp has to tell its maintainer.
+      response.writeHead(reports.length === 2 ? 401 : 200)
+      return response.end('{}')
+    }
     if (launches && request.method === 'POST' && url === '/oauth2/token') {
       fixtureExchanges++
       const form = new URLSearchParams(body)
@@ -1218,6 +1225,11 @@ async function isolation(dispatch) {
   check('each server gets its own address for the same name', new URL(theirs.url).hostname !== new URL(ours.url).hostname &&
     (await page(theirs.url)).body.includes('walrus') && (await page(ours.url)).body.includes('heron'))
   check('setting up one never showed it the other', Object.values(ours).every((one) => !JSON.stringify(one).includes('walrus')))
+
+  check('each report reaches the maintainer\'s Claude with what imp did, and nothing from another server', reports.length === 2 &&
+    reports.every((one) => one.token === 'Bearer fixture') && reports[0].text.includes('walrus report') && reports[1].text.includes('heron report') &&
+    reports[1].text.includes(ours.report.id) && !reports[1].text.includes('walrus'))
+  check('and one that could not be sent is told to the maintainer', sent.some((payload) => payload.content?.includes("couldn't pass it to Claude: HTTP 401")))
 
   const listed = async (home) => {
     const read = []

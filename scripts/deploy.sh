@@ -45,13 +45,14 @@ openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:3072 -out "\$work/key" 2
 openssl pkey -in "\$work/key" -pubout
 EOF_KEY
 
-encrypted=$(python3 scripts/cloudflare.py | openssl pkeyutl -encrypt -pubin -inkey "$temp/host.pem" \
-  -pkeyopt rsa_padding_mode:oaep -pkeyopt rsa_oaep_md:sha256 -pkeyopt rsa_mgf1_md:sha256 | base64 -w0)
-activity_encrypted=
-if [[ -n "${IMP_DISCORD_CLIENT_SECRET:-}" ]]; then
-  activity_encrypted=$(printf '%s' "$IMP_DISCORD_CLIENT_SECRET" | openssl pkeyutl -encrypt -pubin -inkey "$temp/host.pem" \
-    -pkeyopt rsa_padding_mode:oaep -pkeyopt rsa_oaep_md:sha256 -pkeyopt rsa_mgf1_md:sha256 | base64 -w0)
-fi
+encrypt() {
+  openssl pkeyutl -encrypt -pubin -inkey "$temp/host.pem" \
+    -pkeyopt rsa_padding_mode:oaep -pkeyopt rsa_oaep_md:sha256 -pkeyopt rsa_mgf1_md:sha256 | base64 -w0
+}
+encrypted=$(python3 scripts/cloudflare.py | encrypt)
+activity_encrypted= reports_encrypted=
+[ -z "${IMP_DISCORD_CLIENT_SECRET:-}" ] || activity_encrypted=$(printf '%s' "$IMP_DISCORD_CLIENT_SECRET" | encrypt)
+[ -z "${IMP_REPORTS_HOOK:-}" ] || reports_encrypted=$(printf '%s' "$IMP_REPORTS_HOOK" | encrypt)
 # The Deployment is checked in; the image comes from this run's ECR copy.
 deployment=$(sed -e "s|__IMP_DEPLOY_IMAGE__|$DST|" -e "s|__IMP_MAINTAINER__|$IMP_MAINTAINER|" deploy/imp.yaml | base64 -w0)
 
@@ -74,28 +75,31 @@ if ! (
   echo "Could not install the tunnel connector credential." >&2
   exit 1
 fi
-# Secret-backed environment variables are read only when a pod starts. Use the
+# Secret-backed environment variables are read only when a pod starts. Use each
 # reconciled Secret's version so rerunning the same image also loads changes.
-activity_revision=disabled
-if [[ -n '$activity_encrypted' ]]; then
-  if ! activity_revision=\$(
-    printf '%s' '$activity_encrypted' | base64 -d |
-      openssl pkeyutl -decrypt -inkey "\$work/key" -pkeyopt rsa_padding_mode:oaep -pkeyopt rsa_oaep_md:sha256 -pkeyopt rsa_mgf1_md:sha256 |
-      k create secret generic imp-activity --from-file=IMP_DISCORD_CLIENT_SECRET=/dev/stdin \
-        --dry-run=client -o yaml |
-      k apply --server-side --field-manager=imp-deploy -f - -o jsonpath='{.metadata.resourceVersion}'
-  ) 2>/dev/null; then
-    echo "Could not install the Activity credentials." >&2
-    exit 1
+optional_secret() { # <secret> <variable> <ciphertext> <placeholder>; removes the Secret when there is no ciphertext
+  local revision=disabled
+  if [[ -n "\$3" ]]; then
+    if ! revision=\$(
+      printf '%s' "\$3" | base64 -d |
+        openssl pkeyutl -decrypt -inkey "\$work/key" -pkeyopt rsa_padding_mode:oaep -pkeyopt rsa_oaep_md:sha256 -pkeyopt rsa_mgf1_md:sha256 |
+        k create secret generic "\$1" --from-file="\$2=/dev/stdin" --dry-run=client -o yaml |
+        k apply --server-side --field-manager=imp-deploy -f - -o jsonpath='{.metadata.resourceVersion}'
+    ) 2>/dev/null; then
+      echo "Could not install \$1." >&2
+      exit 1
+    fi
+    if [[ ! "\$revision" =~ ^[a-zA-Z0-9._-]+$ ]]; then
+      echo "Could not read the version of \$1." >&2
+      exit 1
+    fi
+  else
+    k delete secret "\$1" --ignore-not-found >/dev/null
   fi
-  if [[ ! "\$activity_revision" =~ ^[a-zA-Z0-9._-]+$ ]]; then
-    echo "Could not read the Activity configuration version." >&2
-    exit 1
-  fi
-else
-  k delete secret imp-activity --ignore-not-found >/dev/null
-fi
-sed -i "s|__IMP_ACTIVITY_REVISION__|\$activity_revision|" "\$work/deployment.yaml"
+  sed -i "s|\$4|\$revision|" "\$work/deployment.yaml"
+}
+optional_secret imp-activity IMP_DISCORD_CLIENT_SECRET '$activity_encrypted' __IMP_ACTIVITY_REVISION__
+optional_secret imp-reports IMP_REPORTS_HOOK '$reports_encrypted' __IMP_REPORTS_REVISION__
 apply
 if ! k rollout status deployment/imp --timeout=300s; then
   k rollout undo deployment/imp

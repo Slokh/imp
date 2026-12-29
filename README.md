@@ -152,6 +152,12 @@ The Discord SDK bundle is pinned and checked in, so Cargo and the running bot do
 
 To anyone else it's a page that doesn't exist. Sign in at `https://open.imp.house/login`, which then opens it; a browser stays signed in for 30 days. It runs on the launcher, so it needs the settings above. It shows amounts, times and names, never messages or error text, and opening it makes no model calls.
 
+### Reports
+
+People report problems and wishes by telling imp, and `scripts/debug.sh feedback` lists them. imp can also pass each one to Claude Code the moment it is saved (`src/reports.rs`): it starts a [scheduled task](https://code.claude.com/docs/en/routines#add-an-api-trigger) through the task's API trigger, with the report and what imp did for the request behind it, and makes no model call itself. If that fails, imp sends the maintainer a direct message, and the report is still in the list.
+
+Anyone in a server can write a report, so the task's prompt should treat it as data, and the task should have no connectors. To turn it on, set `IMP_REPORTS_HOOK` to the trigger's Fire URL, a space and its token; for the deployed instance that is an Actions secret, read at the next deploy. Remove it and redeploy to turn it off.
+
 ## Design system
 
 [Hex](https://imp.house/hex/) shows the tokens, components and patterns that Imprints can share. A page opts in with `<link rel="stylesheet" href="/imp.css">` and an `imp-ui` wrapper; charts and other artifacts can use the same tokens from `/imp-tokens.json`.
