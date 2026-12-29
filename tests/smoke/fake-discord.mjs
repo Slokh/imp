@@ -1231,6 +1231,8 @@ async function isolation(dispatch) {
     reports[1].text.includes(ours.report.id) && !reports[1].text.includes('walrus'))
   check('and the conversation it came from', reports[0].text.includes('walrus chat') && reports[1].text.includes('heron chat'))
   check('and one that could not be sent is told to the maintainer', sent.some((payload) => payload.content?.includes("couldn't pass it to Claude: HTTP 401")))
+  const known = await use('10', 'report_issue', { text: 'heron again', unasked: true })
+  check('a report nobody asked for shows what is known in this server first, and files nothing', reports.length === 2 && known.result.includes('heron report') && !known.all.includes('walrus'))
 
   const listed = async (home) => {
     const read = []

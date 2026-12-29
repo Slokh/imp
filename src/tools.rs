@@ -128,6 +128,8 @@ fn output_schema(name: &str) -> Value {
             "follow_up": { "type": "boolean" },
             "related_to": { "type": "string", "description": "The closed report this new report relates to, if any." },
             "resolved": { "type": "boolean" },
+            "filed": { "type": "boolean", "description": "False when nothing was filed because known may cover it." },
+            "known": { "type": "array", "items": { "type": "object", "properties": { "id": { "type": "string" }, "text": { "type": "string" }, "closed": { "type": ["string", "null"], "description": "How it was closed, or null while open." } } } },
         } }),
         "server_settings" => json!({ "type": "object", "properties": {
             "address": { "type": "string" }, "permanent_address": { "type": "string" }, "admin_role": { "type": ["string", "null"] },
@@ -488,12 +490,15 @@ fn definitions() -> Vec<(&'static str, &'static str, Value)> {
             "report_issue",
             "Pass a problem or wish about you to your maintainer: something you got wrong or could not do, a bug, or a change someone wants in how you work \
              (\"fix yourself\", \"you should be able to...\"). They read these and change your code. Write what happened, what was expected, and the message or request it came from. Use id for follow-up; if that report is already closed, this files a new related report and returns its new number. \
+             Set unasked when nobody asked you to file it: any reports already known here come back first and nothing is filed. When one covers this, stop there; otherwise call again with new. \
              Use resolve only when the maintainer explicitly asks to close a numbered report, not when you merely pass it on or try a fix.",
             json!({
                 "type": "object",
                 "properties": {
                     "id": { "type": "string", "description": "An existing report number from this channel. Omit for a new report." },
                     "text": { "type": "string", "maxLength": 4000, "description": "Feedback, or the resolution when closing a report." },
+                    "unasked": { "type": "boolean", "description": "Nobody asked you to file this." },
+                    "new": { "type": "boolean", "description": "With unasked: none of the known reports covers this." },
                     "resolve": { "type": "boolean", "description": "Close this numbered report instead of adding feedback." },
                 },
                 "required": ["text"],
@@ -1922,6 +1927,9 @@ async fn evidence(app: &App, turn: &Turn, report: &str) -> Vec<(&'static str, Va
     found
 }
 
+/// How long after a report is closed imp still counts its problem as known.
+const KNOWN_REPORT_MS: i64 = 30 * 24 * 3_600_000;
+
 async fn report_issue(app: &App, turn: &Turn, input: &Value) -> Result<Value, String> {
     let report = string(input, "text").ok_or("text is required")?;
     let existing = input
@@ -1941,6 +1949,19 @@ async fn report_issue(app: &App, turn: &Turn, input: &Value) -> Result<Value, St
         }
         crate::log(json!({ "event": "feedback.resolved", "id": id, "request": turn.request }));
         return Ok(json!({ "id": id.to_string(), "resolved": true }));
+    }
+    // Each report starts work for the maintainer, so imp files on its own only what isn't known yet.
+    if input["unasked"].as_bool() == Some(true) {
+        if existing.is_some() {
+            return Err("That is already reported; leave it at that".into());
+        }
+        if input["new"].as_bool() != Some(true) {
+            let known = app.db().known_feedback(&turn.searchable(app), now - KNOWN_REPORT_MS).await?;
+            if !known.is_empty() {
+                let known: Vec<Value> = known.into_iter().map(|(id, text, closed)| json!({ "id": id, "text": text, "closed": closed })).collect();
+                return Ok(json!({ "filed": false, "known": known }));
+            }
+        }
     }
     let request = turn.request.to_string();
     let (id, follow_up) = if let Some(id) = existing {

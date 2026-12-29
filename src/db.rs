@@ -1332,6 +1332,14 @@ impl Db {
         Ok(rows.first().map(|row| text(row, 0)).unwrap_or_default())
     }
 
+    /// Reports made in these channels that are open or were closed since then, newest first: id, text and how it was closed.
+    pub async fn known_feedback(&self, channels: &Readable, since: i64) -> Result<Vec<(String, String, Option<String>)>> {
+        const SQL: &str = "SELECT id::text, left(text, 300), left(resolved, 200) FROM feedback
+            WHERE guild_id = $1 AND channel_id = ANY($2::text[]) AND (resolved IS NULL OR resolved_at > $3::bigint) ORDER BY feedback.id DESC LIMIT 30";
+        let rows = self.query(SqlAccess::Read, "imp.known_feedback", SQL, &[channels.guild(), &array(channels.ids()), &since.to_string()]).await?;
+        Ok(rows.iter().map(|row| (text(row, 0), text(row, 1), Some(text(row, 2)).filter(|note| !note.is_empty()))).collect())
+    }
+
     /// Append to an open report; a closed report instead gets a new, related report.
     /// The lock orders this with resolution, and the same request never adds feedback twice.
     pub async fn follow_up_feedback(
@@ -2363,10 +2371,14 @@ mod tests {
                 )
                 .await
                 .unwrap();
-            assert_eq!(ranked, vec![vec![Some(report.clone()), Some("3".into())], vec![Some(newer), Some("2".into())]]);
+            assert_eq!(ranked, vec![vec![Some(report.clone()), Some("3".into())], vec![Some(newer.clone()), Some("2".into())]]);
 
+            assert_eq!(db.known_feedback(&allowed, 0).await.unwrap().iter().map(|(id, ..)| id.clone()).collect::<Vec<_>>(), [newer.clone(), report.clone()]);
+            assert!(db.known_feedback(&Readable::of(&["1002"]), 0).await.unwrap().is_empty());
             assert!(!db.resolve_feedback("g1", id, "1002", "wrong channel", 5).await.unwrap());
             assert!(db.resolve_feedback("g1", id, "1001", "fixed", 5).await.unwrap());
+            assert_eq!(db.known_feedback(&allowed, 4).await.unwrap()[1].2.as_deref(), Some("fixed"));
+            assert_eq!(db.known_feedback(&allowed, 5).await.unwrap().len(), 1, "one closed long ago can be reported again");
             assert!(!db.resolve_feedback("g1", id, "1001", "don't change the resolution", 6).await.unwrap());
             assert_eq!(db.follow_up_feedback(("g1", "1001"), id, "u1", "t", "retry from before resolution", 6).await.unwrap(), Some((report.clone(), true)));
             assert_eq!(db.follow_up_feedback(("g1", "1002"), id, "u2", "u", "outside channel", 6).await.unwrap(), None);
