@@ -272,6 +272,10 @@ async fn openrouter(config: &Config, client: &Client, model: &str, ask: &Ask<'_>
         "max_tokens": ask.max_tokens,
         "usage": { "include": true },
     });
+    if ask.web.is_some() {
+        // Thinking counts toward max_tokens and is billed as output, and a lookup only has to report what it read.
+        body["reasoning"] = json!({ "effort": "low" });
+    }
     match &ask.web {
         Some(Web::Search { domains }) => {
             if !domains.is_empty() {
