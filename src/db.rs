@@ -1369,7 +1369,7 @@ impl Db {
     /// A server's latest reports besides this one, and how each was dealt with.
     pub async fn other_feedback(&self, guild: &str, id: &str) -> Result<Value> {
         let sql = "SELECT id::text, left(text, 500), left(coalesce(resolved, ''), 300), created_at::text FROM feedback
-                   WHERE guild_id = $1 AND id <> $2::bigint ORDER BY id DESC LIMIT 20";
+                   WHERE guild_id = $1 AND id <> $2::bigint ORDER BY feedback.id DESC LIMIT 20";
         let rows = self.query(SqlAccess::Read, "imp.other_feedback", sql, &[guild, id]).await?;
         Ok(rows
             .iter()
