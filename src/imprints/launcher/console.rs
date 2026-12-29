@@ -132,7 +132,7 @@ impl Db {
     }
 
     async fn console_servers(&self) -> Result<Vec<SqlRow>, String> {
-        let sql = "SELECT s.guild_id, s.approved::text, s.suspended::text, s.removed_at::text, i.subdomain
+        let sql = "SELECT s.guild_id, s.approved::text, s.suspended::text, s.removed_at::text, COALESCE(i.vanity, i.subdomain)
              FROM servers s LEFT JOIN imprint_servers i ON i.guild = s.guild_id";
         self.query(SqlAccess::Read, "imp.console_servers", sql, &[]).await
     }

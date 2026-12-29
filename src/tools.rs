@@ -129,6 +129,12 @@ fn output_schema(name: &str) -> Value {
             "related_to": { "type": "string", "description": "The closed report this new report relates to, if any." },
             "resolved": { "type": "boolean" },
         } }),
+        "server_settings" => json!({ "type": "object", "properties": {
+            "address": { "type": "string" }, "permanent_address": { "type": "string" }, "admin_role": { "type": ["string", "null"] },
+            "asker_can_change": { "type": "array", "items": { "type": "string" } },
+            "confirm": { "type": "string", "description": "The button now under your reply. Nothing changes until it's pressed." },
+            "will": { "type": "string", "description": "What pressing it does; say so." },
+        } }),
         "switch_model" => json!({ "type": "object", "properties": { "model": { "type": "string" }, "switched": { "type": "boolean" } } }),
         "publish" => json!({ "type": "object", "properties": {
             "url": { "type": "string" }, "version": { "type": "integer" }, "activity": { "type": "boolean" }
@@ -439,6 +445,21 @@ fn definitions() -> Vec<(&'static str, &'static str, Value)> {
             }),
         ),
         (
+            "server_settings",
+            "This server's settings: its web address, the role whose members can change these settings (your admins), and deleting an Imprint. \
+             Give no fields to see them and what the asker may change. People set these by asking you, so offer when someone wonders about one, such as a nicer address. \
+             Change one only when the person asks for it.",
+            json!({
+                "type": "object",
+                "properties": {
+                    "address": { "type": "string", "description": "The name to use in name.imp.house." },
+                    "admin_role": { "type": "string", "description": "A role's name, or none." },
+                    "delete_imprint": { "type": "string", "description": "The name in its link." },
+                    "server": { "type": "string", "description": "With delete_imprint: another server's address, for the maintainer only." },
+                },
+            }),
+        ),
+        (
             "discord_emoji",
             "Make a new custom emoji of your own from a workspace image, such as one generate_image made. It works in every server, in your replies and with discord_react, \
              and stays available in later conversations.",
@@ -729,6 +750,10 @@ async fn dispatch(app: &App, turn: &Turn, name: &str, input: &Value) -> Result<V
         "schedule" => schedule(app, turn, input).await,
         "fetch_url" => fetch_url(turn, input).await,
         "report_issue" => report_issue(app, turn, input).await,
+        "server_settings" => {
+            let user = requester(app, turn).await.and_then(|person| person.author_id.parse().ok());
+            crate::settings::ask(app, turn, user, input).await
+        }
         "switch_model" => switch_model(app, turn, input).await,
         "imp_debug" => debug(app, turn, input).await,
         "attach_file" => attach(turn, input).await,

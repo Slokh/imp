@@ -9,6 +9,8 @@ pub const SCHEMA: &[&str] = &[
     )",
     // What earlier versions counted publishes in.
     "ALTER TABLE imprint_servers DROP COLUMN IF EXISTS day, DROP COLUMN IF EXISTS published",
+    // The subdomain is the server's id: random, so it says nothing of the server, and never changed. The vanity is the name its admins picked.
+    "ALTER TABLE imprint_servers ALTER COLUMN subdomain SET DEFAULT 's-' || left(replace(gen_random_uuid()::text, '-', ''), 16), ADD COLUMN IF NOT EXISTS vanity TEXT UNIQUE",
     "CREATE TABLE IF NOT EXISTS imprints (
         id TEXT PRIMARY KEY, guild TEXT NOT NULL REFERENCES imprint_servers(guild), channel TEXT NOT NULL, chain TEXT NOT NULL, slug TEXT NOT NULL,
         activity BOOLEAN NOT NULL DEFAULT FALSE, tile JSONB,
@@ -77,7 +79,7 @@ pub struct Draft<'a> {
 /// The columns imprint() reads, first in the row, from imprints i and imprint_servers g.
 macro_rules! select_imprint {
     ($rest:literal) => {
-        concat!("SELECT i.id, g.subdomain, i.slug, i.activity::text", $rest)
+        concat!("SELECT i.id, COALESCE(g.vanity, g.subdomain), i.slug, i.activity::text", $rest)
     };
 }
 
@@ -103,7 +105,7 @@ impl Db {
         rows.first().map(|row| entry(row, 0).to_owned()).ok_or_else(|| "No signing key".into())
     }
 
-    pub async fn publish_imprint(&self, d: Draft<'_>, id: &str, default: &str) -> Result<Option<(Imprint, i32)>, String> {
+    pub async fn publish_imprint(&self, d: Draft<'_>, id: &str) -> Result<Option<(Imprint, i32)>, String> {
         // A server publishes one at a time, locked before the next statement takes its READ COMMITTED
         // snapshot, so two publishes of a name get their own version numbers. A message publishes once.
         let bytes = d.bytes.to_string();
@@ -113,10 +115,7 @@ impl Db {
                 "imprints.publish",
                 &[
                     SqlStatement { sql: "SELECT pg_advisory_xact_lock(hashtextextended($1, 1753))", params: vec![d.guild] },
-                    SqlStatement {
-                        sql: "INSERT INTO imprint_servers (guild, subdomain) VALUES ($1, $2) ON CONFLICT DO NOTHING",
-                        params: vec![d.guild, default],
-                    },
+                    SqlStatement { sql: "INSERT INTO imprint_servers (guild) VALUES ($1) ON CONFLICT DO NOTHING", params: vec![d.guild] },
                     SqlStatement {
                         sql: "WITH existing AS (
                                   SELECT id FROM imprints WHERE guild=$1 AND slug=$4
@@ -188,52 +187,75 @@ impl Db {
         .map(|_| ())
     }
 
-    pub async fn set_imprint_address(&self, guild: &str, subdomain: &str) -> Result<(), String> {
-        let rows = self
-            .query(
-                SqlAccess::Write,
-                "imprints.set_address",
-                "INSERT INTO imprint_servers (guild, subdomain)
-                 SELECT $1, $2 WHERE NOT EXISTS (SELECT FROM imprint_servers WHERE subdomain=$2 AND guild<>$1)
-                 ON CONFLICT (guild) DO UPDATE SET subdomain=EXCLUDED.subdomain RETURNING guild",
-                &[guild, subdomain],
-            )
-            .await?;
-        rows.first().map(|_| ()).ok_or_else(|| "That subdomain is already in use".into())
-    }
-
-    pub async fn imprint_delete(&self, label: Option<&str>, guild: &str, slug: &str) -> Result<bool, String> {
+    /// Gives a server the name its admins picked, in place of any earlier one. False when another server has it.
+    pub async fn set_imprint_vanity(&self, guild: &str, name: &str) -> Result<bool, String> {
         self.query(
             SqlAccess::Write,
-            "imprints.delete",
-            "DELETE FROM imprints i USING imprint_servers g WHERE i.guild=g.guild AND i.slug=$3
-             AND CASE WHEN $1='' THEN i.guild=$2 ELSE g.subdomain=$1 END RETURNING i.id",
-            &[label.unwrap_or_default(), guild, slug],
+            "imprints.set_vanity",
+            "INSERT INTO imprint_servers (guild, vanity)
+             SELECT $1, $2 WHERE NOT EXISTS (SELECT FROM imprint_servers WHERE $2 IN (subdomain, vanity) AND guild<>$1)
+             ON CONFLICT (guild) DO UPDATE SET vanity=EXCLUDED.vanity RETURNING guild",
+            &[guild, name],
         )
         .await
         .map(|rows| !rows.is_empty())
+    }
+
+    pub async fn imprint_address_taken(&self, name: &str) -> Result<bool, String> {
+        let sql = "SELECT guild FROM imprint_servers WHERE $1 IN (subdomain, vanity)";
+        self.query(SqlAccess::Read, "imprints.address_taken", sql, &[name]).await.map(|rows| !rows.is_empty())
+    }
+
+    /// An Imprint's id by its name in a server: the one at an address, or else this one.
+    pub async fn imprint_named(&self, address: Option<&str>, guild: &str, slug: &str) -> Result<Option<String>, String> {
+        self.query(
+            SqlAccess::Read,
+            "imprints.named",
+            "SELECT i.id FROM imprints i JOIN imprint_servers g ON g.guild=i.guild
+             WHERE i.slug=$3 AND CASE WHEN $1='' THEN i.guild=$2 ELSE $1 IN (g.subdomain, g.vanity) END",
+            &[address.unwrap_or_default(), guild, slug],
+        )
+        .await
+        .map(|rows| rows.first().map(|row| entry(row, 0).to_owned()))
+    }
+
+    /// The server an Imprint is in.
+    pub async fn imprint_owner(&self, id: &str) -> Result<Option<String>, String> {
+        let sql = "SELECT guild FROM imprints WHERE id=$1";
+        self.query(SqlAccess::Read, "imprints.owner", sql, &[id]).await.map(|rows| rows.first().map(|row| entry(row, 0).to_owned()))
+    }
+
+    pub async fn imprint_delete(&self, id: &str) -> Result<(), String> {
+        self.query(SqlAccess::Write, "imprints.delete", "DELETE FROM imprints WHERE id=$1", &[id]).await.map(drop)
     }
 
     pub async fn imprint_route(&self, subdomain: &str, slug: &str) -> Result<Option<Imprint>, String> {
         self.query(
             SqlAccess::Read,
             "imprints.resolve",
-            select_imprint!(" FROM imprints i JOIN imprint_servers g ON g.guild=i.guild JOIN servers s ON s.guild_id=g.guild AND s.approved AND s.removed_at IS NULL WHERE i.slug=$2 AND g.subdomain=$1"),
+            select_imprint!(" FROM imprints i JOIN imprint_servers g ON g.guild=i.guild JOIN servers s ON s.guild_id=g.guild AND s.approved AND s.removed_at IS NULL WHERE i.slug=$2 AND $1 IN (g.subdomain, g.vanity)"),
             &[subdomain, slug],
         )
         .await
         .map(|rows| rows.first().map(imprint))
     }
 
-    pub async fn imprint_server(&self, subdomain: &str) -> Result<Option<String>, String> {
-        let sql = "SELECT guild FROM imprint_servers g JOIN servers s ON s.guild_id=g.guild AND s.approved AND s.removed_at IS NULL WHERE subdomain=$1";
-        self.query(SqlAccess::Read, "imprints.server", sql, &[subdomain]).await.map(|rows| rows.first().map(|row| entry(row, 0).to_owned()))
+    /// The server at an address, and its current one. Both its id and its name find it.
+    pub async fn imprint_server(&self, address: &str) -> Result<Option<(String, String)>, String> {
+        let sql =
+            "SELECT guild, COALESCE(vanity, subdomain) FROM imprint_servers g JOIN servers s ON s.guild_id=g.guild AND s.approved AND s.removed_at IS NULL
+             WHERE $1 IN (subdomain, vanity)";
+        self.query(SqlAccess::Read, "imprints.server", sql, &[address])
+            .await
+            .map(|rows| rows.first().map(|row| (entry(row, 0).to_owned(), entry(row, 1).to_owned())))
     }
 
-    pub async fn imprint_address(&self, guild: &str) -> Result<Option<String>, String> {
-        self.query(SqlAccess::Read, "imprints.address", "SELECT subdomain FROM imprint_servers WHERE guild=$1", &[guild])
-            .await
-            .map(|rows| rows.first().map(|row| entry(row, 0).to_owned()))
+    /// A server's current address and its id, which it gets here if it has none yet.
+    pub async fn imprint_address(&self, guild: &str) -> Result<(String, String), String> {
+        let sql = "INSERT INTO imprint_servers (guild) VALUES ($1) ON CONFLICT (guild) DO UPDATE SET guild=EXCLUDED.guild
+             RETURNING COALESCE(vanity, subdomain), subdomain";
+        let rows = self.query(SqlAccess::Write, "imprints.address", sql, &[guild]).await?;
+        rows.first().map(|row| (entry(row, 0).to_owned(), entry(row, 1).to_owned())).ok_or_else(|| "No address".into())
     }
 
     /// A revision wasn't asked for in a message, so the last version that was decides who sees the Imprint and when it last changed.
@@ -430,36 +452,54 @@ impl Db {
 pub async fn verify_publishing(db: &Db) {
     let guild = super::random::<12>().unwrap();
     let other = super::random::<12>().unwrap();
-    let hostname = "synthetic-".to_owned() + &super::random::<9>().unwrap();
+    let name = "synthetic-".to_owned() + &super::random::<9>().unwrap();
     fn draft<'a>(guild: &'a str, request: &'a str, bytes: usize) -> Draft<'a> {
         Draft { guild, channel: "test", chain: "chain", slug: "toy", request, files: "{}", bytes, activity: None, metadata: "" }
     }
 
     db.add_server(&guild).await.unwrap();
     let order = format!("{guild}.first");
-    let (first, version) = db.publish_imprint(draft(&guild, &order, 4 * 1024 * 1024), &guild, &hostname).await.unwrap().unwrap();
+    let (first, version) = db.publish_imprint(draft(&guild, &order, 4 * 1024 * 1024), &guild).await.unwrap().unwrap();
     assert_eq!(version, 1);
-    let renamed = format!("{hostname}-renamed");
-    db.set_imprint_address(&guild, &renamed).await.unwrap();
-    assert!(db.imprint_route(&renamed, "toy").await.unwrap().is_none(), "a server waiting for approval serves nothing");
+    let permanent = first.subdomain.clone();
+    assert!(permanent.len() == 18 && super::label(&permanent) && !super::free_form(&permanent));
+    assert!(db.imprint_route(&permanent, "toy").await.unwrap().is_none(), "a server waiting for approval serves nothing");
     assert!(db.approve_server(&guild).await.unwrap());
-    assert!(db.imprint_route(&hostname, "toy").await.unwrap().is_none());
-    assert_eq!(db.imprint_route(&renamed, "toy").await.unwrap().unwrap().id, first.id);
-    db.set_imprint_address(&guild, &hostname).await.unwrap();
-    assert!(db.set_imprint_address(&other, &hostname).await.is_err());
-    assert!(db.publish_imprint(draft(&other, &order, 1), &other, &hostname).await.unwrap().is_none());
-    assert_eq!(db.publish_imprint(draft(&guild, &order, 1), &other, &hostname).await.unwrap().unwrap().1, 1);
-    assert!(!db.imprint_delete(None, &other, "toy").await.unwrap());
-    assert!(db.imprint_delete(None, &guild, "toy").await.unwrap());
+    let renamed = format!("{name}-renamed");
+    for picked in [&renamed, &name] {
+        assert!(!db.imprint_address_taken(picked).await.unwrap() && db.set_imprint_vanity(&guild, picked).await.unwrap());
+        for address in [picked, &permanent] {
+            let found = db.imprint_route(address, "toy").await.unwrap().unwrap();
+            assert_eq!((&found.id, &found.subdomain), (&first.id, picked));
+            assert_eq!(db.imprint_server(address).await.unwrap(), Some((guild.clone(), picked.clone())));
+        }
+    }
+    assert!(db.imprint_route(&renamed, "toy").await.unwrap().is_none());
+    let (_, others) = db.imprint_address(&other).await.unwrap();
+    for taken in [&name, &permanent] {
+        assert!(!db.set_imprint_vanity(&other, taken).await.unwrap() && db.imprint_address_taken(taken).await.unwrap());
+    }
+    assert!(!db.set_imprint_vanity(&guild, &others).await.unwrap());
+    assert!(db.set_imprint_vanity(&other, &renamed).await.unwrap(), "a name left behind is free");
+    assert_eq!(db.imprint_address(&other).await.unwrap(), (renamed, others));
+    assert!(db.publish_imprint(draft(&other, &order, 1), &other).await.unwrap().is_none());
+    assert_eq!(db.publish_imprint(draft(&guild, &order, 1), &other).await.unwrap().unwrap().1, 1);
+    assert_eq!(db.imprint_named(None, &other, "toy").await.unwrap(), None);
+    for address in [None, Some(name.as_str()), Some(permanent.as_str())] {
+        assert_eq!(db.imprint_named(address, if address.is_some() { &other } else { &guild }, "toy").await.unwrap().as_ref(), Some(&first.id));
+    }
+    assert_eq!(db.imprint_owner(&first.id).await.unwrap().as_ref(), Some(&guild));
+    db.imprint_delete(&first.id).await.unwrap();
+    assert_eq!(db.imprint_owner(&first.id).await.unwrap(), None);
 
     for index in 1..3 {
         let request = format!("{guild}.{index}");
         let from_another_thread = Draft { channel: "another", chain: "new", ..draft(&guild, &request, 4 * 1024 * 1024) };
-        let (imprint, version) = db.publish_imprint(from_another_thread, &other, &hostname).await.unwrap().unwrap();
+        let (imprint, version) = db.publish_imprint(from_another_thread, &other).await.unwrap().unwrap();
         assert_eq!(imprint.id, other);
         assert_eq!(db.published_in(&request, &guild).await.unwrap().unwrap().id, imprint.id);
-        assert!(db.published_in(&request, &hostname).await.unwrap().is_none());
-        assert!(db.imprint_snapshot(&hostname, "toy").await.unwrap().is_none());
+        assert!(db.published_in(&request, &name).await.unwrap().is_none());
+        assert!(db.imprint_snapshot(&name, "toy").await.unwrap().is_none());
         assert_ne!(imprint.id, first.id);
         assert_eq!(version, index);
     }
@@ -469,16 +509,16 @@ pub async fn verify_publishing(db: &Db) {
 #[cfg(test)]
 pub async fn verify_revisions(db: &Db) {
     let guild = "g1";
-    let host = format!("revised-{}", super::random::<9>().unwrap().replace(['_', '-'], "0").to_ascii_lowercase());
     let files = r#"{"index.html":"b25l","art/a.txt":"b25l"}"#;
     let draft = Draft { guild, channel: "general", chain: "chain", slug: "toy", request: "1", files, bytes: 6, activity: None, metadata: "" };
-    let (first, _) = db.publish_imprint(draft, "revised", &host).await.unwrap().unwrap();
+    let (first, _) = db.publish_imprint(draft, "revised").await.unwrap().unwrap();
+    let host = first.subdomain.as_str();
     db.add_server(guild).await.unwrap();
     db.approve_server(guild).await.unwrap();
     db.set_imprint_state(&first.id, "best", "7").await.unwrap();
     let before = db.imprint_library(guild).await.unwrap().remove(0);
 
-    let revised = super::revise(db, &host, "toy", true, r#"{"index.html":"dHdv"}"#).await.unwrap();
+    let revised = super::revise(db, host, "toy", true, r#"{"index.html":"dHdv"}"#).await.unwrap();
     assert_eq!((&revised["version"], &revised["activity"]), (&2.into(), &true.into()));
     let after = db.imprint_library(guild).await.unwrap().remove(0);
     assert_eq!((after.imprint.id.as_str(), after.version, after.imprint.activity), (first.id.as_str(), 2, true));
@@ -488,9 +528,9 @@ pub async fn verify_revisions(db: &Db) {
     assert_eq!(db.imprint_file(&first.id, Some(1), "index.html").await.unwrap().unwrap(), (1, "b25l".into()));
     assert_eq!(db.imprint_state(&first.id, Some("best")).await.unwrap(), Value::from(7));
 
-    assert!(super::revise(db, &host, "missing", false, r#"{"index.html":"dHdv"}"#).await.is_err());
+    assert!(super::revise(db, host, "missing", false, r#"{"index.html":"dHdv"}"#).await.is_err());
     for changes in [r#"{"../x":"dHdv"}"#, r#"{"v/1.txt":"dHdv"}"#, r#"{"index.html":"!"}"#, r#"{"imprint.json":"e30"}"#] {
-        assert!(super::revise(db, &host, "toy", false, changes).await.is_err(), "{changes}");
+        assert!(super::revise(db, host, "toy", false, changes).await.is_err(), "{changes}");
     }
-    assert!(db.imprint_delete(None, guild, "toy").await.unwrap());
+    db.imprint_delete(&first.id).await.unwrap();
 }

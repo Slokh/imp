@@ -193,6 +193,7 @@ struct Done {
     files: Vec<File>,
     offer: Option<actions::Offer>,
     library: bool,
+    confirm: Option<Value>,
 }
 
 /// How a form that asked something is answered: as Discord's reply to it, for the 15 minutes its token lasts.
@@ -710,7 +711,7 @@ impl Agents {
                 let _ = self.app.rest.unreact(channel, request, "👀").await;
             }
             let failed = outcome.as_ref().err().cloned();
-            let Done { text, files, offer, library } = match outcome {
+            let Done { text, files, offer, library, confirm } = match outcome {
                 Ok(done) => done,
                 Err(error) => {
                     crate::log(json!({ "event": "turn.failed", "session": session, "channel": channel, "request": turn.request_id, "error": error }));
@@ -732,6 +733,7 @@ impl Agents {
                 None
             };
             let buttons = match (&failed, &offer, imprint) {
+                _ if confirm.is_some() => Buttons::Row(actions::row(confirm.as_slice())),
                 (_, _, Some(imprint)) => {
                     Buttons::Row(actions::open_row(&imprint, guild.is_some_and(|guild| crate::imprints::launcher::available(&self.app, guild))))
                 }
@@ -928,7 +930,8 @@ impl Agents {
         let offered = request != 0 && !matches!(form, Some((menu::Form::AskPrivately, _)));
         let offer = if offered { actions::offer(&state.made.lock().expect("made lock")) } else { None };
         let library = offered && *state.library.lock().expect("library lock");
-        Ok(Done { text: outcome?, files: state.take_files(), offer, library })
+        let confirm = state.confirm.lock().expect("confirm lock").take();
+        Ok(Done { text: outcome?, files: state.take_files(), offer, library, confirm })
     }
 
     async fn open(&self, runtime: &Nanocode, session: &str) -> Result<Live, String> {

@@ -49,7 +49,7 @@ pub(super) async fn lookup(app: &App, server: &str) -> Result<Option<Id>, String
     if !label(server) {
         return Ok(None);
     }
-    Ok(app.db().imprint_server(server).await?.and_then(|guild| guild.parse().ok()))
+    Ok(app.db().imprint_server(server).await?.and_then(|(guild, _)| guild.parse().ok()))
 }
 
 pub(super) async fn list(app: &App, server: &str, user: Id) -> Result<Reply, String> {

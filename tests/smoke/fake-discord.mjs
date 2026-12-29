@@ -423,7 +423,7 @@ async function buttons(dispatch) {
   const made = (test, ms = 20_000) => until(() => sent.some(test), ms).then(() => sent.find(test))
 
   await until(() => commands.length > 1, 5_000)
-  check('adds its commands and keeps the launch command', commands.map((command) => command.name + command.type).join() === 'Ask imp3,Remind me3,imp1,launch4')
+  check('adds its commands and keeps the launch command', commands.map((command) => command.name + command.type).join() === 'Ask imp3,Remind me3,launch4')
 
   const plain = await say(alex, '<@900> hello')
   check('an ordinary reply has no buttons', plain.content === 'Hi.' && !plain.components)
@@ -494,18 +494,25 @@ async function buttons(dispatch) {
   process.exit(0)
 }
 
-const slashIn = (guild_id, channel_id) => async (dispatch, user, action, ...options) => {
+/// Someone in a server uses imp's message menu (type 2) or a button on one of its messages (type 3).
+const interact = async (guild_id, channel_id, user, type, data, on) => {
   const before = answers.length
-  dispatch('INTERACTION_CREATE', {
-    id: nextId(), application_id: '900', type: 2, token: 'token', version: 1, guild_id, channel_id,
-    channel: { id: channel_id, type: 0 }, member: { ...member(user), permissions: '0' },
-    data: { id: '1', name: 'imp', type: 1, options: [{ name: action, type: 1, options: options.map(([name, value]) => ({ name, type: name === 'role' ? 8 : 3, value })) }] },
-    locale: 'en-US', guild_locale: 'en-US', app_permissions: '0', entitlements: [], authorizing_integration_owners: {}, context: 0,
+  dispatchAll('INTERACTION_CREATE', {
+    id: nextId(), application_id: '900', type, token: 'token', version: 1, guild_id, channel_id, channel: { id: channel_id, type: 0 }, member: { ...member(user), permissions: '0' },
+    ...(on ? { message: byId.get(on.id) } : {}), data, locale: 'en-US', guild_locale: 'en-US', app_permissions: '0', entitlements: [], authorizing_integration_owners: {}, context: 0,
   })
   await until(() => answers.length > before, 5_000)
-  return answers.at(-1).data?.content
+  return answers.at(-1)
 }
-const impSlash = slashIn('1', '10')
+const confirmButton = (asked) => asked.posts.at(-1).components?.[0].components[0]
+/// Presses the button under a settings change: what only they are told, or else what the message says once it's made.
+const confirm = async (asked, user) => {
+  const [payload, before] = [asked.posts.at(-1), edits.length]
+  const answer = await interact('1', '10', user, 3, { component_type: 2, custom_id: confirmButton(asked).custom_id, id: 1 }, payload)
+  if (answer.type === 4) return answer.data.flags === 64 && answer.data.content
+  await until(() => edits.slice(before).some((edit) => edit.id === payload.id && edit.components.length === 0), 10_000)
+  return edits.slice(before).find((edit) => edit.id === payload.id).content
+}
 
 async function activity(dispatch) {
   const web = 'https://open.imp.house', discord = 'https://900.discordsays.com'
@@ -1059,21 +1066,47 @@ async function imprints(dispatch) {
     (await req(a.hostname, '/i/toy/v/2/')).body.includes('revision'))
   await say('publish-other', first)
 
-  check('only someone who manages the server picks its admin role', (await impSlash(dispatch, sam, 'admins', ['role', '5'])).includes('manage this server') &&
-    (await impSlash(dispatch, sam, 'address', ['name', 'test-server'])).includes('Only') &&
-    (await impSlash(dispatch, owner, 'admins', ['role', '1'])).includes('everyone') && (await impSlash(dispatch, owner, 'admins', ['role', '5'])).includes('<@&5>') &&
-    (await impSlash(dispatch, sam, 'admins')).includes('Only'))
+  const ask = (user, input) => use('10', 'server_settings', input, user)
+  const shown = async (user) => (await ask(user, {})).result.replaceAll('\\', '')
+  const id = a.hostname
+  check('a server starts at its id, and imp says who can change what', /^s-[0-9a-f]{16}\.imp\.house$/.test(id) &&
+    (await shown(alex)).includes('"asker_can_change":[]') && (await shown(owner)).includes('"asker_can_change":["address","delete_imprint","admin_role"]') &&
+    (await shown(alex)).includes('"address":"https://' + id + '"'))
 
-  check('non-admin cannot delete or set the address', (await impSlash(dispatch, alex, 'delete', ['imprint', 'toy'])).includes('Only') &&
-    (await impSlash(dispatch, alex, 'address', ['name', 'test-server'])).includes('Only'))
-  check('administrator can set the address', (await impSlash(dispatch, sam, 'address', ['name', 'test-server'])).includes('test-server.imp.house') &&
+  check('only someone who manages the server picks its admin role', (await ask(sam, { admin_role: 'mods' })).result.includes('Only') &&
+    (await ask(owner, { admin_role: 'everyone' })).result.includes('Pick another role') && (await ask(owner, { admin_role: 'nobody' })).result.includes('No role'))
+  const role = await ask(owner, { admin_role: 'Mods' })
+  check('and it changes when they press, not anyone else', confirmButton(role).label === 'Make admins: mods' && (await confirm(role, sam)).includes('Only') &&
+    (await ask(sam, { address: 'test-server' })).result.includes('Only') && (await confirm(role, owner)).includes('<@&5>') &&
+    (await shown(sam)).includes('"asker_can_change":["address","delete_imprint"]') && (await ask(sam, { admin_role: 'none' })).result.includes('Only'))
+
+  check('a non-admin cannot delete or set the address', (await ask(alex, { delete_imprint: 'toy' })).result.includes('Only') && (await ask(alex, { address: 'test-server' })).result.includes('Only'))
+  check('nor can an admin take a reserved name or something like an id', (await ask(sam, { address: 'open' })).result.includes('Pick another name') &&
+    (await ask(sam, { address: 's-0123456789abcdef' })).result.includes('Pick another name'))
+  const named = await ask(sam, { address: 'Test Server' })
+  check('an admin gives the server a name at once', !named.posts.at(-1).components && named.result.includes('https://test-server.imp.house') && named.result.includes('https://' + id) &&
     (await req('test-server.imp.house', '/i/toy/')).status === 200)
-  check('the address it replaced stops working', (await req(a.hostname, '/i/toy/')).status === 404)
-  check('administrator cannot act across servers', (await impSlash(dispatch, sam, 'delete', ['server', 'test-server'], ['imprint', 'toy'])).includes('maintainer'))
-  check('a bad server name never falls back to this server', (await impSlash(dispatch, sam, 'delete', ['imprint', 'toy'], ['server', '!'])).includes('maintainer') &&
-    (await req('test-server.imp.house', '/i/toy/')).status === 200)
-  check('administrator can delete all versions of their Imprint by its title', (await impSlash(dispatch, sam, 'delete', ['imprint', 'Toy'])).includes('Deleted') &&
-    (await req('test-server.imp.house', '/i/toy/v/1/')).status === 404 && (await req('test-server.imp.house', '/i/other/')).status === 200)
+  const leads = async (path, name) => {
+    const moved = await req(id, path)
+    return moved.status === 307 && moved.headers['cache-control'].includes('no-store') && moved.headers.location === 'https://' + name + '.imp.house' + path
+  }
+  check('its id leads there, keeping the rest of the link', await leads('/', 'test-server') && await leads('/i/toy/?level=2', 'test-server') && await leads('/i/toy/v/1/', 'test-server') &&
+    await leads('/i/toy/game.js', 'test-server') && (await req(id, '/i/toy/_imp/error/1', { message: 'sample error' })).status === 204)
+  const again = await use('10', 'publish', { folder: 'toy', name: 'other' })
+  check('new links use the name', confirmButton(again).url === 'https://test-server.imp.house/i/other/')
+
+  const move = await ask(sam, { address: 'new-name' })
+  check('replacing a name waits for an admin to press', confirmButton(move).label === 'Move to new-name.imp.house' && (await confirm(move, alex)).includes('Only') &&
+    (await req('test-server.imp.house', '/i/toy/')).status === 200 && (await req('new-name.imp.house', '/i/toy/')).status === 404)
+  check('then the old name stops and the id follows', (await confirm(move, sam)).includes('https://new-name.imp.house') && (await req('new-name.imp.house', '/i/toy/')).status === 200 &&
+    (await req('test-server.imp.house', '/i/toy/')).status === 404 && await leads('/i/toy/', 'new-name'))
+
+  check('an admin cannot act across servers', (await ask(sam, { delete_imprint: 'toy', server: 'new-name' })).result.includes('maintainer') && (await ask(sam, { delete_imprint: 'toy', server: '!' })).result.includes('maintainer'))
+  const gone = await ask(sam, { delete_imprint: 'Toy' })
+  check('deleting waits for an admin to press', confirmButton(gone).label === 'Delete toy' && confirmButton(gone).style === 4 && (await confirm(gone, alex)).includes('Only') &&
+    (await req('new-name.imp.house', '/i/toy/')).status === 200)
+  check('then every version is gone, and only of that one', (await confirm(gone, sam)).includes('Deleted') && (await req('new-name.imp.house', '/i/toy/v/1/')).status === 404 &&
+    (await req('new-name.imp.house', '/i/other/')).status === 200 && (await confirm(gone, sam)).includes('already gone'))
   out({ done: true })
   process.exit(0)
 }
@@ -1177,14 +1210,22 @@ async function isolation(dispatch) {
   check('nor did anything get there', asks.slice(from).every((ask) => !JSON.stringify(ask).includes('walrus')) &&
     sent.slice(posted).every((payload) => payload.channel_id === '10') && !deleted.length)
 
-  await impSlash(dispatch, owner, 'admins', ['role', '5'])
-  await slashIn('2', '20')(dispatch, owner, 'address', ['name', 'second-server'])
+  const settings = (home, user, input) => use(home, 'server_settings', input, user)
+  await confirm(await settings('10', owner, { admin_role: '<@&5>' }), owner)
+  await settings('20', owner, { address: 'second-server' })
   const theirPage = 'https://second-server.imp.house/i/toy/'
-  check('an address belongs to one server', (await impSlash(dispatch, sam, 'address', ['name', 'second-server'])).includes('taken'))
-  await impSlash(dispatch, sam, 'address', ['name', 'first-server'])
-  check('a new address moves only its own server', (await page('https://first-server.imp.house/i/toy/')).body.includes('heron') && (await page(theirPage)).body.includes('walrus'))
-  check('deleting an Imprint leaves the other of its name', (await impSlash(dispatch, sam, 'delete', ['imprint', 'toy'])).includes('Deleted') &&
+  check('a name belongs to one server, and nobody gets its id', (await settings('10', sam, { address: 'second-server' })).result.includes('Another server') &&
+    (await settings('10', sam, { address: new URL(theirs.url).hostname })).result.includes('Pick another name'))
+  await settings('10', sam, { address: 'first-server' })
+  check('a new name moves only its own server', (await page('https://first-server.imp.house/i/toy/')).body.includes('heron') && (await page(theirPage)).body.includes('walrus') &&
+    (await page(ours.url)).status === 307 && (await page(theirs.url)).status === 307)
+  const gone = await settings('10', sam, { delete_imprint: 'toy' })
+  check('deleting an Imprint leaves the other of its name', (await confirm(gone, sam)).includes('Deleted') &&
     (await page('https://first-server.imp.house/i/toy/')).status === 404 && (await page(theirPage)).body.includes('walrus'))
+  await use('20', 'publish', { folder: 'toy', name: 'spare' })
+  const far = await settings('10', owner, { delete_imprint: 'spare', server: new URL(theirs.url).hostname })
+  check('only the maintainer reaches another server', (await confirm(far, sam)).includes('maintainer') && (await page('https://second-server.imp.house/i/spare/')).status === 200)
+  check('by its id or its name', (await confirm(far, owner)).includes('Deleted') && (await page('https://second-server.imp.house/i/spare/')).status === 404 && (await page(theirPage)).status === 200)
 
   const refused = async (home, tool, input, user) => (await use(home, tool, input, user)).result.includes('Only')
   const allowed = async (...asked) => !(await refused(...asked))
@@ -1193,7 +1234,7 @@ async function isolation(dispatch) {
   check('but can change what imp looks like', await allowed('10', 'discord_profile', { status: 'idle' }) && await allowed('10', 'discord_emoji', { name: 'heron', path: 'toy/index.html' }))
   check('an admin can', await allowed('10', 'discord_profile', { nickname: 'Heron' }, sam) && await allowed('10', 'server_memory', { ...boundary, person: '102' }, sam))
   check('but not what reaches further', await refused('10', 'switch_model', { action: 'switch', model: 'default' }, sam) && await refused('20', 'discord_profile', { nickname: 'Heron' }, sam))
-  await impSlash(dispatch, owner, 'admins')
+  await confirm(await use('10', 'server_settings', { admin_role: 'none' }, owner), owner)
   check('an admin role can be taken back', await refused('10', 'discord_profile', { nickname: 'Heron' }, sam))
 
   const kept = await listed('20')
@@ -1243,7 +1284,8 @@ async function gate() {
   dispatch('GUILD_CREATE', added)
   await wait(1_500)
   check('it is asked once, and nothing is read, kept or said meanwhile', sent.length === 1 && !asks.length && !count('messages') && !count('channels'))
-  check('nor do commands work', (await slashIn('2', '20')(dispatch, kim, 'address', ['name', 'early'])).includes('approve') && !count('imprint_servers', 'guild'))
+  const early = message(idAt(0), '20', alex, 'early')
+  check('nor does its message menu work', (await interact('2', '20', kim, 2, { id: '1', name: 'Ask imp', type: 3, target_id: early.id, resolved: { messages: { [early.id]: early } } })).data.content.includes('approve'))
 
   check('only the maintainer approves', (await press(alex, asking)).type === 4 && sql("SELECT approved FROM imp.servers WHERE guild_id = '2'") === 'f')
   // Its busiest channel has a mark from when reads stopped early, which says nothing about its start.

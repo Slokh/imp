@@ -52,17 +52,18 @@ Discord gateway event
 | Imprints | `publish` (publish or update a page), `imprint_guide` (how to build one, read only then), `imprint_list` (find links or share the Library button), `imprint_state` (read shared state), `imprint_checkout` (copy published files for editing) and `imprint_errors` (browser errors) |
 | Web | `web_search`, `read_page`, `mercator` |
 | Time | `schedule`: one-off and recurring turns or plain posts, turns before a poll closes or an event starts, `watch` (checks a public URL on an interval without the model and starts a turn only when a condition holds or the watch expires) and `on_message` (fires on a matching message). `time_zone` keeps each person's zone |
-| Memory and upkeep | `server_store` (small values kept by key, such as scores and lists), `server_memory` (memories people ask imp to keep, the nicknames people give themselves, and boundaries people set about themselves), `imp_debug` (imp reads its own turn record and transcript to explain what it did), `report_issue` (files or follows up on feedback; the maintainer can close a report explicitly), `switch_model` |
+| Memory and upkeep | `server_store` (small values kept by key, such as scores and lists), `server_memory` (memories people ask imp to keep, the nicknames people give themselves, and boundaries people set about themselves), `imp_debug` (imp reads its own turn record and transcript to explain what it did), `report_issue` (files or follows up on feedback; the maintainer can close a report explicitly), `server_settings` (the server's address, who its admins are and deleting an Imprint), `switch_model` |
 
 `generate_image` appears only when an image key is set, and `mercator` only when Mercator is connected.
 
 ### Who can change what
 
-The maintainer is `IMP_MAINTAINER` (a Discord user ID), in every server. A server's admins are its owner, anyone whose role has Administrator or Manage Server, and anyone with the role picked with `/imp admins role:<role>`, which only the first two can pick. Code checks this on every change (`App::admin`), and an admin reaches only their own server.
+The maintainer is `IMP_MAINTAINER` (a Discord user ID), in every server. A server's admins are its owner, anyone whose role has Administrator or Manage Server, and anyone with the role the first two picked by asking imp. Code checks this on every change (`App::admin`), and again when someone presses the button that confirms it. An admin reaches only their own server.
 
 | Who | What |
 | --- | --- |
-| Server admins | `/imp address` and `/imp delete`, imp's nickname, other people's boundaries and sensitive memories, and Change and Cancel on anyone's event or schedule (moderators too) |
+| The owner and people who manage the server | Picking the admin role |
+| Server admins | The server's address, deleting its Imprints, imp's nickname, other people's boundaries and sensitive memories, and Change and Cancel on anyone's event or schedule (moderators too) |
 | Anyone who asks | imp's picture, banner, About Me, status and emoji, which show in every server |
 | The maintainer only | The console, approving and suspending servers, `switch_model`, deleting another server's Imprints and closing feedback |
 
@@ -101,12 +102,15 @@ Ask imp in a Discord channel to make a public game, toy or page. It publishes a 
 
 Published pages are called Imprints. Each server owns its own: publishing the same name from any conversation in the server makes a new version at the same URL and keeps the page's history and state, and another name makes another Imprint. The latest version lives at `https://<server>.imp.house/i/<imprint>/`, older ones at `/i/<imprint>/v/<number>/`.
 
-The server's subdomain is its library. It asks for Discord sign-in and lists the Imprints whose original and latest publishing channels the member can see. That keeps the list private, not the pages.
+Every server has an address like `s-0123456789abcdef.imp.house` that never changes, and its admins can add a name, like `paper-club.imp.house`. imp's links use the name when there is one, and the first address redirects to it. Changing the name frees the old one, whose links stop working.
 
-Server admins manage Imprints with slash commands:
+The server's address opens its library. It asks for Discord sign-in and lists the Imprints whose original and latest publishing channels the member can see. That keeps the list private, not the pages.
 
-- `/imp address name:<name>` picks the server's subdomain, which is random until then. Links on the previous one stop working.
-- `/imp delete imprint:<name>` deletes an Imprint with its versions and state. imp's maintainer can add `server:<subdomain>`.
+There are no slash commands. People set up their server by asking imp:
+
+- "@imp make our address paper-club" gives the server a name. Replacing one waits for a button.
+- "@imp delete the pocket-putt Imprint" deletes it with its versions and state, once an admin presses the button. imp's maintainer can name another server's address.
+- "@imp let the mods role change your settings" picks the admin role, once someone who manages the server presses the button.
 
 `scripts/revise.sh <server> <imprint> <folder> [--activity]` publishes a new version of an existing Imprint from a local folder, without a Discord message or a model turn. Files missing from the folder keep their latest published contents.
 

@@ -17,6 +17,7 @@ mod postgres;
 mod reader;
 mod render;
 mod servers;
+mod settings;
 mod spend;
 mod sql_guard;
 mod text;
@@ -213,8 +214,7 @@ async fn run() -> Result<(), String> {
                 let application = ready.application.id.get();
                 let commands_app = Arc::clone(&app);
                 nanocode_executor::spawn(async move {
-                    let commands = actions::commands(commands_app.imprints.get().is_some());
-                    if let Err(error) = commands_app.rest.register_commands(application, &commands).await {
+                    if let Err(error) = commands_app.rest.register_commands(application, &actions::commands()).await {
                         log(json!({ "event": "commands.unregistered", "error": error.to_string() }));
                     }
                 });
