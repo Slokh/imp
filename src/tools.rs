@@ -2059,11 +2059,23 @@ const TRIGGER_MIN_MINUTES: i64 = 10;
 
 /// A message trigger from the tool's on_message: the channel must be one everyone here can read,
 /// so what it passes on is safe to post here.
-fn message_trigger(app: &App, turn: &Turn, on: &Value) -> Result<crate::db::OnMessage, String> {
+fn message_trigger(app: &App, turn: &Turn, input: &Value) -> Result<crate::db::OnMessage, String> {
+    let on = &input["on_message"];
     let readable = turn.searchable(app);
     let channel_id = match on["channel"].as_str() {
         Some(reference) => channel(app, turn, &readable, reference)?.to_string(),
         None => turn.channel.to_string(),
+    };
+    // Reactions go on the messages it watches, so for those either channel means the one to watch.
+    let channel_id = match input["channel"].as_str().filter(|_| on["react"].as_array().is_some_and(|react| !react.is_empty())) {
+        Some(reference) => {
+            let other = channel(app, turn, &readable, reference)?.to_string();
+            if on["channel"].is_string() && other != channel_id {
+                return Err("channel and on_message.channel differ; reactions go where the messages are, so give one".into());
+            }
+            other
+        }
+        None => channel_id,
     };
     let from = match on["from"].as_str() {
         Some(reference) => {
@@ -2152,10 +2164,7 @@ async fn schedule(app: &App, turn: &Turn, input: &Value) -> Result<Value, String
             if let Some(watch) = &watch {
                 watch.validate()?;
             }
-            let on_message = match input.get("on_message").filter(|on| !on.is_null()) {
-                Some(on) => Some(message_trigger(app, turn, on)?),
-                None => None,
-            };
+            let on_message = if input["on_message"].is_null() { None } else { Some(message_trigger(app, turn, input)?) };
             if on_message.is_some() && watch.is_some() {
                 return Err("Use watch or on_message, not both".into());
             }
