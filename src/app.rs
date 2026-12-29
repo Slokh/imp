@@ -202,6 +202,17 @@ impl App {
         self.active.lock().expect("active lock").contains(&guild)
     }
 
+    /// Whether a server spent its limit for today, or all of them theirs. One that can't be checked goes on.
+    pub async fn spent(&self, guild: &str) -> bool {
+        match self.db.left_today(crate::agent::now()).await {
+            Ok(left) => left.get(guild).is_some_and(|left| *left <= 0.0),
+            Err(error) => {
+                crate::log(serde_json::json!({ "event": "limit.unread", "guild": guild, "error": error }));
+                false
+            }
+        }
+    }
+
     /// Whether someone runs a server, so may say who else is imp's admin there: imp's maintainer runs them all.
     pub fn runs(&self, guild: Id, user: Id) -> bool {
         user == self.config.maintainer || self.cache().guild(guild).is_some_and(|guild| guild.managed_by(user))

@@ -986,6 +986,33 @@ async function maintain(dispatch, request, alexCookie, published) {
   await use('10', 'server_store', { action: 'list' })
   check('reads what was missed, runs what was due and answers again', asks.length > calls)
 
+  const cap = async (server, usd) => {
+    const answer = await request(api, { cookie, value: { server, action: 'limit', usd } })
+    return answer.status === 200 ? JSON.parse(answer.data) : answer.status
+  }
+  const own = (view) => view.known.find(({ id }) => id === '1')
+  const limits = JSON.parse((await request(api, { cookie })).data)
+  check('limits start at $1 a server and $10 in all', own(limits).limit === 1 && own(limits).spent === 0.875 && isDeepStrictEqual(limits.limit, { usd: 10, spent: 0.875 }))
+  check('a limit is an amount, for a server imp knows', await cap('1', -1) === 400 && await cap('1', null) === 400 && await cap('nowhere', 1) === 409)
+  const spentReply = () => sent.filter(({ content }) => content?.startsWith("I've reached my spending limit")).length
+  const asked = asks.length
+  check('the console sets a server’s limit', own(await cap('1', 0.5)).limit === 0.5)
+  say('<@900> anything while spent')
+  await until(() => spentReply() === 1, 10_000)
+  sql(`INSERT INTO imp.schedules (guild_id, channel_id, author_id, author_name, due_at, prompt, created_at) VALUES ('1', '10', '102', 'Alex', ${Date.now()}, 'think while spent', 0)`)
+  plan('reminder while spent')
+  await until(() => posted('reminder while spent'), 35_000)
+  await wait(1_000)
+  check('past it, imp says so without the model, and a schedule that needs it waits', asks.length === asked && sql("SELECT count(*) FROM imp.schedules WHERE prompt = 'think while spent'") === '1')
+  await cap('1', 1)
+  await until(() => asks.length > asked, 35_000)
+  check('raising it runs what waited', sql("SELECT count(*) FROM imp.schedules WHERE prompt = 'think while spent'") === '0')
+  check('the one for all servers holds too', (await cap('', 0.5)).limit.usd === 0.5)
+  say('<@900> anything while all is spent')
+  await until(() => spentReply() === 2, 10_000)
+  await cap('', 10)
+  check('and lifts', (await use('10', 'server_store', { action: 'list' })).posts.length > 0 && spentReply() === 2)
+
   guilds.push(second)
   dispatch('GUILD_CREATE', second)
   // imp saves the server after it asks about it.

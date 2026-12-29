@@ -226,6 +226,24 @@ function errors(failures) {
   }));
 }
 
+/// What was spent of a daily limit, and a field to change it. `id` is empty for the limit all servers share.
+function limit(id, name, { limit, spent }) {
+  const input = make('input', 'imp-input');
+  Object.assign(input, { id: 'limit-' + id, type: 'number', min: 0, step: 'any', required: true, inputMode: 'decimal', value: limit });
+  input.setAttribute('aria-label', 'Daily limit in dollars for ' + name);
+  const label = make('label', '', 'Daily limit in dollars');
+  label.htmlFor = input.id;
+  const save = make('button', 'imp-button', 'Save');
+  save.dataset.variant = 'secondary';
+  save.setAttribute('aria-label', 'Save the daily limit for ' + name);
+  const form = make('form', 'imp-field', label, make('div', 'imp-row', input, save), hint(dollars(spent) + ' spent today' + (spent >= limit ? '. It’s reached, so imp answers nobody until midnight UTC.' : '')));
+  form.onsubmit = event => {
+    event.preventDefault();
+    change({ server: id, action: 'limit', usd: input.valueAsNumber }, input.id);
+  };
+  return form;
+}
+
 function server(item) {
   const name = item.about.name || item.address || item.id;
   const icon = make('span', 'icon', [...name][0].toUpperCase());
@@ -244,12 +262,13 @@ function server(item) {
     button.type = 'button';
     if (item.state === 'approved') button.dataset.variant = 'secondary';
     button.setAttribute('aria-label', button.textContent + ' ' + name);
-    button.dataset.server = item.id;
-    button.onclick = () => change(item, item.state === 'approved' ? 'suspend' : 'approve');
+    button.id = 'turn-' + item.id;
+    button.onclick = () => change({ server: item.id, action: item.state === 'approved' ? 'suspend' : 'approve' }, button.id);
     header.append(button);
   }
   const card = make('article', 'server imp-card imp-stack', header);
   if (item.goes) card.append(hint('imp was removed. Its data ' + (item.goes > Date.now() ? 'is deleted on ' + date(item.goes) : 'is being deleted') + '.'));
+  else card.append(limit(item.id, name, item));
   card.append(errors(item.failures));
   return card;
 }
@@ -261,6 +280,7 @@ function show(view) {
   document.getElementById('spend').replaceChildren(...spending(view));
   const known = view.known.filter(({ id }) => !picked || id === picked).sort((a, b) => ORDER.indexOf(a.state) - ORDER.indexOf(b.state));
   document.getElementById('servers').replaceChildren(...known.map(server));
+  document.getElementById('limit').replaceChildren(limit('', 'every server together', { limit: view.limit.usd, spent: view.limit.spent }));
   const waiting = view.known.filter(({ state }) => state === 'waiting').length;
   document.getElementById('waiting').hidden = !waiting;
   document.querySelector('#waiting a').textContent = times(waiting, 'server is', 'servers are') + ' waiting for approval';
@@ -285,12 +305,12 @@ async function load(order) {
   if (asked === latest) show(view);
 }
 
-async function change({ id }, action) {
-  const buttons = document.querySelectorAll('#servers button');
+async function change(order, focus) {
+  const buttons = document.querySelectorAll('#limit button, #servers button');
   for (const button of buttons) button.disabled = true;
   try {
-    await load({ server: id, action });
-    document.querySelector('[data-server="' + id + '"]')?.focus();
+    await load(order);
+    document.getElementById(focus)?.focus();
   } catch (failure) {
     fail(failure);
     for (const button of buttons) button.disabled = false;

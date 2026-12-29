@@ -21,6 +21,8 @@ legend { position: absolute; inline-size: 1px; block-size: 1px; overflow: hidden
 
 .halves { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 20rem), 1fr)); gap: var(--imp-space-4); align-items: start; }
 
+input[type='number'] { inline-size: 8rem; }
+
 /* A label with its amount at the end, and what else there is to say below. */
 .rows > li { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: var(--imp-space-1) var(--imp-space-4); padding-block: var(--imp-space-2); }
 .rows > li > *, summary > * { overflow-wrap: anywhere; }
