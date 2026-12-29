@@ -1006,9 +1006,21 @@ impl Agents {
         Ok(sent["id"].as_str().and_then(|id| id.parse().ok()))
     }
 
+    /// Archives each later message of a reply as a reply to the one before it. Discord shows only the first as a
+    /// reply, so without this, answering a later one would start a conversation that knows nothing of this one.
+    async fn link_parts(&self, channel: Id, posted: &[Id]) {
+        for pair in posted.windows(2) {
+            let Ok(message) = self.app.rest.message(channel, pair[1]).await else { continue };
+            let mut stored = self.app.cache().convert(&message);
+            stored.reply_to = Some(pair[0].to_string());
+            let _ = self.app.db().save_message(&stored).await;
+        }
+    }
+
     /// Posts a turn's reply and keeps whether all of it reached Discord; the error is Discord's refusal.
     async fn deliver(&self, channel: Id, turn: &PendingTurn, text: &str, mut files: Vec<File>, buttons: Buttons) -> Result<Vec<Id>, String> {
         let request = turn.request_id.as_str();
+        let form = self.answer(request).is_some();
         let mut text = if matches!(buttons, Buttons::Library) {
             files.clear();
             String::new()
@@ -1024,6 +1036,10 @@ impl Agents {
         let parts = if matches!(buttons, Buttons::Library) { vec![String::new()] } else { components::parts(&text) };
         let posted = post_parts(&parts, &files, &nonce(request), &Reply { agents: self, channel, request, buttons }).await;
         self.answers.lock().expect("answers lock").remove(request);
+        // A form's answer may be private, so it stays out of the archive.
+        if let (Ok(posted), false) = (&posted, form) {
+            self.link_parts(channel, posted).await;
+        }
         let db = self.app.db();
         let saved = match &posted {
             Ok(_) => db.finish_turn(turn, TurnStatus::Delivered, now()).await,
