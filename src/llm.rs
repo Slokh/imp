@@ -117,6 +117,7 @@ pub fn charged(reply: &Value) -> Option<f64> {
 }
 
 async fn claude(config: &Config, client: &Client, model: &str, ask: &Ask<'_>) -> Result<Reply, String> {
+    let key = config.anthropic_key.as_deref().ok_or("ANTHROPIC_API_KEY is required for a Claude model")?;
     let mut body = json!({
         "max_tokens": ask.max_tokens + THINKING_BUDGET,
         "messages": [{ "content": ask.user, "role": "user" }],
@@ -142,7 +143,7 @@ async fn claude(config: &Config, client: &Client, model: &str, ask: &Ask<'_>) ->
     let post = |body: &Value| {
         client
             .post(config.endpoint.as_str())
-            .header("x-api-key", config.api_key.as_str())
+            .header("x-api-key", key)
             .header("anthropic-version", "2023-06-01")
             .header("anthropic-beta", "web-fetch-2025-09-10")
             .json(body)
@@ -545,7 +546,7 @@ pub fn dotted(id: &str) -> String {
 
 /// Routes a model to where it runs: Claude on the Anthropic endpoint, Gemini on Google's API and
 /// GPT on OpenAI's when there's a key for them, anything else on OpenRouter.
-pub fn route(model: Model, gemini_key: bool, openai_key: bool) -> Model {
+pub fn route(model: Model, claude_key: bool, gemini_key: bool, openai_key: bool) -> Model {
     match model {
         Model::OpenRouter(id) => {
             if let Some(name) = id.strip_prefix("google/").filter(|name| gemini_key && name.starts_with("gemini-")) {
@@ -554,7 +555,7 @@ pub fn route(model: Model, gemini_key: bool, openai_key: bool) -> Model {
             if let Some(name) = id.strip_prefix("openai/").filter(|name| openai_key && name.starts_with("gpt-")) {
                 return Model::OpenAi(name.to_owned());
             }
-            if let Some(name) = id.strip_prefix("anthropic/").map(|name| name.replace('.', "-")).filter(|name| name.starts_with("claude-")) {
+            if let Some(name) = id.strip_prefix("anthropic/").map(|name| name.replace('.', "-")).filter(|name| claude_key && name.starts_with("claude-")) {
                 return match name.parse() {
                     Ok(claude) => Model::Claude(claude),
                     Err(_) => Model::ClaudeId(name),
@@ -562,6 +563,7 @@ pub fn route(model: Model, gemini_key: bool, openai_key: bool) -> Model {
             }
             Model::OpenRouter(id)
         }
+        Model::Claude(_) | Model::ClaudeId(_) if !claude_key => Model::OpenRouter(openrouter_id(model.id())),
         Model::Gemini(name) if !gemini_key => Model::OpenRouter(format!("google/{name}")),
         Model::OpenAi(name) if !openai_key => Model::OpenRouter(format!("openai/{name}")),
         model => model,
@@ -592,17 +594,19 @@ mod tests {
     #[test]
     fn routes_each_model_to_its_own_provider() {
         let gemini = Model::OpenRouter("google/gemini-helium".into());
-        assert_eq!(route(gemini.clone(), true, false), Model::Gemini("gemini-helium".into()));
-        assert_eq!(route(gemini, false, false), Model::OpenRouter("google/gemini-helium".into()));
-        assert_eq!(route(Model::Gemini("gemini-helium".into()), false, false), Model::OpenRouter("google/gemini-helium".into()));
+        assert_eq!(route(gemini.clone(), false, true, false), Model::Gemini("gemini-helium".into()));
+        assert_eq!(route(gemini, false, false, false), Model::OpenRouter("google/gemini-helium".into()));
+        assert_eq!(route(Model::Gemini("gemini-helium".into()), false, false, false), Model::OpenRouter("google/gemini-helium".into()));
         let gpt = Model::OpenRouter("openai/gpt-6.3-astra".into());
-        assert_eq!(route(gpt.clone(), false, true), Model::OpenAi("gpt-6.3-astra".into()));
-        assert_eq!(route(gpt, false, false), Model::OpenRouter("openai/gpt-6.3-astra".into()));
-        assert!(matches!(route(Model::OpenRouter("anthropic/claude-opus-5.5".into()), false, false), Model::Claude(_)));
-        assert_eq!(route(Model::OpenRouter("anthropic/claude-opus-5.6".into()), false, false), Model::ClaudeId("claude-opus-5-6".into()));
+        assert_eq!(route(gpt.clone(), false, false, true), Model::OpenAi("gpt-6.3-astra".into()));
+        assert_eq!(route(gpt, false, false, false), Model::OpenRouter("openai/gpt-6.3-astra".into()));
+        assert!(matches!(route(Model::OpenRouter("anthropic/claude-opus-5.5".into()), true, false, false), Model::Claude(_)));
+        assert_eq!(route(Model::OpenRouter("anthropic/claude-opus-5.6".into()), true, false, false), Model::ClaudeId("claude-opus-5-6".into()));
+        assert_eq!(route(Model::OpenRouter("anthropic/claude-opus-5.6".into()), false, true, true), Model::OpenRouter("anthropic/claude-opus-5.6".into()));
+        assert_eq!(route(Model::ClaudeId("claude-opus-5-6".into()), false, true, true), Model::OpenRouter("anthropic/claude-opus-5.6".into()));
         assert_eq!(Model::parse("claude-opus-5-6"), Ok(Model::ClaudeId("claude-opus-5-6".into())));
         assert!(Model::parse("gpt-x").is_ok() && Model::parse("nonsense").is_err());
-        assert_eq!(route(Model::OpenRouter("x-ai/grok-4.7".into()), true, true), Model::OpenRouter("x-ai/grok-4.7".into()));
+        assert_eq!(route(Model::OpenRouter("x-ai/grok-4.7".into()), true, true, true), Model::OpenRouter("x-ai/grok-4.7".into()));
     }
 
     #[test]

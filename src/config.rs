@@ -35,11 +35,21 @@ impl Model {
     }
 }
 
+/// The keys that would run a model routed to OpenRouter: its own provider's, when it has one, or OpenRouter's.
+fn keys(model: &Model) -> &'static str {
+    match model.id().split_once('/') {
+        Some(("anthropic", _)) => "ANTHROPIC_API_KEY or OPENROUTER_API_KEY",
+        Some(("google", name)) if name.starts_with("gemini-") => "GEMINI_API_KEY or OPENROUTER_API_KEY",
+        Some(("openai", name)) if name.starts_with("gpt-") => "OPENAI_API_KEY or OPENROUTER_API_KEY",
+        _ => "OPENROUTER_API_KEY",
+    }
+}
+
 const DEFAULT_FALLBACK: &str = "openai/gpt-6.3-astra";
 
 #[derive(Clone)]
 pub struct Config {
-    pub api_key: String,
+    pub anthropic_key: Option<String>,
     pub compact_at: u64,
     pub context_messages: usize,
     pub database_url: String,
@@ -85,9 +95,9 @@ impl Config {
 
     /// A model id as imp will run it: parsed, then routed to its own provider (llm::route).
     pub fn resolve(&self, id: &str) -> Result<Model, String> {
-        let model = crate::llm::route(Model::parse(id)?, self.gemini_key.is_some(), self.openai_key.is_some());
+        let model = crate::llm::route(Model::parse(id)?, self.anthropic_key.is_some(), self.gemini_key.is_some(), self.openai_key.is_some());
         if matches!(model, Model::OpenRouter(_)) && self.openrouter_key.is_none() {
-            return Err(format!("{} needs OPENROUTER_API_KEY", model.id()));
+            return Err(format!("{} needs {}", model.id(), keys(&model)));
         }
         Ok(model)
     }
@@ -118,7 +128,7 @@ impl Config {
             Some(value) => value.parse::<f64>().map_err(|_| format!("{name} must be a number of dollars")),
         };
         let mut config = Self {
-            api_key: required("ANTHROPIC_API_KEY")?,
+            anthropic_key: env("ANTHROPIC_API_KEY").filter(|key| !key.is_empty()),
             compact_at: number("IMP_COMPACT_AT_TOKENS", 50_000)?,
             context_messages: number("IMP_CONTEXT_MESSAGES", 40)? as usize,
             database_url: required("DATABASE_URL")?,
@@ -156,14 +166,16 @@ impl Config {
             discord_client_secret: env("IMP_DISCORD_CLIENT_SECRET").filter(|secret| !secret.is_empty()),
             thinking: env("IMP_THINKING").unwrap_or_else(|| "low".to_owned()).parse().map_err(|error| format!("IMP_THINKING: {error}"))?,
         };
-        let (gemini, openai) = (config.gemini_key.is_some(), config.openai_key.is_some());
-        config.model = crate::llm::route(config.model, gemini, openai);
-        config.fallback_model = config.fallback_model.map(|model| crate::llm::route(model, gemini, openai));
-        if matches!(config.fallback_model, Some(Model::OpenRouter(_))) && config.openrouter_key.is_none() {
-            return Err("IMP_FALLBACK_MODEL needs OPENROUTER_API_KEY".to_owned());
+        let (claude, gemini, openai) = (config.anthropic_key.is_some(), config.gemini_key.is_some(), config.openai_key.is_some());
+        config.model = crate::llm::route(config.model, claude, gemini, openai);
+        config.fallback_model = config.fallback_model.map(|model| crate::llm::route(model, claude, gemini, openai));
+        if let Some(model @ Model::OpenRouter(_)) = &config.fallback_model
+            && config.openrouter_key.is_none()
+        {
+            return Err(format!("IMP_FALLBACK_MODEL {} needs {}", model.id(), keys(model)));
         }
         if matches!(config.model, Model::OpenRouter(_)) && config.openrouter_key.is_none() {
-            return Err(format!("IMP_MODEL {} needs OPENROUTER_API_KEY", config.model.id()));
+            return Err(format!("IMP_MODEL {} needs {}", config.model.id(), keys(&config.model)));
         }
         Ok(config)
     }
@@ -185,7 +197,7 @@ mod tests {
             _ => None,
         })
         .unwrap();
-        assert_eq!(config.api_key, "sk-ant-x");
+        assert_eq!(config.anthropic_key.as_deref(), Some("sk-ant-x"));
         assert_eq!(config.gemini_key.as_deref(), Some("key"));
         assert_eq!((config.discord_token.as_str(), config.maintainer), ("t", 42));
         assert_eq!(config.model, Model::Gemini("gemini-helium".into()));
@@ -204,5 +216,25 @@ mod tests {
         assert!(load(&[("IMP_MAINTAINER", "")]).is_err());
         assert!(load(&[("IMP_MAINTAINER", "0")]).is_err());
         assert!(load(&[("IMP_MAINTAINER", "someone")]).is_err());
+    }
+
+    #[test]
+    fn a_model_needs_only_a_key_that_runs_it() {
+        let load = |model: &'static str, key: &'static str| {
+            Config::load(move |name| match name {
+                "DATABASE_URL" => Some("postgres://u@h/d".into()),
+                "DISCORD_TOKEN" => Some("t".into()),
+                "IMP_MAINTAINER" => Some("42".into()),
+                "IMP_MODEL" => Some(model.into()),
+                name => (name == key).then(|| "k".into()),
+            })
+        };
+        assert_eq!(load("google/gemini-helium", "GEMINI_API_KEY").unwrap().model, Model::Gemini("gemini-helium".into()));
+        assert_eq!(load("gpt-6.3-astra", "OPENAI_API_KEY").unwrap().model, Model::OpenAi("gpt-6.3-astra".into()));
+        assert!(matches!(load("claude-opus-5-5", "ANTHROPIC_API_KEY").unwrap().model, Model::Claude(_)));
+        assert_eq!(load("claude-opus-5-5", "OPENROUTER_API_KEY").unwrap().model, Model::OpenRouter("anthropic/claude-opus-5.5".into()));
+        let error = load("claude-opus-5-5", "GEMINI_API_KEY").err().unwrap();
+        assert!(error.ends_with("needs ANTHROPIC_API_KEY or OPENROUTER_API_KEY"), "{error}");
+        assert!(load("google/gemini-helium", "GEMINI_API_KEY").unwrap().resolve("claude-opus-5-5").is_err());
     }
 }

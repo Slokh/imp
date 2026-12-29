@@ -314,18 +314,7 @@ pub async fn fallback(app: &Arc<App>, store: &SessionStore) -> Result<Option<(Na
 
 async fn build(app: &Arc<App>, store: &SessionStore, model: &Model) -> Result<Nanocode, String> {
     let factory_app = Arc::clone(app);
-    let client = nanocode::ClaudeClient::with_api_key(app.config.endpoint.clone(), app.config.api_key.clone());
-    // A Claude model passed by id gets an explicit output budget, as nanocode has no default for it.
-    let max_tokens = matches!(model, Model::ClaudeId(_)).then_some(CLAUDE_ID_MAX_TOKENS);
-    let claude = ClaudeHarness::new(client).configure_for(move |_, builder| {
-        let builder = builder.cache_five_minutes().refusal_fallback_scope(RefusalFallbackScope::Off).steer_preempts_model(true);
-        Ok(match max_tokens {
-            Some(max_tokens) => builder.max_tokens(max_tokens),
-            None => builder,
-        })
-    });
-    let builder = Nanocode::builder()
-        .claude(claude)
+    let mut builder = Nanocode::builder()
         .workspace(std::env::temp_dir())
         .without_cua()
         .without_runners()
@@ -336,6 +325,18 @@ async fn build(app: &Arc<App>, store: &SessionStore, model: &Model) -> Result<Na
             FULL_INSTRUCTIONS.get_or_init(|| full).as_str()
         })
         .tools_factory(move |handle| session_tools(&factory_app, handle.session_id()));
+    if let Some(key) = &app.config.anthropic_key {
+        let client = nanocode::ClaudeClient::with_api_key(app.config.endpoint.clone(), key.clone());
+        // A Claude model passed by id gets an explicit output budget, as nanocode has no default for it.
+        let max_tokens = matches!(model, Model::ClaudeId(_)).then_some(CLAUDE_ID_MAX_TOKENS);
+        builder = builder.claude(ClaudeHarness::new(client).configure_for(move |_, builder| {
+            let builder = builder.cache_five_minutes().refusal_fallback_scope(RefusalFallbackScope::Off).steer_preempts_model(true);
+            Ok(match max_tokens {
+                Some(max_tokens) => builder.max_tokens(max_tokens),
+                None => builder,
+            })
+        }));
+    }
     let thinking = app.config.thinking;
     match model {
         Model::Claude(model) => builder.for_backend::<Claude>().model(*model).thinking(thinking).build_async().await,
