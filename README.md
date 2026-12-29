@@ -176,6 +176,8 @@ unset cf_token
 
 CI reconciles the Cloudflare tunnel, ingress rules and proxied apex/wildcard CNAMEs. It passes the separate connector credential to k3s encrypted in transit through the SSM command and installs it as a Kubernetes Secret. The same rollout renders the ECR image into the checked-in k3s Deployment and applies it with the cloudflared sidecar. The pod only listens on loopback for the sidecar; it needs no Kubernetes Service, load balancer or open inbound ports.
 
+The Watch workflow checks [/health](https://imp.house/health) from outside the host, about every 15 minutes. It fails when imp is down or has lost Discord or its database. The workflow then opens an issue assigned to the repository's owner and closes it once imp is back, so each outage sends one GitHub notification.
+
 `scripts/prod.sh`, `scripts/debug.sh` and `scripts/revise.sh` need `IMP_NAMESPACE` in the environment (`IMP_INSTANCE` is optional; without it they look the host up by tag).
 
 ## Development

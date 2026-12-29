@@ -48,6 +48,7 @@ jobs:
         run: |
           python3 -B tests/cloudflare.py
           bash tests/deploy.sh
+          bash tests/watch.sh
       - name: Publish and open an Imprint with fake Discord
         env:
           MODE: imprints
