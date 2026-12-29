@@ -3,7 +3,7 @@
 # Needs ANTHROPIC_API_KEY, DATABASE_URL (an empty Postgres database), Node and psql. Exits non-zero if a reply does not arrive.
 # MODE=buttons checks the Apps menu, buttons, polls and events with canned model replies
 # instead, which need no key and cost nothing.
-# MODE=imprints checks publishing and serving, MODE=activity launching, sharing, shared state and the maintainer's console, and MODE=isolation that two servers
+# MODE=imprints checks publishing, serving and a server's settings, MODE=activity launching, sharing, shared state and the maintainer's console, and MODE=isolation that two servers
 # keep their data, Imprints and settings to themselves. MODE=gate approves a server, restarts imp while it reads it, and leaves it.
 # MODE=turns has two people talk at once, searches come back blank, a model without tools chosen and the model switched. These use canned replies too.
 set -euo pipefail

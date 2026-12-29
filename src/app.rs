@@ -81,6 +81,8 @@ pub struct Turn {
     /// The events and schedules made this turn.
     pub made: Mutex<Vec<Offer>>,
     pub library: Mutex<bool>,
+    /// The button that makes the settings change asked for this turn (settings.rs).
+    pub confirm: Mutex<Option<serde_json::Value>>,
     /// The server the request came from: everything a tool reads or changes is its.
     pub guild: Id,
     pub channel: Id,
@@ -297,6 +299,7 @@ impl App {
             asker,
             made: Mutex::default(),
             library: Mutex::default(),
+            confirm: Mutex::default(),
             guild,
             channel,
             files: Mutex::new(Vec::new()),

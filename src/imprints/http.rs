@@ -11,7 +11,7 @@ use nanocode_sync::Semaphore;
 use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 
-use super::{BASE64, DOMAIN, label, launcher, path_part, thumbnail};
+use super::{BASE64, DOMAIN, label, launcher, origin, path_part, thumbnail};
 use crate::{agent::now, app::App};
 
 const LANDING: &str = include_str!("../../apps/home/public/index.html");
@@ -155,7 +155,7 @@ async fn serve(app: &Arc<App>, request: Request) -> Result<Reply, String> {
         }
         if matches!(host, Host::Root) {
             if path == "/hex" {
-                return Ok(redirect(&request, "/hex/"));
+                return Ok(redirect(&request, Status::PERMANENT_REDIRECT, "/hex/"));
             }
             if let Some(asset) = home_asset(&path).or_else(|| design_asset(&path)) {
                 return Ok(asset);
@@ -172,20 +172,27 @@ async fn serve(app: &Arc<App>, request: Request) -> Result<Reply, String> {
     let Host::Server(subdomain) = host else {
         return Ok(if read && path == "/" { typed(Status::OK, "text/html; charset=utf-8", LANDING) } else { missing() });
     };
-    if read && path == "/" && launcher::enabled(app) {
-        return Ok(if app.db().imprint_server(subdomain).await?.is_some() { launcher::web::library_shell(subdomain) } else { missing() });
+    if read {
+        let Some((_, current)) = app.db().imprint_server(subdomain).await? else { return Ok(missing()) };
+        if current != subdomain {
+            // The name may change, so nothing should remember where the id led.
+            return Ok(redirect(&request, Status::TEMPORARY_REDIRECT, &format!("{}{path}", origin(&current))));
+        }
+        if path == "/" && launcher::enabled(app) {
+            return Ok(launcher::web::library_shell(subdomain));
+        }
     }
     let Some(route) = path.strip_prefix("/i").and_then(route) else { return Ok(missing()) };
     serve_imprint(app, request, &path, route, Source::Server(subdomain)).await
 }
 
-fn redirect(request: &Request, location: &str) -> Reply {
+fn redirect(request: &Request, status: Status, location: &str) -> Reply {
     let target = match request.target.split_once('?') {
         Some((_, query)) => format!("{location}?{query}"),
         None => location.to_owned(),
     };
     let Ok(location) = HeaderValue::from_str(&target) else { return failure(Status::BAD_REQUEST, "Invalid address") };
-    let mut reply = failure(Status::PERMANENT_REDIRECT, "Continue");
+    let mut reply = failure(status, "Continue");
     reply.headers.insert("location", location);
     reply
 }
@@ -208,7 +215,7 @@ async fn serve_imprint(app: &App, request: Request, path: &str, route: Route<'_>
     let db = app.db();
     let read = request.method == Method::GET || request.method == Method::HEAD;
     Ok(match route {
-        Route::Redirect if read => redirect(&request, &format!("{path}/")),
+        Route::Redirect if read => redirect(&request, Status::PERMANENT_REDIRECT, &format!("{path}/")),
         Route::Cover { slug, version, png } if read => {
             let Some(imprint) = source.resolve(app, slug).await? else { return Ok(missing()) };
             let Some(card) = db.imprint_card(&imprint.id, Some(version)).await? else { return Ok(missing()) };

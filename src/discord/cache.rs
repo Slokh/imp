@@ -635,6 +635,22 @@ impl Guild {
         self.members.get(&user).is_some_and(|person| person.roles.contains(&role))
     }
 
+    pub fn role_name(&self, id: Id) -> Option<&str> {
+        self.roles.get(&id).map(|role| role.name.as_str())
+    }
+
+    /// The one role someone means by its name, @mention or id. Discord gives everyone a role with the server's id.
+    pub fn find_role(&self, reference: &str) -> Result<(Id, String), String> {
+        let wanted = reference.trim().trim_start_matches("<@&").trim_end_matches('>').trim_start_matches('@').to_lowercase();
+        let mut found = self.roles.values().filter(|role| role.id.to_string() == wanted || role.name.trim_start_matches('@').to_lowercase() == wanted);
+        match (found.next(), found.next()) {
+            (Some(role), None) if role.id.get() == self.id => Err("That's everyone. Pick another role".into()),
+            (Some(role), None) => Ok((role.id.get(), role.name.clone())),
+            (None, _) => Err(format!("No role is called {reference}")),
+            _ => Err(format!("More than one role is called {reference}; give its id")),
+        }
+    }
+
     pub fn channel_name(&self, id: Id) -> Option<&str> {
         self.channels.get(&id).and_then(|channel| channel.name.as_deref())
     }
@@ -801,6 +817,11 @@ mod tests {
         let guild = cache.guilds.get_mut(&GUILD).unwrap();
         assert!(guild.managed_by(99) && !guild.managed_by(6) && !guild.managed_by(100));
         assert!(guild.has_role(6, MOD_ROLE) && !guild.has_role(100, MOD_ROLE));
+        guild.roles.insert(MOD_ROLE, serde_json::from_value(json!({ "id": MOD_ROLE.to_string(), "name": "Mods", "permissions": "0", "color": 0, "hoist": false, "managed": false, "mentionable": false, "position": 0, "flags": 0 })).unwrap());
+        for reference in ["mods", " @Mods", &format!("<@&{MOD_ROLE}>"), &MOD_ROLE.to_string()] {
+            assert_eq!(guild.find_role(reference), Ok((MOD_ROLE, "Mods".to_owned())), "{reference}");
+        }
+        assert!(guild.find_role("mod").is_err() && guild.find_role(&GUILD.to_string()).is_err());
         for (permission, manages) in [(Permissions::MANAGE_MESSAGES, false), (Permissions::MANAGE_GUILD, true), (Permissions::ADMINISTRATOR, true)] {
             guild.roles.insert(MOD_ROLE, role(MOD_ROLE, permission));
             assert_eq!((guild.managed_by(6), guild.managed_by(100)), (manages, false));

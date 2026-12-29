@@ -1,52 +1,32 @@
 //! What people do without typing to imp: Ask imp and Remind me in a message's Apps menu, the forms those open, and
-//! the buttons under a reminder, a new event or schedule, and a poll's result.
+//! the buttons under a reminder, a new event or schedule, a poll's result and a change to a server's settings.
 
 use std::sync::Arc;
 
 use serde_json::{Value, json};
-use twilight_model::application::interaction::{
-    Interaction, InteractionData,
-    application_command::{CommandData, CommandOptionValue},
-    modal::ModalInteractionData,
-};
+use twilight_model::application::interaction::{Interaction, InteractionData, modal::ModalInteractionData};
 
 use crate::{
     agent::{Agents, Answer, Filled, now},
     app::App,
     discord::{Id, components},
     menu::{self, Form},
-    servers,
+    servers, settings,
 };
 
 /// EPHEMERAL: only the person who acted sees the answer.
 pub const PRIVATE: u64 = 1 << 6;
 const ASK: &str = "Ask imp";
 const REMIND: &str = "Remind me";
-const NAME_IT: &str = "Use the Imprint's name from its link, like `pocket-putt`.";
 const HOUR: i64 = 3_600_000;
 /// When a reminder can come back, as a form's choices.
 const WHEN: [(&str, &str); 5] =
     [("hour", "In an hour"), ("hours", "In 3 hours"), ("morning", "Tomorrow at 9 AM"), ("days", "In 3 days"), ("week", "In a week")];
 
-/// What imp adds to every message's Apps menu, and `/imp` for a server's admins.
-pub fn commands(imprints: bool) -> Value {
+/// What imp adds to every message's Apps menu.
+pub fn commands() -> Value {
     let on_message = |name: &str| json!({ "name": name, "type": 3, "contexts": [0] });
-    let mut options = vec![json!({ "name": "admins", "type": 1, "description": "Pick a role whose members can change my settings here",
-        "options": [{ "name": "role", "type": 8, "description": "Leave out for only the people who manage this server", "required": false }] })];
-    if imprints {
-        let word = |name: &str, description: &str, required: bool| {
-            json!({
-                "name": name, "description": description, "type": 3, "required": required, "min_length": 1, "max_length": 40
-            })
-        };
-        options.extend([
-            json!({ "name": "address", "type": 1, "description": "Pick this server's web address", "options": [word("name", "The first part of name.imp.house", true)] }),
-            json!({ "name": "delete", "type": 1, "description": "Delete an Imprint and everything saved in it",
-                "options": [word("imprint", "Its name in the link, like pocket-putt", true), word("server", "Another server's address (imp's maintainer only)", false)] }),
-        ]);
-    }
-    let imp = json!({ "name": "imp", "type": 1, "contexts": [0], "description": "Manage imp in this server", "options": options });
-    json!([on_message(ASK), on_message(REMIND), imp])
+    json!([on_message(ASK), on_message(REMIND)])
 }
 
 /// Something imp just made that its asker may want to change or call off.
@@ -155,7 +135,7 @@ impl Used<'_> {
     }
 
     /// Says something only they see, after accept.
-    async fn tell(&self, text: &str) {
+    pub async fn tell(&self, text: &str) {
         let Some(application) = self.app.cache().application else { return };
         let payload = json!({ "allowed_mentions": { "parse": [] }, "content": text, "flags": PRIVATE });
         if let Err(error) = self.app.rest.answer_deferred(application, self.token, false, &payload, &[]).await {
@@ -210,9 +190,6 @@ pub async fn on_interaction(agents: Arc<Agents>, interaction: Interaction) {
         return used.say("I'm not on in this server: my maintainer has to approve it first.").await;
     }
     match &interaction.data {
-        Some(InteractionData::ApplicationCommand(command)) if command.name == "imp" => {
-            manage(&used, command).await;
-        }
         Some(InteractionData::ApplicationCommand(command)) => {
             let Some(target) = command.target_id else { return };
             crate::log(json!({ "event": "action.used", "command": command.name, "message": target.get(), "user": used.user }));
@@ -376,71 +353,6 @@ fn about(rest: &str) -> Option<(Made, Id, Id)> {
     Some((made, what.get(1..)?.parse().ok()?, asker.parse().ok()?))
 }
 
-async fn manage(used: &Used<'_>, command: &CommandData) {
-    let Some(action) = command.options.first() else { return };
-    let CommandOptionValue::SubCommand(options) = &action.value else { return };
-    // People may type a title, so "Pocket Putt" finds pocket-putt.
-    let get = |name: &str| {
-        options.iter().find(|option| option.name == name).and_then(|option| match &option.value {
-            CommandOptionValue::String(s) => Some(s.trim().to_lowercase().replace(' ', "-")).filter(|s| crate::imprints::label(s)),
-            _ => None,
-        })
-    };
-    let global = action.name == "delete" && options.iter().any(|option| option.name == "server");
-    let (allowed, refused) = match action.name.as_str() {
-        _ if global => (used.app.config.maintainer == used.user, "Only imp's maintainer can do that."),
-        "admins" => (used.app.runs(used.guild, used.user), "Only someone who can manage this server can do that."),
-        _ => (used.app.admin(used.guild, used.user).await, "Only an admin can do that."),
-    };
-    if !allowed {
-        return used.say(refused).await;
-    }
-    if action.name != "admins" && used.app.imprints.get().is_none() {
-        return used.say("Imprints are off.").await;
-    }
-    let guild = used.guild.to_string();
-    let said = match action.name.as_str() {
-        "admins" => {
-            let role = options.iter().find_map(|option| match option.value {
-                CommandOptionValue::Role(role) => Some(role.to_string()),
-                _ => None,
-            });
-            // Discord gives everyone a role with the server's id.
-            if role.as_ref() == Some(&guild) {
-                return used.say("That's everyone. Pick another role.").await;
-            }
-            match (used.app.db().save_admin_role(&guild, role.as_deref().unwrap_or_default()).await, role) {
-                (Ok(()), Some(role)) => format!("People with <@&{role}> can now change my settings here, like anyone who can manage this server."),
-                (Ok(()), None) => "Only people who can manage this server can change my settings here now.".to_owned(),
-                (Err(_), _) => "That didn't save. Try again in a minute.".to_owned(),
-            }
-        }
-        "address" => {
-            let Some(name) = get("name").filter(|name| !matches!(name.as_str(), "www" | "admin" | "api" | "mail" | "status" | "open")) else {
-                return used.say("Pick another name, using only letters, numbers and hyphens.").await;
-            };
-            match used.app.db().set_imprint_address(&guild, &name).await {
-                Ok(()) => format!("This server's Imprints are now at https://{name}.imp.house. Links to the old address stop working."),
-                Err(_) => "I couldn't set that address. It may already be taken.".to_owned(),
-            }
-        }
-        "delete" => {
-            let Some(imprint) = get("imprint") else { return used.say(NAME_IT).await };
-            let server = get("server");
-            if global && server.is_none() {
-                return used.say("Give the server's address, like the name in name.imp.house.").await;
-            }
-            match used.app.db().imprint_delete(server.as_deref(), &guild, &imprint).await {
-                Ok(true) => format!("Deleted `{imprint}` and everything saved in it."),
-                Ok(false) => "I couldn't find that Imprint.".to_owned(),
-                Err(_) => "I couldn't delete that Imprint. Try again in a minute.".to_owned(),
-            }
-        }
-        _ => return,
-    };
-    used.say(&said).await;
-}
-
 async fn pressed(agents: &Arc<Agents>, used: &Used<'_>, message: Id, text: &str, custom_id: &str) {
     let (name, rest) = custom_id.split_once(':').unwrap_or((custom_id, ""));
     match name {
@@ -499,6 +411,7 @@ async fn pressed(agents: &Arc<Agents>, used: &Used<'_>, message: Id, text: &str,
             let what = field("Anything to add?", words("change", "Friday at 8, in voice", false));
             used.form("plan", "Make it an event", &[what]).await;
         }
+        "set" => settings::pressed(used, message, rest).await,
         _ => menu::on_pick(agents, used, message, custom_id).await,
     }
 }
@@ -561,7 +474,7 @@ async fn change(agents: &Arc<Agents>, used: &Used<'_>, user: &twilight_model::us
 }
 
 /// Takes the buttons off one of imp's messages, adding what came of them. False when it had none.
-async fn settle(app: &App, channel: Id, message: Id, note: Option<&str>) -> bool {
+pub async fn settle(app: &App, channel: Id, message: Id, note: Option<&str>) -> bool {
     let settled = async {
         let now = app.rest.message_json(channel, message).await?;
         if !now["components"].as_array().into_iter().flatten().any(|part| part["type"] == 1) {

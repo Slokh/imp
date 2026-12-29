@@ -76,8 +76,8 @@ impl Imprints {
     }
 }
 
-/// A server's own address, which its library and Imprints are under.
-fn origin(subdomain: &str) -> String {
+/// A server's address, which its library and Imprints are under: the name it picked, else the id it always has.
+pub fn origin(subdomain: &str) -> String {
     format!("https://{subdomain}.{DOMAIN}")
 }
 
@@ -109,8 +109,7 @@ async fn visible(app: &App, turn: &Turn, guild: &str) -> Result<Vec<db::LibraryE
 /// Supply canonical links without searching chat or widening the reply's visibility.
 pub async fn list(app: &App, turn: &Turn, input: &Value) -> Result<Value, String> {
     let guild = server_of(app, turn)?;
-    let hostname = app.db().imprint_address(&guild).await?;
-    let library = hostname.filter(|_| launcher::enabled(app)).map(|host| format!("{}/", origin(&host)));
+    let library = if launcher::enabled(app) { Some(format!("{}/", origin(&app.db().imprint_address(&guild).await?.0))) } else { None };
     if input["library"].as_bool() == Some(true)
         && turn.asker.is_none()
         && turn.request != 0
@@ -161,6 +160,18 @@ pub fn label(s: &str) -> bool {
         && s.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
 }
 
+/// The first part of a server's address, however someone writes it.
+pub fn address(written: &str) -> Option<String> {
+    let name = written.trim().to_lowercase();
+    let name = name.trim_start_matches("https://").trim_end_matches('/').trim_end_matches(DOMAIN).trim_end_matches('.').replace(' ', "-");
+    label(&name).then_some(name)
+}
+
+/// Whether a server can take a name for its address. Nobody can take an id (db::SCHEMA), whoever's it is or was.
+pub fn free_form(name: &str) -> bool {
+    !matches!(name, "www" | "admin" | "api" | "mail" | "status" | "open") && !(name.starts_with("s-") && name.len() == 18)
+}
+
 fn path_part(s: &str) -> bool {
     (1..=96).contains(&s.len()) && !s.starts_with('.') && s.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_'))
 }
@@ -195,11 +206,8 @@ pub async fn publish(app: &App, turn: &Turn, input: &Value) -> Result<Value, Str
     let metadata = metadata::read(&files)?;
     let files = serde_json::to_string(&files).map_err(|e| e.to_string())?;
     let id = random::<16>()?;
-    // Use a random DNS label, independent of the server's name or ID.
-    let default = format!("s-{}", random::<12>()?.replace('_', "0").replace('-', "1").to_ascii_lowercase());
     let draft = db::Draft { guild: &guild, channel: &channel, chain, slug, request: &request, files: &files, bytes, activity, metadata: &metadata };
-    let (imprint, version) =
-        app.db().publish_imprint(draft, &id, &default).await?.ok_or("This message already published an Imprint; ask again in a new one")?;
+    let (imprint, version) = app.db().publish_imprint(draft, &id).await?.ok_or("This message already published an Imprint; ask again in a new one")?;
     Ok(json!({ "url": url(&imprint), "version": version, "activity": imprint.activity }))
 }
 
@@ -207,7 +215,7 @@ pub async fn publish(app: &App, turn: &Turn, input: &Value) -> Result<Value, Str
 /// `imp revise <server> <imprint> [--activity]` with a JSON object of paths to URL-safe base64 on stdin.
 pub async fn revise(db: &Db, server: &str, slug: &str, activity: bool, changes: &str) -> Result<Value, String> {
     let changes: BTreeMap<String, String> = serde_json::from_str(changes).map_err(|e| e.to_string())?;
-    let guild = db.imprint_server(server).await?.ok_or("No server has that subdomain")?;
+    let (guild, _) = db.imprint_server(server).await?.ok_or("No server has that address")?;
     let (_, files) = db.imprint_snapshot(&guild, slug).await?.ok_or("No Imprint with that name in this server")?;
     let mut files: BTreeMap<String, String> = serde_json::from_str(&files).map_err(|e| e.to_string())?;
     for (path, data) in changes {
@@ -239,7 +247,7 @@ pub async fn revise(db: &Db, server: &str, slug: &str, activity: bool, changes: 
         activity: activity.then_some(true),
         metadata: &metadata,
     };
-    let (imprint, version) = db.publish_imprint(draft, "", server).await?.ok_or("That didn't publish")?;
+    let (imprint, version) = db.publish_imprint(draft, "").await?.ok_or("That didn't publish")?;
     Ok(json!({ "url": url(&imprint), "version": version, "activity": imprint.activity }))
 }
 
@@ -322,6 +330,17 @@ async fn snapshot(workspace: &nanocode_workspace::Workspace, root: &str, folder:
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_address_is_read_however_written_and_an_id_is_never_a_name() {
+        for wanted in ["paper-club", " Paper Club ", "https://paper-club.imp.house/", "paper-club.imp.house"] {
+            assert_eq!(address(wanted).as_deref(), Some("paper-club"), "{wanted}");
+        }
+        for wanted in ["a.b", "-a", "", "imp.house", "café"] {
+            assert_eq!(address(wanted), None, "{wanted}");
+        }
+        assert!(free_form("s-tier") && !free_form("open") && !free_form("s-0123456789abcdef"));
+    }
 
     #[test]
     fn snapshot_caps_the_whole_version_at_twenty_mebibytes() {
