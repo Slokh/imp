@@ -243,7 +243,7 @@ async fn run() -> Result<(), String> {
                     agents.enqueue(message.0.clone());
                 }
                 let triggers = Arc::clone(&agents);
-                nanocode_executor::spawn(async move { triggers.on_message(&stored, addressed).await });
+                nanocode_executor::spawn(async move { triggers.on_message(&stored).await });
             }
             DispatchEvent::InteractionCreate(used) => {
                 nanocode_executor::spawn(actions::on_interaction(Arc::clone(&agents), used.0.clone()));

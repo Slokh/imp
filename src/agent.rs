@@ -1112,7 +1112,7 @@ impl Agents {
 
     /// Fires the message triggers a new message matches: each at most once per cooldown,
     /// posting as written or running a turn that sees the message. One that only reacts does so every time.
-    pub async fn on_message(self: &Arc<Self>, message: &crate::db::Message, addressed: bool) {
+    pub async fn on_message(self: &Arc<Self>, message: &crate::db::Message) {
         if message.bot {
             return;
         }
@@ -1125,7 +1125,7 @@ impl Agents {
             let Some(on) = &schedule.on_message else { continue };
             let Ok(channel) = schedule.channel_id.parse::<Id>() else { continue };
             if !on.react.is_empty() {
-                if schedule.due_at > now && on.reacts(message, addressed) {
+                if schedule.due_at > now && on.matches(message) {
                     self.react_to(channel, &schedule, message, &on.react, now).await;
                 }
                 continue;

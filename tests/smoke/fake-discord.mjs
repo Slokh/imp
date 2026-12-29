@@ -1234,15 +1234,18 @@ async function isolation(dispatch) {
   check('and the conversation it came from', reports[0].text.includes('walrus chat') && reports[1].text.includes('heron chat'))
   check('and one that could not be sent is told to the maintainer', sent.some((payload) => payload.content?.includes("couldn't pass it to Claude: HTTP 401")))
   const known = await use('10', 'report_issue', { text: 'heron again', unasked: true })
-  await use('10', 'schedule', { action: 'create', on_message: { channel: 'random', files: ['.STL'], react: ['👍', '👎'] } })
+  await use('10', 'schedule', { action: 'create', on_message: { channel: 'random', files: ['.STL'], links: ['https://www.printables.com/'], react: ['👍', '👎'] } })
   const file = (name) => ({ attachments: [{ id: '1', filename: name, size: 1, url: 'http://127.0.0.1/' + name, proxy_url: 'http://127.0.0.1/' + name }] })
   const votes = [{ count: 3, count_details: { burst: 0, normal: 3 }, me: true, me_burst: false, burst_colors: [], emoji: { id: null, name: '👍' } }]
   const print = message(nextId(), '12', alex, 'print this', { ...file('dragon.stl'), reactions: votes })
-  const others12 = [message(nextId(), '12', alex, 'nice'), message(nextId(), '12', alex, 'look', file('dragon.png')), message(nextId(), '22', alex, 'elsewhere', file('b.stl'))]
+  const others12 = [message(nextId(), '12', alex, 'nice'), message(nextId(), '12', alex, 'lol https://example.com/cat.gif'), message(nextId(), '12', alex, 'look', file('dragon.png')), message(nextId(), '22', alex, 'elsewhere', file('b.stl'))]
+  const linked = message(nextId(), '12', alex, 'and https://printables.com/model/1')
   for (const one of [print, ...others12]) dispatch('MESSAGE_CREATE', one)
   await until(() => reacted.length > 1, 5_000)
+  dispatch('MESSAGE_CREATE', linked)
+  await until(() => reacted.length > 3, 5_000)
   await wait(500)
-  check('a posted print file gets its votes in order, and nothing else does', isDeepStrictEqual(reacted, ['👍', '👎'].map((emoji) => '/channels/12/messages/' + print.id + '/reactions/' + emoji + '/@me')))
+  check('a posted print file or link gets its votes in order, and chat gets none', isDeepStrictEqual(reacted, [print, linked].flatMap((one) => ['👍', '👎'].map((emoji) => '/channels/12/messages/' + one.id + '/reactions/' + emoji + '/@me'))))
   past.unshift(print)
   const queue = await use('10', 'discord_read', { channel: 'random', reactions: true })
   check('and its votes can be read, without imp\'s own', queue.result.includes('👍') && /👍\\*":2/.test(queue.result))
