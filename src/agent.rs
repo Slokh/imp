@@ -1013,7 +1013,7 @@ impl Agents {
             files.clear();
             String::new()
         } else {
-            fix_links(&self.app, &turn.guild_id, &text::strip_prompt_tags(text)).await
+            fix_links(&self.app, &turn.guild_id, &crate::math::plain(&text::strip_prompt_tags(text))).await
         };
         if let Some(answer) = self.answer(request) {
             // The form waits for something, even when there is nothing to add.
