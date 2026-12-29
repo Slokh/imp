@@ -1,6 +1,6 @@
 //! Which servers imp is on in. Anyone can invite it, but it reads, keeps and says nothing in a server until the
 //! maintainer approves it, asked in a direct message. Then it says hello there, before it keeps anything. The maintainer
-//! can suspend one later and resume it (the console does both). After imp is removed from one, its data goes in a week.
+//! can suspend one later and resume it (the console does both). After imp is removed from one, its data leaves the database in a week.
 
 use std::sync::Arc;
 
@@ -106,10 +106,10 @@ async fn left(app: &Arc<App>, guild: Id, name: Option<String>) {
     });
 }
 
-/// What imp says in a server before it keeps anything there. Two weeks is `KEPT` and room for backups made until then.
+/// What imp says in a server before it keeps anything there. Three weeks is `KEPT` and room for backups made until then.
 const HELLO: &str = "Hi, I'm imp, an AI bot. Mention me or reply to me and I'll answer. I can dig up old conversations, look things up, set reminders, run polls, and make little games and pages.\n\n\
     I'm now saving this server's full message history, old and new, from every channel I can see. When I answer, I only search channels that everyone reading can already see. \
-    If I'm removed, everything I kept for this server is deleted within about two weeks.";
+    If I'm removed, everything I kept for this server is deleted within about three weeks.";
 
 /// Says hello in a new server, or gives why it couldn't. Discord posts it once if this runs again within a few minutes.
 async fn greet(app: &App, guild: Id) -> Result<(), &'static str> {
