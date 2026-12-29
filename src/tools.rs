@@ -2255,7 +2255,10 @@ fn channel(app: &App, turn: &Turn, allowed: &Readable, reference: &str) -> Resul
     let found = app.cache().guild_of(turn.channel).and_then(|guild| guild.find_channel(reference));
     match found {
         Some(id) if allowed.contains(&id.to_string()) => Ok(id),
-        _ => Err(format!("No readable channel {reference} from here")),
+        // The same words whether it is hidden or missing, so asking doesn't reveal a private channel.
+        _ => Err(format!(
+            "No channel {reference} that everyone who can read this one can also read. It may not exist, or it may be limited to fewer people: then it can only be used by asking there"
+        )),
     }
 }
 
