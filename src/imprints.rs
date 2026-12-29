@@ -118,15 +118,14 @@ pub async fn list(app: &App, turn: &Turn, input: &Value) -> Result<Value, String
     Ok(json!({ "library": library, "imprints": library_items(entries.into_iter()), "library_button": false }))
 }
 
+async fn readable(app: &App, turn: &Turn, guild: &str, slug: &str) -> Result<db::Imprint, String> {
+    let found = visible(app, turn, guild).await?.into_iter().map(|entry| entry.imprint).find(|imprint| imprint.slug == slug);
+    found.ok_or_else(|| "No readable Imprint with that name in this conversation.".into())
+}
+
 pub async fn shared_state(app: &App, turn: &Turn, input: &Value) -> Result<Value, String> {
     let guild = server_of(app, turn)?;
-    let slug = name_of(input)?;
-    let entry = visible(app, turn, &guild)
-        .await?
-        .into_iter()
-        .find(|entry| entry.imprint.slug == slug)
-        .ok_or("No readable Imprint with that name in this conversation.")?;
-    let imprint = &entry.imprint;
+    let imprint = &readable(app, turn, &guild, name_of(input)?).await?;
     if let Some(key) = input.get("key") {
         let key = key.as_str().filter(|key| http::state_key(key)).ok_or("Use a valid shared state key.")?;
         let value = app.db().imprint_state(&imprint.id, Some(key)).await?;
@@ -265,7 +264,8 @@ pub async fn checkout(app: &App, turn: &Turn, input: &Value) -> Result<Value, St
 
 pub async fn errors(app: &App, turn: &Turn, input: &Value) -> Result<Value, String> {
     let guild = server_of(app, turn)?;
-    Ok(json!({ "browser_errors": app.db().imprint_errors(&guild, name_of(input)?).await? }))
+    let imprint = readable(app, turn, &guild, name_of(input)?).await?;
+    Ok(json!({ "browser_errors": app.db().imprint_errors(&guild, &imprint.slug).await? }))
 }
 
 async fn snapshot(workspace: &nanocode_workspace::Workspace, root: &str, folder: &str) -> Result<(BTreeMap<String, String>, usize), String> {

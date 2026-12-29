@@ -349,6 +349,9 @@ const TOOLS = [
   ['make an event', () => ['discord_event', { action: 'create', name: 'Dinner', start: soon(events.size ? 3_600_000 : 25_000) }]],
   ['Make it an event', () => ['discord_event', { action: 'create', name: 'Tacos', start: soon(3_600_000) }]],
   ['poll us', () => ['discord_poll', { question: 'Dinner?', answers: ['Tacos', 'Pizza'], hours: 1, plan: true }]],
+  ['which events', () => ['discord_event', { action: 'list' }]],
+  ['who is going', () => ['discord_event', { action: 'interested', event_id: '7001' }]],
+  ['debug', (said) => ['imp_debug', { message: /debug (\d+)/.exec(said)[1] }]],
   ['set a reminder', () => ['schedule', { action: 'create', at: soon(1_000), prompt: '<@102> stretch', post: true }]],
 ]
 const WORDS = [
@@ -365,7 +368,7 @@ function acts(asked) {
   const words = WORDS.find(([has]) => said.includes(has))
   if (words) return { reply: words[1] }
   const tool = TOOLS.find(([has]) => said.includes(has))
-  return tool ? { tool: tool[1]() } : { reply: 'Hi.' }
+  return tool ? { tool: tool[1](said) } : { reply: 'Hi.' }
 }
 function claude(response, request) {
   if (mode !== 'all') asks.push(request)
@@ -375,11 +378,12 @@ function claude(response, request) {
   const publishJob = (mode === 'imprints' || mode === 'activity') && !asked.includes('tool_result') && /publish-(first|revision|other|public)/.exec(asked.slice(asked.lastIndexOf('<message ')))
   const errorsAsk = mode === 'imprints' && !asked.includes('tool_result') && asked.slice(asked.lastIndexOf('<message ')).includes('imprint-errors')
   const listAsk = mode === 'activity' && !asked.includes('tool_result') && /library-(list|button)/.test(asked.slice(asked.lastIndexOf('<message ')))
-  const stateAsk = mode === 'activity' && !asked.includes('tool_result') && /imprint-state-(keys|score|restricted)/.exec(asked.slice(asked.lastIndexOf('<message ')))
+  const stateAsk = mode === 'activity' && !asked.includes('tool_result') && /imprint-state-(keys|score|restricted|errors)/.exec(asked.slice(asked.lastIndexOf('<message ')))
   const checkoutAsk = mode === 'imprints' && !asked.includes('tool_result') && asked.slice(asked.lastIndexOf('<message ')).includes('imprint-checkout')
   const { reply, tool } = planned ? (asked.includes('tool_result') ? { reply: 'Done.' } : { tool: planned })
     : errorsAsk ? { tool: ['imprint_errors', { name: 'toy' }] }
     : listAsk ? { tool: ['imprint_list', { library: asked.slice(asked.lastIndexOf('<message ')).includes('library-button') }] }
+    : stateAsk?.[1] === 'errors' ? { tool: ['imprint_errors', { name: 'other' }] }
     : stateAsk ? { tool: ['imprint_state', { name: stateAsk[1] === 'restricted' ? 'other' : 'toy', ...(stateAsk[1] === 'score' ? { key: 'score' } : {}) }] }
     : checkoutAsk ? { tool: ['imprint_checkout', { name: 'toy' }] }
     : publishJob ? { tool: ['publish', { folder: 'toy', name: ['other', 'public'].includes(publishJob[1]) ? publishJob[1] : 'toy', ...(asked.slice(asked.lastIndexOf('<message ')).includes('as an activity') ? { activity: true } : {}) }] }
@@ -474,6 +478,19 @@ async function buttons(dispatch) {
   check('and sets it', /^I'll bring this up here <t:\d+:F>\.$/.test(reminder.data.content) && reminder.data.flags === 64)
   check('once', (await fill(sam, 'remind:3001', when)).data.content === reminder.data.content)
 
+  const told = async (author, content) => {
+    const before = asks.length
+    await say(author, content)
+    return JSON.stringify(asks.slice(before).map((ask) => ask.messages.at(-1)))
+  }
+  const chat = message('3900', '10', sam, 'just chatting')
+  dispatch('MESSAGE_CREATE', chat)
+  await fill(sam, 'ask:3900', { question: words('my quiet question'), private: { type: 23, value: true } })
+  await until(() => deferred.length === 4, 20_000)
+  const debugged = await told(alex, '<@900> debug 3900')
+  check('debugging a message shows nobody what was asked about it in private', debugged.includes('transcript') && !/quiet question|action\./.test(debugged))
+  check('and shows what imp did for a message sent to it', /transcript.*hello.*Hi\./.test(await told(alex, '<@900> debug 3001')))
+
   const failed = await say(alex, '<@900> fail')
   check('a failure offers another try', labels(failed) === 'Try again,Delete')
   check('to the asker only', (await press(sam, failed, 'Try again')).data?.flags === 64 && (await press(sam, failed, 'Delete')).data?.flags === 64)
@@ -514,6 +531,12 @@ async function buttons(dispatch) {
   await fill(sam, planned.data.custom_id, { change: words('') }, winner)
   const event = await made((payload) => payload.message_reference?.message_id === winner.id)
   check('and becomes an event', labels(event) === 'Change,Cancel event' && (await settled(winner)) && events.size === 3)
+
+  events.set('7001', { id: '7001', guild_id: '1', creator_id: '101', status: 1, name: 'Secret standup', channel_id: '11', entity_type: 2, scheduled_start_time: soon(3_600_000) })
+  const listed = await told(alex, '<@900> which events')
+  check('an event in a channel not everyone here can see stays out', listed.includes('Dinner') && !listed.includes('Secret standup'))
+  check('and so does who is going', (await told(alex, '<@900> who is going')).includes('not everyone here can see'))
+  events.delete('7001')
 
   const starting = await made((payload) => payload.content?.includes('is starting'), 90_000)
   check('an event pings who is interested', starting.content.endsWith('\n<@101> <@102>') && starting.allowed_mentions.users.join() === '101,102')
@@ -877,7 +900,8 @@ async function activity(dispatch) {
   check('imp reads shared keys and relevant values but cannot read a restricted Imprint',
     await toolResult('imprint-state-keys', '\\"keys\\":[\\"score\\"]') &&
     await toolResult('imprint-state-score', '\\"value\\":4') &&
-    await toolResult('imprint-state-restricted', 'No readable Imprint'))
+    await toolResult('imprint-state-restricted', 'No readable Imprint') &&
+    await toolResult('imprint-state-errors', 'No readable Imprint'))
   await publish('publish-revision', restricted, '11', sam)
   const afterPrivateEdit = await library(cookie)
   check('a restricted revision also hides a previously discoverable listing',

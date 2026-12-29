@@ -1154,6 +1154,19 @@ async fn poll_results(app: &App, turn: &Turn, input: &Value) -> Result<Value, St
 
 const EVENT_HOURS: i64 = 3;
 
+/// Whether everyone who sees this channel can see an event: Discord hides one in a voice channel from whoever can't see that.
+fn event_shows(cache: &crate::discord::cache::Cache, turn: &Turn, event: &Value) -> bool {
+    event["channel_id"].as_str().is_none_or(|channel| channel.parse().is_ok_and(|channel| cache.shows(turn.channel, channel)))
+}
+
+async fn shown_event(app: &App, turn: &Turn, guild: Id, id: Id) -> Result<Value, String> {
+    let found = app.rest.event(guild, id).await.map_err(|error| error.to_string())?;
+    match event_shows(&app.cache(), turn, &found) {
+        true => Ok(found),
+        false => Err("That event is in a channel not everyone here can see".into()),
+    }
+}
+
 async fn event(app: &App, turn: &Turn, input: &Value) -> Result<Value, String> {
     let guild = app.cache().guild_of(turn.channel).map(|guild| guild.id).ok_or("This channel is in no server")?;
     let event_id = || -> Result<Id, String> {
@@ -1172,8 +1185,10 @@ async fn event(app: &App, turn: &Turn, input: &Value) -> Result<Value, String> {
     match string(input, "action") {
         Some("list") => {
             let events = app.rest.events(guild).await.map_err(|error| error.to_string())?;
+            let cache = app.cache();
             let events: Vec<Value> = events
                 .iter()
+                .filter(|found| event_shows(&cache, turn, found))
                 .map(|found| {
                     json!({
                         "id": found["id"], "name": found["name"], "description": found["description"],
@@ -1188,6 +1203,7 @@ async fn event(app: &App, turn: &Turn, input: &Value) -> Result<Value, String> {
         }
         Some("interested") => {
             let id = event_id()?;
+            shown_event(app, turn, guild, id).await?;
             let users = app.rest.event_users(guild, id).await.map_err(|error| error.to_string())?;
             let interested: Vec<Value> = users
                 .iter()
@@ -1926,8 +1942,7 @@ async fn debug(app: &App, turn: &Turn, input: &Value) -> Result<Value, String> {
 async fn trace(app: &App, turn: &Turn, channel: &str, request: &str) -> Result<Value, String> {
     let guild = turn.guild.to_string();
     let thread = app.db().turn_thread(&guild, request).await?.unwrap_or_default();
-    let prefix = if thread.is_empty() { String::new() } else { format!("imp-{channel}-{thread}-%") };
-    let mut trace = app.db().trace(&guild, request, &prefix).await?;
+    let mut trace = app.db().trace(&guild, channel, &thread, request).await?;
     trace["request"] = json!(request);
     Ok(trace)
 }
@@ -2092,7 +2107,7 @@ async fn anchor(app: &App, turn: &Turn, input: &Value) -> Result<Option<i64>, St
         let id = event.trim().trim_end_matches('/').rsplit('/').next().unwrap_or_default();
         let id: Id = id.parse().map_err(|_| format!("Not an event id or link: {event}"))?;
         let guild = app.cache().guild_of(turn.channel).map(|guild| guild.id).ok_or("This channel is in no server")?;
-        let found = app.rest.event(guild, id).await.map_err(|error| error.to_string())?;
+        let found = shown_event(app, turn, guild, id).await?;
         let starts = found["scheduled_start_time"].as_str().and_then(text::parse_time).ok_or("That event has no start time")?;
         return Ok(Some(starts - before));
     }
