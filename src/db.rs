@@ -109,7 +109,10 @@ const SCHEMA: &[&str] = &[
        search TSVECTOR GENERATED ALWAYS AS (to_tsvector('english', author_name || ' ' || content)) STORED
      )",
     "CREATE INDEX IF NOT EXISTS messages_channel ON messages (channel_id, created_at)",
-    "CREATE INDEX IF NOT EXISTS messages_author ON messages (author_id, created_at)",
+    // The newest messages of a server or a person, from some channels: with the channel in the index, those elsewhere are skipped without being read.
+    "DROP INDEX IF EXISTS messages_author",
+    "CREATE INDEX IF NOT EXISTS messages_newest ON messages (guild_id, created_at, channel_id)",
+    "CREATE INDEX IF NOT EXISTS messages_newest_by ON messages (author_id, created_at, channel_id)",
     "CREATE INDEX IF NOT EXISTS messages_search ON messages USING GIN (search)",
     "CREATE TABLE IF NOT EXISTS sessions (
        session TEXT PRIMARY KEY,
@@ -538,10 +541,16 @@ const RECENT: &str = select!(
 );
 const LATEST: &str = select!(
     ", content AS snippet FROM messages
-     WHERE guild_id = $6 AND channel_id = ANY($1::text[])
-       AND (cardinality($2::text[]) = 0 OR author_id = ANY($2::text[]))
-       AND created_at > $3::bigint AND created_at < $4::bigint
-     ORDER BY messages.created_at DESC LIMIT $5::bigint"
+     WHERE guild_id = $5 AND channel_id = ANY($1::text[]) AND created_at > $2::bigint AND created_at < $3::bigint
+     ORDER BY messages.created_at DESC LIMIT $4::bigint"
+);
+/// LATEST from some authors: each one's newest come straight off messages_newest_by, where one scan for them all would read and sort everything they ever wrote.
+const LATEST_BY: &str = select!(
+    ", content AS snippet FROM unnest($6::text[]) wanted(author) CROSS JOIN LATERAL (
+       SELECT * FROM messages
+       WHERE guild_id = $5 AND author_id = wanted.author AND channel_id = ANY($1::text[]) AND created_at > $2::bigint AND created_at < $3::bigint
+       ORDER BY messages.created_at DESC LIMIT $4::bigint) latest
+     ORDER BY latest.created_at DESC LIMIT $4::bigint"
 );
 const MATCHING: &str = select!(
     ", ts_headline('english', content, query, 'StartSel=**, StopSel=**, MaxWords=35, MinWords=12, MaxFragments=1') AS snippet
@@ -718,7 +727,10 @@ impl Db {
 
         let rows = match &query {
             Some(query) => self.query(SqlAccess::Read, "imp.search", MATCHING, &[&channels, &authors, &after, &before, &limit, query, guild]).await?,
-            None => self.query(SqlAccess::Read, "imp.latest", LATEST, &[&channels, &authors, &after, &before, &limit, guild]).await?,
+            None if filter.author_ids.is_some() => {
+                self.query(SqlAccess::Read, "imp.latest_by", LATEST_BY, &[&channels, &after, &before, &limit, guild, &authors]).await?
+            }
+            None => self.query(SqlAccess::Read, "imp.latest", LATEST, &[&channels, &after, &before, &limit, guild]).await?,
         };
         rows.iter().map(|row| Ok((to_message(row)?, row.get(10).cloned().flatten().unwrap_or_default()))).collect()
     }
@@ -2077,6 +2089,11 @@ mod tests {
 
             let latest = SearchFilter { limit: 10, ..Default::default() };
             assert_eq!(ids(db.search(&general, &latest).await.unwrap()), ["2", "1"]);
+            let by = |authors| SearchFilter { author_ids: Some(authors), limit: 1, ..Default::default() };
+            let (sam, both) = (["u1".to_owned()], ["u2".to_owned(), "u1".to_owned()]);
+            assert_eq!(ids(db.search(&general, &by(&sam)).await.unwrap()), ["2"], "the newest a person wrote here, not in mods");
+            assert_eq!(ids(db.search(&general, &by(&both)).await.unwrap()), ["2"]);
+            assert!(db.search(&general, &by(&both[..1])).await.unwrap().is_empty());
             let recent: Vec<_> = db.recent("g1", "general", Some(0), Some(5), 1).await.unwrap().into_iter().map(|m| m.id).collect();
             assert_eq!(recent, ["2"]);
 
