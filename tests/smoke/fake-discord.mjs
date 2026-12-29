@@ -1,4 +1,4 @@
-import { execFileSync } from 'node:child_process'
+import { execFileSync, spawn } from 'node:child_process'
 import { readFileSync } from 'node:fs'
 import http from 'node:http'
 import { isDeepStrictEqual } from 'node:util'
@@ -1475,16 +1475,48 @@ async function gate() {
   check('restarts, reconnects and coming back say no hello', hellos().length === 1)
   check('and the old button deletes nothing', (await press(owner, gone)).type === 4 && count('store') === 1)
 
+  const emptied = () => {
+    const left = [['messages'], ['channels'], ['sessions'], ['turns'], ['store'], ['imprints', 'guild'], ['imprint_servers', 'guild']].filter((table) => count(...table)).join()
+    check('leaves nothing: ' + left, !left && sql("SELECT count(*) FROM workspaces.nanocode_workspace_heads WHERE workspace LIKE '/imp/2_/%'") === '0')
+  }
+  await use('10', 'server_store', { action: 'set', key: 'scores', value: 'heron' })
+  const firsts = () => sql("SELECT (SELECT count(*) FROM imp.messages WHERE guild_id = '1') || ' ' || (SELECT count(*) FROM imp.sessions WHERE guild_id = '1') || ' ' || (SELECT count(*) FROM imp.store WHERE guild_id = '1')")
+  const others = firsts()
   dispatch('GUILD_DELETE', { id: '2' })
   await until(() => direct().length === 3, 5_000)
-  check('deleting now', (await press(owner, direct()[2])).type === 7)
-  await until(() => !count('servers'), 10_000)
-  const left = [['messages'], ['channels'], ['sessions'], ['turns'], ['store'], ['imprints', 'guild'], ['imprint_servers', 'guild']].filter((table) => count(...table)).join()
-  check('leaves nothing: ' + left, !left && sql("SELECT count(*) FROM workspaces.nanocode_workspace_heads WHERE workspace LIKE '/imp/2_/%'") === '0')
-  check('and the first server goes on', (await use('10', 'server_store', { action: 'list' })).posts.length > 0)
+  guilds.pop()
+  // Seven days end in 35 seconds, with a restart before then and a look at what is due every 30.
+  const due = Date.now() + 35_000
+  sql('UPDATE imp.servers SET removed_at = ' + (due - 7 * day) + " WHERE guild_id = '2'")
+  const [last] = sockets
+  kill()
+  await until(() => !sockets.has(last) && sockets.size, 30_000)
+  await until(() => Date.now() > due - 500, 40_000)
+  check('until 7 days are over its data stays, through a restart', sql("SELECT removed_at FROM imp.servers WHERE guild_id = '2'") === String(due - 7 * day) && count('store') === 1 && kept() > 0)
+  await until(() => !count('servers'), 40_000)
+  check('then it goes with nobody pressing anything', Date.now() >= due && direct().length === 3)
+  emptied()
+  check('and the first server keeps everything', firsts() === others && (await use('10', 'server_store', { action: 'get', key: 'scores' })).result.includes('heron'))
+
+  guilds.push(added)
   dispatch('GUILD_CREATE', added)
   await until(() => direct().length === 4, 5_000)
   check('a new invite asks again', button(direct()[3]) === 'approve:2')
+  check('and is approved again', (await press(owner, direct()[3])).type === 7)
+  await until(() => marked() === 4, 30_000)
+  await use('20', 'server_store', { action: 'set', key: 'scores', value: 'walrus' })
+  dispatch('GUILD_DELETE', { id: '2' })
+  await until(() => direct().length === 5, 5_000)
+  // Its deletion is held up for 2 seconds, and imp is added back meanwhile.
+  const holding = spawn('psql', [process.env.DATABASE_URL, '-qc', "BEGIN; SELECT 1 FROM imp.store WHERE guild_id = '2' FOR UPDATE; SELECT pg_sleep(2); COMMIT"], { stdio: 'ignore' })
+  await wait(500)
+  check('deleting now', (await press(owner, direct()[4])).type === 7)
+  await wait(300)
+  check('takes a moment', holding.exitCode === null && count('store') === 1)
+  dispatch('GUILD_CREATE', added)
+  await until(() => direct().length === 6, 15_000)
+  check('added back during its deletion, it is a new server that waits for approval', button(direct()[5]) === 'approve:2' && approvals() === 'f')
+  emptied()
   out({ done: true })
   process.exit(0)
 }

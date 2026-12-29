@@ -459,12 +459,15 @@ const SAVE: &str = "INSERT INTO messages (id, guild_id, channel_id, author_id, a
 /// Everything kept for server $1. A session's states and owners are named after it, some with a suffix (":cells"), and
 /// a workspace is /imp/<channel>/<thread>.
 const DELETE_SERVER: &[&str] = &[
+    // First, so that imp being added back meanwhile waits for this to finish and then counts as a new server.
+    "DELETE FROM servers WHERE guild_id = $1",
+    // nanocode adds ":cells" and the like to a session's name. Splitting it off keeps this quick with thousands of sessions.
     "UPDATE nanocode.records SET holder = NULL WHERE holder IN
-       (SELECT o.id FROM nanocode.owners o JOIN sessions s ON o.id = s.session OR starts_with(o.id, s.session || ':') WHERE s.guild_id = $1)",
+       (SELECT o.id FROM nanocode.owners o JOIN sessions s ON s.session = split_part(o.id, ':', 1) WHERE s.guild_id = $1)",
     "DELETE FROM nanocode.state_records WHERE state_id IN
-       (SELECT o.id FROM nanocode.states o JOIN sessions s ON o.id = s.session OR starts_with(o.id, s.session || ':') WHERE s.guild_id = $1)",
-    "DELETE FROM nanocode.states o USING sessions s WHERE s.guild_id = $1 AND (o.id = s.session OR starts_with(o.id, s.session || ':'))",
-    "DELETE FROM nanocode.owners o USING sessions s WHERE s.guild_id = $1 AND (o.id = s.session OR starts_with(o.id, s.session || ':'))",
+       (SELECT o.id FROM nanocode.states o JOIN sessions s ON s.session = split_part(o.id, ':', 1) WHERE s.guild_id = $1)",
+    "DELETE FROM nanocode.states o USING sessions s WHERE s.guild_id = $1 AND s.session = split_part(o.id, ':', 1)",
+    "DELETE FROM nanocode.owners o USING sessions s WHERE s.guild_id = $1 AND s.session = split_part(o.id, ':', 1)",
     "DELETE FROM workspaces.nanocode_workspace_refs WHERE split_part(workspace, '/', 3) IN
        (SELECT id FROM channels WHERE guild_id = $1 UNION SELECT channel_id FROM turns WHERE guild_id = $1)",
     "DELETE FROM workspaces.nanocode_workspace_entries WHERE split_part(workspace, '/', 3) IN
@@ -489,7 +492,6 @@ const DELETE_SERVER: &[&str] = &[
     "DELETE FROM awaited WHERE guild_id = $1",
     "DELETE FROM imprints WHERE guild = $1",
     "DELETE FROM imprint_servers WHERE guild = $1",
-    "DELETE FROM servers WHERE guild_id = $1",
 ];
 
 /// Marks what nothing uses any more with the time, as nanocode does, for SWEEP.
@@ -2017,12 +2019,12 @@ mod tests {
         db.save_channel("test-1", "g1", "general", "text", None).await.unwrap();
         db.save_channel("test-2", "g2", "general", "text", None).await.unwrap();
         for sql in [
-            "INSERT INTO sessions (session, guild_id, seen_at) VALUES ('test-1:1', 'g1', 1), ('test-2:1', 'g2', 1)",
-            "INSERT INTO nanocode.states (id, revision, payload) VALUES ('test-1:1', '1', ''), ('test-1:1:cells', '1', ''), ('test-2:1', '1', '')",
-            "INSERT INTO nanocode.owners (id, owner, fence) VALUES ('test-1:1', 'o', 'f'), ('test-2:1', 'o', 'f')",
-            "INSERT INTO nanocode.records (key, value, holder) VALUES ('test-own', '', NULL), ('test-held', '', 'test-1:1'), ('test-shared', '', NULL)",
+            "INSERT INTO sessions (session, guild_id, seen_at) VALUES ('test-1-1', 'g1', 1), ('test-2-1', 'g2', 1)",
+            "INSERT INTO nanocode.states (id, revision, payload) VALUES ('test-1-1', '1', ''), ('test-1-1:cells', '1', ''), ('test-2-1', '1', '')",
+            "INSERT INTO nanocode.owners (id, owner, fence) VALUES ('test-1-1', 'o', 'f'), ('test-2-1', 'o', 'f')",
+            "INSERT INTO nanocode.records (key, value, holder) VALUES ('test-own', '', NULL), ('test-held', '', 'test-1-1'), ('test-shared', '', NULL)",
             "INSERT INTO nanocode.state_records (record, state_id)
-             SELECT r.id, s.id FROM nanocode.records r JOIN nanocode.states s ON (r.key, s.id) IN (('test-own', 'test-1:1:cells'), ('test-shared', 'test-1:1'), ('test-shared', 'test-2:1'))",
+             SELECT r.id, s.id FROM nanocode.records r JOIN nanocode.states s ON (r.key, s.id) IN (('test-own', 'test-1-1:cells'), ('test-shared', 'test-1-1'), ('test-shared', 'test-2-1'))",
             "INSERT INTO workspaces.nanocode_workspace_heads (workspace, version, token) VALUES ('/imp/test-1/1', 1, 't'), ('/imp/test-2/1', 1, 't')",
             "INSERT INTO workspaces.nanocode_workspace_blobs (digest, data) VALUES ('test-own', ''), ('test-shared', '')",
             "INSERT INTO workspaces.nanocode_workspace_refs (digest, workspace) VALUES ('test-own', '/imp/test-1/1'), ('test-shared', '/imp/test-1/1'), ('test-shared', '/imp/test-2/1')",
@@ -2060,7 +2062,7 @@ mod tests {
         }
         db.sweep().await.unwrap();
         let kept = text(&db.query(SqlAccess::Read, "imp.test", left, &[]).await.unwrap()[0], 0);
-        assert_eq!(kept, "blob test-shared head /imp/test-2/1 owner test-2:1 record test-shared state test-2:1");
+        assert_eq!(kept, "blob test-shared head /imp/test-2/1 owner test-2-1 record test-shared state test-2-1");
         db.delete_server("g2").await.unwrap();
         assert!(count().await.iter().all(|(_, ours, others)| ours == "0" && others == "0"));
     }

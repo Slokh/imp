@@ -10,6 +10,7 @@ mod fetch;
 mod image;
 mod imprints;
 mod llm;
+mod math;
 mod memory;
 mod menu;
 mod mercator;
