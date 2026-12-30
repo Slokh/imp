@@ -395,6 +395,11 @@ impl OnMessage {
             && (!self.shares() || self.has_file(message) || self.has_link(message))
     }
 
+    /// Whether a message could still ask for an entry in words: all that keeps it from matching is having no such file or link.
+    pub fn in_words(&self, message: &Message) -> bool {
+        self.shares() && !self.matches(message) && OnMessage { files: Vec::new(), links: Vec::new(), ..self.clone() }.matches(message)
+    }
+
     fn has_file(&self, message: &Message) -> bool {
         message.attachments.iter().any(|file| {
             let name = file.name.to_lowercase();
@@ -1936,7 +1941,10 @@ mod trigger_tests {
             ("i want a 3d printer now", false),
         ] {
             assert_eq!(shared.matches(&said(content)), matched, "{content}");
+            assert_eq!(shared.in_words(&said(content)), !matched, "{content}");
         }
+        assert!(!OnMessage { from: Some("8".into()), ..shared }.in_words(&message));
+        assert!(!on(None, Some("movie")).in_words(&message));
     }
 }
 
