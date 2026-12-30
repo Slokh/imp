@@ -524,7 +524,8 @@ impl Agents {
                 asked.pop_front();
             }
         }
-        let (session, turn) = self.turn_for(&message, &stored, None).await;
+        let (session, mut turn) = self.turn_for(&message, &stored, None).await;
+        turn.prompt.push_str(&self.votes(&stored).await);
         let handle = self.session(&session, channel);
         let control = {
             let mut running = handle.running.lock().expect("running lock");
@@ -582,7 +583,7 @@ impl Agents {
         message.guild_id = twilight_model::id::Id::new_checked(guild);
         let stored = self.app.cache().convert(&message);
         let (_, turn) = self.turn_for(&message, &stored, None).await;
-        let turn = PendingTurn { prompt: format!("{}\n{}", turn.prompt, menu::AGAIN), request_id: request_id.to_owned(), ..turn };
+        let turn = PendingTurn { prompt: format!("{}{}\n{}", turn.prompt, self.votes(&stored).await, menu::AGAIN), request_id: request_id.to_owned(), ..turn };
         // Two quick clicks can both get this far; only the first starts it.
         if self.app.db().start_turn(&turn, now()).await? {
             self.submit(channel, turn);
@@ -1157,6 +1158,23 @@ impl Agents {
                 self.run_schedule(channel, &schedule, None, Some(seen), now).await;
             }
         }
+    }
+
+    /// What a turn is told when its channel collects votes and the message has no file or link to match:
+    /// asking imp for an entry in words puts it up too, and only the model can tell that from chat.
+    async fn votes(&self, message: &crate::db::Message) -> String {
+        let triggers = self.app.db().message_triggers(&message.guild_id, &message.channel_id).await.unwrap_or_default();
+        let now = now();
+        let open = triggers.iter().filter(|schedule| schedule.due_at > now).filter_map(|schedule| schedule.on_message.as_ref());
+        open.filter(|on| !on.react.is_empty() && on.in_words(message))
+            .map(|on| {
+                format!(
+                    "\n<votes emojis=\"{}\" on=\"{}\">People vote here on posts with these files or links. If this message asks for a new entry in words, put it up too: add these to it with discord_react, in order. Not for chat, questions or follow-ups.</votes>",
+                    text::escape(&on.react.join(" ")),
+                    text::escape(&[on.files.as_slice(), on.links.as_slice()].concat().join(" ")),
+                )
+            })
+            .collect()
     }
 
     /// Adds a trigger's reactions to a message, unless whoever wrote it asked imp not to.
