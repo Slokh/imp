@@ -84,6 +84,9 @@ fn output_schema(name: &str) -> Value {
         "imp_debug" => json!({ "type": "object", "properties": {
             "request": { "type": "string" }, "turn": { "type": ["object", "null"] }, "replies": { "type": "array" },
             "session": { "type": ["string", "null"] }, "transcript": { "type": "array" }, "log": { "type": "array" },
+            "cost": { "type": ["object", "null"], "properties": {
+                "usd": { "type": "number" }, "kinds": { "type": "object" }, "unknown": { "type": "integer" },
+            } },
         } }),
         "discord_sql" => {
             json!({ "type": "object", "properties": { "rows": { "type": "array", "items": { "type": "object" } }, "truncated": { "type": "boolean" } } })
@@ -481,10 +484,15 @@ fn definitions() -> Vec<(&'static str, &'static str, Value)> {
             "Look at what you actually did for one message, instead of guessing: your turn's status and error, every reply you posted to it (with files), \
              the transcript of that turn (your thinking, the tools you called with their inputs, and what they returned) and your log lines that name it. \
              Use it when someone asks why you did something, says you got something wrong, posted twice, ignored them or failed, or asks you to debug yourself. \
-             Give the message they mean (theirs, or your reply to it). Then explain plainly what happened, and call report_issue when it is a bug in you.",
+             Give the message they mean (theirs, or your reply to it). Then explain plainly what happened, and call report_issue when it is a bug in you. \
+             When someone asks what an answer cost, set cost: you get only the dollars, in all and by kind, and how many calls have no known price. \
+             A null cost means nothing was paid for that message alone, such as a follow-up you read while already answering.",
             json!({
                 "type": "object",
-                "properties": { "message": { "type": "string", "description": "A message_id or Discord message link." } },
+                "properties": {
+                    "message": { "type": "string", "description": "A message_id or Discord message link." },
+                    "cost": { "type": "boolean", "description": "Only what it cost, in USD." },
+                },
                 "required": ["message"],
             }),
         ),
@@ -1935,6 +1943,10 @@ async fn debug(app: &App, turn: &Turn, input: &Value) -> Result<Value, String> {
         Some(answered) if message.bot => answered.clone(),
         _ => message.id.clone(),
     };
+    if input["cost"].as_bool() == Some(true) {
+        let cost = app.db().turn_cost(&turn.guild.to_string(), &message.channel_id, &request).await?;
+        return Ok(json!({ "request": request, "cost": cost }));
+    }
     trace(app, turn, &message.channel_id, &request).await
 }
 
