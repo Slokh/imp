@@ -1452,7 +1452,8 @@ async function gate() {
   const added = { ...second, name: '`[Free](https://x.example)' }
   guilds.push(added)
   dispatch('GUILD_CREATE', added)
-  await until(() => direct().length === 1, 5_000)
+  // The server is saved just after its question is sent.
+  await until(() => direct().length === 1 && approvals() === 'f', 5_000)
   const [asking] = direct()
   check('the maintainer is asked, and the name is only text', opened.join() === '999' && asking.content.includes("`'[Free](https://x.example)`") && button(asking) === 'approve:2')
   dispatch('MESSAGE_CREATE', message(idAt(0), '20', alex, '<@900> hello?'))
@@ -1574,7 +1575,7 @@ async function gate() {
 
   guilds.push(added)
   dispatch('GUILD_CREATE', added)
-  await until(() => direct().length === 4, 5_000)
+  await until(() => direct().length === 4 && approvals() === 'f', 5_000)
   check('a new invite asks again', button(direct()[3]) === 'approve:2')
   check('and is approved again', (await press(owner, direct()[3])).type === 7)
   await until(() => marked() === 4, 30_000)
@@ -1588,7 +1589,7 @@ async function gate() {
   await wait(300)
   check('takes a moment', holding.exitCode === null && count('store') === 1)
   dispatch('GUILD_CREATE', added)
-  await until(() => direct().length === 6, 15_000)
+  await until(() => direct().length === 6 && approvals() === 'f', 15_000)
   check('added back during its deletion, it is a new server that waits for approval', button(direct()[5]) === 'approve:2' && approvals() === 'f')
   emptied()
   out({ done: true })
