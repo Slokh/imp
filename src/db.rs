@@ -1314,6 +1314,17 @@ impl Db {
         self.query(SqlAccess::Write, "imp.drop_unknown_spend", SQL, &[guild, call]).await.map(drop)
     }
 
+    /// What answering a message cost, for imp_debug, with any second try and the turn after a model switch. None when
+    /// nothing was paid for it. What was asked about it from the Apps menu isn't counted: that can be private.
+    pub async fn turn_cost(&self, guild: &str, channel: &str, request: &str) -> Result<Option<Value>> {
+        const SQL: &str = "SELECT jsonb_build_object('usd', round(sum(usd)::numeric, 4), 'unknown', sum(unknown), 'kinds', jsonb_object_agg(kind, round(usd::numeric, 4)))::text
+             FROM (SELECT kind, coalesce(sum(usd), 0) AS usd, count(*) - count(usd) AS unknown FROM spend
+                   WHERE guild_id = $1 AND channel_id = $2 AND (request_id = $3 OR request_id LIKE $3 || '~a%' OR request_id LIKE $3 || '~m%')
+                   GROUP BY kind) AS kinds HAVING count(*) > 0";
+        let rows = self.query(SqlAccess::Read, "imp.turn_cost", SQL, &[guild, channel, request]).await?;
+        Ok(rows.first().and_then(|row| serde_json::from_str(&text(row, 0)).ok()))
+    }
+
     /// What each server may still spend today, in USD: what is left of its own limit, or of all servers' if that is less.
     pub async fn left_today(&self, now: i64) -> Result<HashMap<String, f64>> {
         let sql = "WITH today AS (SELECT guild_id, sum(usd) AS usd FROM spend WHERE at >= $1::bigint GROUP BY guild_id)
@@ -2067,6 +2078,18 @@ mod tests {
         db.pay_spend("g1", "job", 0.40).await.unwrap();
         assert_eq!(spent(db, "run").await, ["mercator charged 0.4000 1"]);
         assert!((db.mercator_spent_since(1).await.unwrap() - 0.40).abs() < 1e-9);
+
+        // What a message cost takes in its second try, but not a private question about it, and only where it was asked.
+        for (request, usd) in [("priced", 0.03), ("priced~a7", 0.02), ("priced~p8_9", 0.0)] {
+            save(&Spend::new(db, &turn(request, "g3")), "", Kind::Reply, usage, Cost::Charged(usd)).await;
+        }
+        save(&Spend::new(db, &turn("priced", "g3")), "", Kind::Image, Usage::default(), Cost::Unknown).await;
+        let cost = db.turn_cost("g3", "c", "priced").await.unwrap().unwrap();
+        assert_eq!(cost, serde_json::json!({ "usd": 0.05, "unknown": 1, "kinds": { "reply": 0.05, "image": 0.0 } }));
+        for (guild, channel, request) in [("g1", "c", "priced"), ("g3", "elsewhere", "priced"), ("g3", "c", "free")] {
+            assert_eq!(db.turn_cost(guild, channel, request).await.unwrap(), None);
+        }
+        db.query(SqlAccess::Write, "imp.test_unpriced", "DELETE FROM spend WHERE guild_id = $1", &["g3"]).await.unwrap();
 
         // Deleting a server keeps its dollars and days, and nothing that says whose they were.
         save(&Spend::new(db, &turn("other", "g2")), "", Kind::Image, Usage::default(), Cost::Unknown).await;
