@@ -105,6 +105,7 @@ pub struct Spend {
     pub guild: String,
     pub channel: String,
     pub thread: String,
+    /// The turn's whole id, which says when it was asked in private (menu.rs).
     pub request: String,
 }
 

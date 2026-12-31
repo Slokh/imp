@@ -352,6 +352,9 @@ const TOOLS = [
   ['which events', () => ['discord_event', { action: 'list' }]],
   ['who is going', () => ['discord_event', { action: 'interested', event_id: '7001' }]],
   ['debug', (said) => ['imp_debug', { message: /debug (\d+)/.exec(said)[1] }]],
+  ['quiet wish', () => ['report_issue', { text: 'someone wants quiet things', unasked: true, new: true }]],
+  ['loud wish', () => ['report_issue', { text: 'someone wants loud things', unasked: true, new: true }]],
+  ['known wishes', () => ['report_issue', { text: 'another', unasked: true }]],
   ['set a reminder', () => ['schedule', { action: 'create', at: soon(1_000), prompt: '<@102> stretch', post: true }]],
 ]
 const WORDS = [
@@ -365,10 +368,9 @@ const WORDS = [
 function acts(asked) {
   if (asked.includes('tool_result')) return { reply: 'Made it.' }
   const said = asked.slice(asked.lastIndexOf('<message '))
-  const words = WORDS.find(([has]) => said.includes(has))
-  if (words) return { reply: words[1] }
   const tool = TOOLS.find(([has]) => said.includes(has))
-  return tool ? { tool: tool[1](said) } : { reply: 'Hi.' }
+  if (tool) return { tool: tool[1](said) }
+  return { reply: WORDS.find(([has]) => said.includes(has))?.[1] ?? 'Hi.' }
 }
 function claude(response, request) {
   if (mode !== 'all') asks.push(request)
@@ -399,8 +401,9 @@ function claude(response, request) {
       look: {paper: '#f4e9cf', ink: '#33241a', pop: '#c8452f', voice: 'book'}}) + "' >toy/imprint.json"
   }
   const inspected = checkoutAsk && 'text(await tools.Bash({command: "cat toy-*/game.js"}));'
+  const picked = planned && tool?.[0] === 'imprint_checkout' && 'text(await tools.Bash({command: "cat toy-*/index.html"}));'
   if (planned && tool?.[0] === 'publish') build = "mkdir -p toy && printf %s '<!doctype html><title>Toy</title><p>" + canary + "</p>' >toy/index.html"
-  const code = inspected ? call + ';' + inspected : build ? 'text(await tools.Bash(' + JSON.stringify({ command: build }) + '));' + call : call
+  const code = inspected || picked ? call + ';' + (inspected || picked) : build ? 'text(await tools.Bash(' + JSON.stringify({ command: build }) + '));' + call : call
   const delta = tool ? { type: 'input_json_delta', partial_json: JSON.stringify({ code }) } : { type: 'text_delta', text: reply }
   if (tool) out({ calls: tool[0], from: request.tools?.map((known) => known.name).join() })
   if (asked.includes('tool_result')) out({ result: asked.slice(0, 400) })
@@ -490,6 +493,12 @@ async function buttons(dispatch) {
   const debugged = await told(alex, '<@900> debug 3900')
   check('debugging a message shows nobody what was asked about it in private', debugged.includes('transcript') && !/quiet question|action\./.test(debugged))
   check('and shows what imp did for a message sent to it', /transcript.*hello.*Hi\./.test(await told(alex, '<@900> debug 3001')))
+
+  await fill(sam, 'ask:3900', { question: words('my quiet wish'), private: { type: 23, value: true } })
+  await until(() => deferred.length === 5, 20_000)
+  await say(alex, '<@900> loud wish')
+  const wishes = await told(alex, '<@900> known wishes')
+  check('a report made in private is not shown to anyone else', wishes.includes('loud things') && !wishes.includes('quiet things'))
 
   const failed = await say(alex, '<@900> fail')
   check('a failure offers another try', labels(failed) === 'Try again,Delete')
@@ -1300,6 +1309,18 @@ async function isolation(dispatch) {
     check('and each reads its own: ' + kinds, kinds.length === 0 && read.some(([tool, one]) => tool === 'time_zone' && one.result.includes(zone)))
   }
 
+  // A page built in one reply chain is picked up from another by a message of it, only where everyone reading can see that chain.
+  const pick = async (home, message_id) => use(home, 'imprint_checkout', { message_id })
+  canary = 'badger'
+  const mods = await use('11', 'publish', { folder: 'toy', name: 'mods' })
+  canary = 'heron'
+  const copied = (one, word) => /toy-[A-Za-z0-9_-]{12}/.test(one.result) && one.result.includes(word)
+  check('a page is picked up from another reply chain, in its channel or a wider one', copied(await pick('10', ours.published.id), 'heron') && copied(await pick('11', ours.published.id), 'heron') &&
+    copied(await pick('11', mods.id), 'badger'))
+  const refusals = [await pick('10', mods.id), await pick('20', mods.id), await pick('20', ours.published.id), await pick('10', theirs.published.id)]
+  check('but not from a private channel or another server', refusals.every((one) => one.result.includes('No message') && !/toy-/.test(one.result)))
+  check('and a chain that built none says so', (await pick('10', ours.store.id)).result.includes('Nobody was building'))
+
   // Each server's Activities open only there, even for Alex, who is in both.
   const activityIn = async (home) => {
     const { posts } = await use(home, 'publish', { folder: 'toy', name: 'party', activity: true })
@@ -1439,7 +1460,8 @@ async function gate() {
   const added = { ...second, name: '`[Free](https://x.example)' }
   guilds.push(added)
   dispatch('GUILD_CREATE', added)
-  await until(() => direct().length === 1, 5_000)
+  // The server is saved just after its question is sent.
+  await until(() => direct().length === 1 && approvals() === 'f', 5_000)
   const [asking] = direct()
   check('the maintainer is asked, and the name is only text', opened.join() === '999' && asking.content.includes("`'[Free](https://x.example)`") && button(asking) === 'approve:2')
   dispatch('MESSAGE_CREATE', message(idAt(0), '20', alex, '<@900> hello?'))
@@ -1561,7 +1583,7 @@ async function gate() {
 
   guilds.push(added)
   dispatch('GUILD_CREATE', added)
-  await until(() => direct().length === 4, 5_000)
+  await until(() => direct().length === 4 && approvals() === 'f', 5_000)
   check('a new invite asks again', button(direct()[3]) === 'approve:2')
   check('and is approved again', (await press(owner, direct()[3])).type === 7)
   await until(() => marked() === 4, 30_000)
@@ -1575,7 +1597,7 @@ async function gate() {
   await wait(300)
   check('takes a moment', holding.exitCode === null && count('store') === 1)
   dispatch('GUILD_CREATE', added)
-  await until(() => direct().length === 6, 15_000)
+  await until(() => direct().length === 6 && approvals() === 'f', 15_000)
   check('added back during its deletion, it is a new server that waits for approval', button(direct()[5]) === 'approve:2' && approvals() === 'f')
   emptied()
   out({ done: true })

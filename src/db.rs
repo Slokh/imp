@@ -321,6 +321,9 @@ const SCHEMA: &[&str] = &[
        PRIMARY KEY (guild_id, user_id, kind)
      )",
     "DELETE FROM boundaries WHERE until < (extract(epoch FROM now()) * 1000)::bigint",
+    // Reports made in private before they kept the whole id of their turn.
+    "UPDATE feedback f SET request_id = t.request_id FROM turns t WHERE f.request_id NOT LIKE '%~%' AND t.guild_id = f.guild_id
+       AND t.request_id LIKE f.request_id || '~p%' AND split_part(t.request_id, '_', 2) = f.author_id",
     // imp's own polls and events, until one closes or starts (awaited.rs).
     "CREATE TABLE IF NOT EXISTS awaited (id TEXT PRIMARY KEY, poll BOOLEAN NOT NULL, guild_id TEXT NOT NULL, channel_id TEXT NOT NULL, author_id TEXT NOT NULL, due_at BIGINT NOT NULL, plan BOOLEAN NOT NULL)",
 ];
@@ -1329,9 +1332,11 @@ impl Db {
     }
 
     /// Reports made in these channels that are open or were closed since then, newest first: id, text and how it was closed.
+    /// Not one made from a question only its asker sees (menu.rs).
     pub async fn known_feedback(&self, channels: &Readable, since: i64) -> Result<Vec<(String, String, Option<String>)>> {
         const SQL: &str = "SELECT id::text, left(text, 300), left(resolved, 200) FROM feedback
-            WHERE guild_id = $1 AND channel_id = ANY($2::text[]) AND (resolved IS NULL OR resolved_at > $3::bigint) ORDER BY feedback.id DESC LIMIT 30";
+            WHERE guild_id = $1 AND channel_id = ANY($2::text[]) AND (resolved IS NULL OR resolved_at > $3::bigint)
+            AND request_id NOT LIKE '%~p%' ORDER BY feedback.id DESC LIMIT 30";
         let rows = self.query(SqlAccess::Read, "imp.known_feedback", SQL, &[channels.guild(), &array(channels.ids()), &since.to_string()]).await?;
         Ok(rows.iter().map(|row| (text(row, 0), text(row, 1), Some(text(row, 2)).filter(|note| !note.is_empty()))).collect())
     }
@@ -2390,6 +2395,9 @@ mod tests {
 
             assert_eq!(db.known_feedback(&allowed, 0).await.unwrap().iter().map(|(id, ..)| id.clone()).collect::<Vec<_>>(), [newer.clone(), report.clone()]);
             assert!(db.known_feedback(&Readable::of(&["1002"]), 0).await.unwrap().is_empty());
+            let secret = db.save_feedback("g1", "1001", "u1", "r~p5_u1", "asked in private", 2).await.unwrap();
+            assert_eq!(db.known_feedback(&allowed, 0).await.unwrap().len(), 2, "one made in private stays there");
+            db.query(SqlAccess::Write, "imp.test", "DELETE FROM feedback WHERE id = $1::bigint", &[&secret]).await.unwrap();
             assert!(!db.resolve_feedback("g1", id, "1002", "wrong channel", 5).await.unwrap());
             assert!(db.resolve_feedback("g1", id, "1001", "fixed", 5).await.unwrap());
             assert_eq!(db.known_feedback(&allowed, 4).await.unwrap()[1].2.as_deref(), Some("fixed"));
