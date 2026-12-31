@@ -352,6 +352,9 @@ const TOOLS = [
   ['which events', () => ['discord_event', { action: 'list' }]],
   ['who is going', () => ['discord_event', { action: 'interested', event_id: '7001' }]],
   ['debug', (said) => ['imp_debug', { message: /debug (\d+)/.exec(said)[1] }]],
+  ['quiet wish', () => ['report_issue', { text: 'someone wants quiet things', unasked: true, new: true }]],
+  ['loud wish', () => ['report_issue', { text: 'someone wants loud things', unasked: true, new: true }]],
+  ['known wishes', () => ['report_issue', { text: 'another', unasked: true }]],
   ['set a reminder', () => ['schedule', { action: 'create', at: soon(1_000), prompt: '<@102> stretch', post: true }]],
 ]
 const WORDS = [
@@ -365,10 +368,9 @@ const WORDS = [
 function acts(asked) {
   if (asked.includes('tool_result')) return { reply: 'Made it.' }
   const said = asked.slice(asked.lastIndexOf('<message '))
-  const words = WORDS.find(([has]) => said.includes(has))
-  if (words) return { reply: words[1] }
   const tool = TOOLS.find(([has]) => said.includes(has))
-  return tool ? { tool: tool[1](said) } : { reply: 'Hi.' }
+  if (tool) return { tool: tool[1](said) }
+  return { reply: WORDS.find(([has]) => said.includes(has))?.[1] ?? 'Hi.' }
 }
 function claude(response, request) {
   if (mode !== 'all') asks.push(request)
@@ -490,6 +492,12 @@ async function buttons(dispatch) {
   const debugged = await told(alex, '<@900> debug 3900')
   check('debugging a message shows nobody what was asked about it in private', debugged.includes('transcript') && !/quiet question|action\./.test(debugged))
   check('and shows what imp did for a message sent to it', /transcript.*hello.*Hi\./.test(await told(alex, '<@900> debug 3001')))
+
+  await fill(sam, 'ask:3900', { question: words('my quiet wish'), private: { type: 23, value: true } })
+  await until(() => deferred.length === 5, 20_000)
+  await say(alex, '<@900> loud wish')
+  const wishes = await told(alex, '<@900> known wishes')
+  check('a report made in private is not shown to anyone else', wishes.includes('loud things') && !wishes.includes('quiet things'))
 
   const failed = await say(alex, '<@900> fail')
   check('a failure offers another try', labels(failed) === 'Try again,Delete')

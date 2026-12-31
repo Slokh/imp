@@ -2008,11 +2008,11 @@ async fn report_issue(app: &App, turn: &Turn, input: &Value) -> Result<Value, St
             }
         }
     }
-    let request = turn.request.to_string();
+    let request = &turn.spend.request;
     let (id, follow_up) = if let Some(id) = existing {
-        app.db().follow_up_feedback((&guild, &channel), id, &author, &request, report, now).await?.ok_or("No report with that number in this channel")?
+        app.db().follow_up_feedback((&guild, &channel), id, &author, request, report, now).await?.ok_or("No report with that number in this channel")?
     } else {
-        (app.db().save_feedback(&guild, &channel, &author, &request, report, now).await?, false)
+        (app.db().save_feedback(&guild, &channel, &author, request, report, now).await?, false)
     };
     let related_to = existing.filter(|_| !follow_up).map(|id| id.to_string());
     crate::log(json!({ "event": "feedback.saved", "id": id, "request": turn.request, "follow_up": follow_up, "related_to": related_to }));
