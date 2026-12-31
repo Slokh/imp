@@ -50,7 +50,7 @@ Discord gateway event
 | Archive | `discord_search`, `discord_read`, `discord_ask`, `discord_sql` (one read-only SELECT as a restricted Postgres role that sees only filtered views), `discord_attachment`, `discord_avatar` |
 | Acting in the server | `discord_react`, `discord_poll`, `discord_event`, `discord_message` (edit or delete its own messages, forward anyone's), `discord_emoji`, `discord_profile` |
 | Files and images | `attach_file` (SVG is rendered to PNG; files can be spoilers), `crop_image`, `fetch_url`, `generate_image` (Gemini image models, through Gemini's API or OpenRouter), `generate_model` (a 3D model to print, as an STL in millimeters, with Tripo through fal) |
-| Imprints | `publish` (publish or update a page), `imprint_guide` (how to build one, read only then), `imprint_list` (find links or share the Library button), `imprint_state` (read shared state), `imprint_checkout` (copy published files for editing) and `imprint_errors` (browser errors) |
+| Imprints | `publish` (publish or update a page), `imprint_guide` (how to build one, read only then), `imprint_list` (find links or share the Library button), `imprint_state` (read shared state), `imprint_checkout` (copy published files, or another reply chain's unpublished draft, for editing) and `imprint_errors` (browser errors) |
 | Web | `web_search`, `read_page`, `mercator` |
 | Time | `schedule`: one-off and recurring turns or plain posts, turns before a poll closes or an event starts, `watch` (checks a public URL on an interval without the model and starts a turn only when a condition holds or the watch expires) and `on_message` (fires on a matching message, such as one with a print file or a link to a site, or only adds vote reactions to each one, without a turn; imp adds them itself to an entry someone asks it for in words). `time_zone` keeps each person's zone |
 | Memory and upkeep | `server_store` (small values kept by key, such as scores and lists), `server_memory` (memories people ask imp to keep, the nicknames people give themselves, and boundaries people set about themselves), `imp_debug` (imp reads its own turn record and transcript to explain what it did), `report_issue` (files or follows up on feedback; the maintainer can close a report explicitly), `server_settings` (the server's address, who its admins are and deleting an Imprint), `switch_model` |
@@ -108,6 +108,8 @@ Published pages are called Imprints. Each server owns its own: publishing the sa
 Every server has an address like `s-0123456789abcdef.imp.house` that never changes, and its admins can add a name, like `paper-club.imp.house`. imp's links use the name when there is one, and the first address redirects to it. Changing the name frees the old one, whose links stop working.
 
 The server's address opens its library. It asks for Discord sign-in and lists the Imprints whose original and latest publishing channels the member can see. That keeps the list private, not the pages.
+
+A page that was never published can be picked up from another reply chain: ask imp to go on with it, and it copies the files into the new conversation. That works only where everyone who sees the reply can also read the channel it was built in.
 
 There are no slash commands. People set up their server by asking imp:
 
