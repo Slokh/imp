@@ -654,15 +654,13 @@ impl Db {
     }
 
     pub async fn save_channel(&self, id: &str, guild: &str, name: &str, kind: &str, parent: Option<&str>) -> Result<()> {
-        self.query(
-            SqlAccess::Write,
+        self.execute(
             "imp.save_channel",
             "INSERT INTO channels (id, guild_id, name, kind, parent_id) VALUES ($1, $2, $3, $4, NULLIF($5, ''))
              ON CONFLICT (id) DO UPDATE SET name = excluded.name, kind = excluded.kind, parent_id = excluded.parent_id",
             &[id, guild, name, kind, parent.unwrap_or_default()],
         )
         .await
-        .map(drop)
     }
 
     /// How far each channel of a server is archived.
@@ -675,13 +673,22 @@ impl Db {
 
     pub async fn mark_read(&self, guild: &str, channel: &str, to: i64) -> Result<()> {
         let sql = "UPDATE channels SET archived_to = $3::bigint WHERE guild_id = $1 AND id = $2";
-        self.query(SqlAccess::Write, "imp.mark_read", sql, &[guild, channel, &to.to_string()]).await.map(drop)
+        self.execute("imp.mark_read", sql, &[guild, channel, &to.to_string()]).await
     }
 
     pub(crate) async fn query(&self, access: SqlAccess, operation: &'static str, sql: &'static str, params: &[&str]) -> Result<Vec<SqlRow>> {
         let statement = [SqlStatement { params: params.to_vec(), sql }];
         let mut results = self.sql.run(access, operation, &statement).await.map_err(|error| error.to_string())?;
         Ok(results.pop().unwrap_or_default())
+    }
+
+    async fn execute(&self, operation: &'static str, sql: &'static str, params: &[&str]) -> Result<()> {
+        self.query(SqlAccess::Write, operation, sql, params).await.map(drop)
+    }
+
+    /// Runs a statement that returns the rows it changed; false when there were none.
+    async fn changed(&self, operation: &'static str, sql: &'static str, params: &[&str]) -> Result<bool> {
+        self.query(SqlAccess::Write, operation, sql, params).await.map(|rows| !rows.is_empty())
     }
 
     pub(crate) async fn transaction(&self, operation: &'static str, statements: &[SqlStatement<'_>]) -> Result<Vec<Vec<SqlRow>>> {
@@ -710,11 +717,11 @@ impl Db {
             ],
         )
         .await
-        .map(|rows| rows.first().and_then(|row| row.first().cloned().flatten()).as_deref() == Some("true"))
+        .map(|rows| rows.first().and_then(|row| value(row, 0)).as_deref() == Some("true"))
     }
 
     pub async fn delete_message(&self, guild: &str, id: &str) -> Result<()> {
-        self.query(SqlAccess::Write, "imp.delete_message", "DELETE FROM messages WHERE guild_id = $1 AND id = $2", &[guild, id]).await.map(drop)
+        self.execute("imp.delete_message", "DELETE FROM messages WHERE guild_id = $1 AND id = $2", &[guild, id]).await
     }
 
     pub async fn message(&self, guild: &str, id: &str) -> Result<Option<Message>> {
@@ -768,7 +775,7 @@ impl Db {
             }
             None => self.query(SqlAccess::Read, "imp.latest", LATEST, &[&channels, &after, &before, &limit, guild]).await?,
         };
-        rows.iter().map(|row| Ok((to_message(row)?, row.get(10).cloned().flatten().unwrap_or_default()))).collect()
+        rows.iter().map(|row| Ok((to_message(row)?, text(row, 10)))).collect()
     }
 
     /// When a session last built a prompt.
@@ -782,25 +789,23 @@ impl Db {
     pub async fn save_session(&self, session: &str, turn: &PendingTurn) -> Result<()> {
         const SQL: &str = "INSERT INTO sessions (guild_id, session, seen_at, channel_id, thread_id) VALUES ($1, $2, 0, $3, $4)
              ON CONFLICT (session) DO UPDATE SET channel_id = excluded.channel_id, thread_id = excluded.thread_id";
-        self.query(SqlAccess::Write, "imp.save_session", SQL, &[&turn.guild_id, session, &turn.channel_id, &turn.thread_id]).await.map(drop)
+        self.execute("imp.save_session", SQL, &[&turn.guild_id, session, &turn.channel_id, &turn.thread_id]).await
     }
 
     pub async fn save_seen_at(&self, guild: &str, session: &str, seen_at: i64) -> Result<()> {
-        self.query(
-            SqlAccess::Write,
+        self.execute(
             "imp.save_seen_at",
             "INSERT INTO sessions (guild_id, session, seen_at) VALUES ($1, $2, $3::bigint)
              ON CONFLICT (session) DO UPDATE SET seen_at = excluded.seen_at",
             &[guild, session, &seen_at.to_string()],
         )
         .await
-        .map(drop)
     }
 
     /// Notes that a session never saw its last prompt, so the next one says it all again.
     pub async fn unsee(&self, guild: &str, session: &str) -> Result<()> {
         const SQL: &str = "UPDATE sessions SET seen_at = 0, emojis = '', roster = '' WHERE guild_id = $1 AND session = $2";
-        self.query(SqlAccess::Write, "imp.unsee", SQL, &[guild, session]).await.map(drop)
+        self.execute("imp.unsee", SQL, &[guild, session]).await
     }
 
     /// Fails when the database can't answer.
@@ -814,14 +819,12 @@ impl Db {
     }
 
     pub async fn save_setting(&self, key: &str, value: &str) -> Result<()> {
-        self.query(
-            SqlAccess::Write,
+        self.execute(
             "imp.save_setting",
             "INSERT INTO settings (key, value) VALUES ($1, $2) ON CONFLICT (key) DO UPDATE SET value = excluded.value",
             &[key, value],
         )
         .await
-        .map(drop)
     }
 
     /// Every server imp knows.
@@ -837,7 +840,7 @@ impl Db {
     }
 
     pub async fn save_admin_role(&self, guild: &str, role: &str) -> Result<()> {
-        self.query(SqlAccess::Write, "imp.save_admin_role", "UPDATE servers SET admin_role = $2 WHERE guild_id = $1", &[guild, role]).await.map(drop)
+        self.execute("imp.save_admin_role", "UPDATE servers SET admin_role = $2 WHERE guild_id = $1", &[guild, role]).await
     }
 
     /// Notes that imp is in a server, and gives whether it is approved. None when imp doesn't know it.
@@ -849,7 +852,7 @@ impl Db {
 
     /// Keeps a server its maintainer was asked about.
     pub async fn add_server(&self, guild: &str) -> Result<()> {
-        self.query(SqlAccess::Write, "imp.add_server", "INSERT INTO servers (guild_id) VALUES ($1) ON CONFLICT DO NOTHING", &[guild]).await.map(drop)
+        self.execute("imp.add_server", "INSERT INTO servers (guild_id) VALUES ($1) ON CONFLICT DO NOTHING", &[guild]).await
     }
 
     /// Whether a server was ever approved. None when imp isn't in it any more.
@@ -862,7 +865,7 @@ impl Db {
     /// False when imp isn't in it any more.
     pub async fn approve_server(&self, guild: &str) -> Result<bool> {
         let sql = "UPDATE servers SET approved = true, suspended = false WHERE guild_id = $1 AND removed_at IS NULL RETURNING guild_id";
-        self.query(SqlAccess::Write, "imp.approve_server", sql, &[guild]).await.map(|rows| !rows.is_empty())
+        self.changed("imp.approve_server", sql, &[guild]).await
     }
 
     /// Turns an approved server off, and drops the turns still waiting there. False when it wasn't approved, or imp isn't in it.
@@ -872,7 +875,7 @@ impl Db {
                  dropped AS (UPDATE turns SET status = 'undelivered', error = 'suspended', prompt = NULL, images = NULL
                    WHERE status = 'pending' AND guild_id IN (SELECT off.guild_id FROM off))
              SELECT off.guild_id FROM off";
-        self.query(SqlAccess::Write, "imp.suspend_server", sql, &[guild]).await.map(|rows| !rows.is_empty())
+        self.changed("imp.suspend_server", sql, &[guild]).await
     }
 
     /// Notes that imp was removed from a server, and gives whether it was ever approved. None when that was known.
@@ -885,7 +888,7 @@ impl Db {
     /// Makes a removed server's data due for deletion now. False when imp is back in it.
     pub async fn expire_server(&self, guild: &str) -> Result<bool> {
         let sql = "UPDATE servers SET removed_at = 0 WHERE guild_id = $1 AND removed_at IS NOT NULL RETURNING guild_id";
-        self.query(SqlAccess::Write, "imp.expire_server", sql, &[guild]).await.map(|rows| !rows.is_empty())
+        self.changed("imp.expire_server", sql, &[guild]).await
     }
 
     /// The servers imp was removed from before a time.
@@ -933,14 +936,12 @@ impl Db {
     }
 
     pub async fn save_emojis_seen(&self, guild: &str, session: &str, emojis: &str) -> Result<()> {
-        self.query(
-            SqlAccess::Write,
+        self.execute(
             "imp.save_emojis_seen",
             "INSERT INTO sessions (guild_id, session, seen_at, emojis) VALUES ($1, $2, 0, $3) ON CONFLICT (session) DO UPDATE SET emojis = excluded.emojis",
             &[guild, session, emojis],
         )
         .await
-        .map(drop)
     }
 
     /// Keeps a memory and gives its id.
@@ -972,15 +973,12 @@ impl Db {
 
     /// Drops a memory made in one of these channels; false when there is none.
     pub async fn forget(&self, id: &str, channels: &Readable) -> Result<bool> {
-        let rows = self
-            .query(
-                SqlAccess::Write,
-                "imp.forget",
-                "DELETE FROM memories WHERE guild_id = $1 AND id::text = $2 AND channel_id = ANY($3::text[]) RETURNING id::text",
-                &[channels.guild(), id, &array(channels.ids())],
-            )
-            .await?;
-        Ok(!rows.is_empty())
+        self.changed(
+            "imp.forget",
+            "DELETE FROM memories WHERE guild_id = $1 AND id::text = $2 AND channel_id = ANY($3::text[]) RETURNING id::text",
+            &[channels.guild(), id, &array(channels.ids())],
+        )
+        .await
     }
 
     /// The memories made in these channels, oldest first.
@@ -999,20 +997,15 @@ impl Db {
     /// Keeps the nicknames someone gave themselves; none clears them.
     pub async fn set_nicknames(&self, guild: &str, user: &str, nicknames: &[String], now: i64) -> Result<()> {
         if nicknames.is_empty() {
-            return self
-                .query(SqlAccess::Write, "imp.clear_nicknames", "DELETE FROM nicknames WHERE guild_id = $1 AND user_id = $2", &[guild, user])
-                .await
-                .map(drop);
+            return self.execute("imp.clear_nicknames", "DELETE FROM nicknames WHERE guild_id = $1 AND user_id = $2", &[guild, user]).await;
         }
-        self.query(
-            SqlAccess::Write,
+        self.execute(
             "imp.set_nicknames",
             "INSERT INTO nicknames (guild_id, user_id, nicknames, updated_at) VALUES ($1, $2, $3, $4::bigint)
              ON CONFLICT (guild_id, user_id) DO UPDATE SET nicknames = excluded.nicknames, updated_at = excluded.updated_at",
             &[guild, user, &serde_json::to_string(nicknames).unwrap_or_default(), &now.to_string()],
         )
         .await
-        .map(drop)
     }
 
     /// The people a roster lists, without their names: whoever gave themselves a nickname, then
@@ -1037,8 +1030,8 @@ impl Db {
             .map(|row| Member {
                 user_id: text(row, 0),
                 name: String::new(),
-                nicknames: row.get(1).cloned().flatten().and_then(|saved| serde_json::from_str(&saved).ok()).unwrap_or_default(),
-                zone: row.get(2).cloned().flatten().map(|zone| (zone, text(row, 3))),
+                nicknames: value(row, 1).and_then(|saved| serde_json::from_str(&saved).ok()).unwrap_or_default(),
+                zone: value(row, 2).map(|zone| (zone, text(row, 3))),
             })
             .collect())
     }
@@ -1064,15 +1057,12 @@ impl Db {
 
     /// Lifts a boundary or hold; false when there was none.
     pub async fn lift_boundary(&self, guild: &str, user: &str, kind: Kind) -> Result<bool> {
-        let rows = self
-            .query(
-                SqlAccess::Write,
-                "imp.lift_boundary",
-                "DELETE FROM boundaries WHERE guild_id = $1 AND user_id = $2 AND kind = $3 RETURNING kind",
-                &[guild, user, kind.as_str()],
-            )
-            .await?;
-        Ok(!rows.is_empty())
+        self.changed(
+            "imp.lift_boundary",
+            "DELETE FROM boundaries WHERE guild_id = $1 AND user_id = $2 AND kind = $3 RETURNING kind",
+            &[guild, user, kind.as_str()],
+        )
+        .await
     }
 
     /// The boundaries in force now for these people (everyone in the server when users is empty).
@@ -1118,32 +1108,26 @@ impl Db {
     /// been made in one of these channels, and stays in its channel; false when it wasn't.
     pub async fn store_set(&self, guild: &str, channel: &str, entry: &Stored, channels: &Readable) -> Result<bool> {
         let Stored { key, value, updated_at: now, updated_by: by } = entry;
-        let rows = self
-            .query(
-                SqlAccess::Write,
-                "imp.store_set",
-                "INSERT INTO store (guild_id, key, value, channel_id, updated_at, updated_by)
+        self.changed(
+            "imp.store_set",
+            "INSERT INTO store (guild_id, key, value, channel_id, updated_at, updated_by)
                  VALUES ($1, $2, $3, $4, $5::bigint, $6)
                  ON CONFLICT (guild_id, key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at, updated_by = excluded.updated_by
                    WHERE store.channel_id = ANY($7::text[])
                  RETURNING key",
-                &[guild, key, value, channel, &now.to_string(), by, &array(channels.ids())],
-            )
-            .await?;
-        Ok(!rows.is_empty())
+            &[guild, key, value, channel, &now.to_string(), by, &array(channels.ids())],
+        )
+        .await
     }
 
     /// Drops a key made in one of these channels; false when there is none.
     pub async fn store_delete(&self, guild: &str, key: &str, channels: &Readable) -> Result<bool> {
-        let rows = self
-            .query(
-                SqlAccess::Write,
-                "imp.store_delete",
-                "DELETE FROM store WHERE guild_id = $1 AND key = $2 AND channel_id = ANY($3::text[]) RETURNING key",
-                &[guild, key, &array(channels.ids())],
-            )
-            .await?;
-        Ok(!rows.is_empty())
+        self.changed(
+            "imp.store_delete",
+            "DELETE FROM store WHERE guild_id = $1 AND key = $2 AND channel_id = ANY($3::text[]) RETURNING key",
+            &[guild, key, &array(channels.ids())],
+        )
+        .await
     }
 
     /// The keys starting with a prefix made in these channels, in key order, at most STORE_LISTED.
@@ -1174,19 +1158,17 @@ impl Db {
             return Err(unknown());
         }
         self.local(now, zone).await.map_err(|_| unknown())?;
-        self.query(
-            SqlAccess::Write,
+        self.execute(
             "imp.set_zone",
             "INSERT INTO zones (guild_id, user_id, zone, source, updated_at) VALUES ($1, $2, $3, $4, $5::bigint)
              ON CONFLICT (guild_id, user_id) DO UPDATE SET zone = excluded.zone, source = excluded.source, updated_at = excluded.updated_at",
             &[guild, user, zone, source, &now.to_string()],
         )
         .await
-        .map(drop)
     }
 
     pub async fn clear_zone(&self, guild: &str, user: &str) -> Result<()> {
-        self.query(SqlAccess::Write, "imp.clear_zone", "DELETE FROM zones WHERE guild_id = $1 AND user_id = $2", &[guild, user]).await.map(drop)
+        self.execute("imp.clear_zone", "DELETE FROM zones WHERE guild_id = $1 AND user_id = $2", &[guild, user]).await
     }
 
     /// 9:00 AM tomorrow in a zone.
@@ -1219,14 +1201,11 @@ impl Db {
     }
 
     pub async fn save_generation(&self, guild: &str, thread: &str, generation: u32) -> Result<()> {
-        self.query(
-            SqlAccess::Write,
+        self.execute(
             "imp.save_generation",
             "INSERT INTO generations (guild_id, thread, generation) VALUES ($1, $2, $3::bigint) ON CONFLICT (thread) DO UPDATE SET generation = excluded.generation RETURNING thread",
             &[guild, thread, &generation.to_string()],
-        )
-        .await
-        .map(drop)
+        ).await
     }
 
     /// The roster a session was last shown.
@@ -1237,21 +1216,18 @@ impl Db {
     }
 
     pub async fn save_roster_seen(&self, guild: &str, session: &str, roster: &str) -> Result<()> {
-        self.query(
-            SqlAccess::Write,
+        self.execute(
             "imp.save_roster_seen",
             "INSERT INTO sessions (guild_id, session, seen_at, roster) VALUES ($1, $2, 0, $3) ON CONFLICT (session) DO UPDATE SET roster = excluded.roster",
             &[guild, session, roster],
         )
         .await
-        .map(drop)
     }
 
     /// Keeps a paid call. One reported again is kept once, with what it was charged if only now known.
     pub async fn save_spend(&self, turn: &Spend, call: &Call<'_>, now: i64) -> Result<()> {
         let count = |tokens: u64| if call.usage == Usage::default() { String::new() } else { tokens.to_string() };
-        self.query(
-            SqlAccess::Write,
+        self.execute(
             "imp.save_spend",
             "INSERT INTO spend (guild_id, call, at, channel_id, thread_id, request_id, kind, provider, model, input, cache_read, cache_write, output, usd, basis)
              VALUES ($1, coalesce(NULLIF($2, ''), gen_random_uuid()::text), $3::bigint, $4, $5, $6, $7, $8, $9, NULLIF($10, '')::bigint, NULLIF($11, '')::bigint,
@@ -1275,17 +1251,14 @@ impl Db {
                 &call.cost.usd().map(|usd| usd.to_string()).unwrap_or_default(),
                 call.cost.basis(),
             ],
-        )
-        .await
-        .map(drop)
+        ).await
     }
 
     /// Makes an attempt's calls add up to what the provider says the whole run cost. What is due goes to
     /// the calls it named no charge for, in proportion to their list prices; with none, it was for calls
     /// nobody reported (cut off mid-answer, say), which get a row of their own.
     pub async fn settle_spend(&self, turn: &Spend, key: &str, (provider, model): (&str, &str), total: f64, now: i64) -> Result<()> {
-        self.query(
-            SqlAccess::Write,
+        self.execute(
             "imp.settle_spend",
             "WITH calls AS (SELECT call, usd, basis IS NOT DISTINCT FROM 'charged' AS charged FROM spend
                             WHERE guild_id = $1 AND request_id = $2 AND starts_with(call, $3 || '/')),
@@ -1299,19 +1272,18 @@ impl Db {
             &[&turn.guild, &turn.request, key, &total.to_string(), &now.to_string(), &turn.channel, &turn.thread, provider, model],
         )
         .await
-        .map(drop)
     }
 
     /// Replaces a Mercator run's quote with what its job says it paid.
     pub async fn pay_spend(&self, guild: &str, job: &str, usd: f64) -> Result<()> {
         const SQL: &str = "UPDATE spend SET usd = $3::double precision, basis = 'charged' WHERE guild_id = $1 AND call = $2 AND kind = 'mercator'";
-        self.query(SqlAccess::Write, "imp.pay_spend", SQL, &[guild, job, &usd.to_string()]).await.map(drop)
+        self.execute("imp.pay_spend", SQL, &[guild, job, &usd.to_string()]).await
     }
 
     /// Drops a call kept at an unknown price that turned out to have a row of its own.
     pub async fn drop_unknown_spend(&self, guild: &str, call: &str) -> Result<()> {
         const SQL: &str = "DELETE FROM spend WHERE guild_id = $1 AND call = $2 AND usd IS NULL";
-        self.query(SqlAccess::Write, "imp.drop_unknown_spend", SQL, &[guild, call]).await.map(drop)
+        self.execute("imp.drop_unknown_spend", SQL, &[guild, call]).await
     }
 
     /// What answering a message cost, for imp_debug, with any second try and the turn after a model switch. None when
@@ -1341,7 +1313,7 @@ impl Db {
             return self.save_setting("day_usd", &usd.to_string()).await.map(|()| true);
         }
         let sql = "UPDATE servers SET day_usd = $2::double precision WHERE guild_id = $1 RETURNING guild_id";
-        self.query(SqlAccess::Write, "imp.save_day_limit", sql, &[guild, &usd.to_string()]).await.map(|rows| !rows.is_empty())
+        self.changed("imp.save_day_limit", sql, &[guild, &usd.to_string()]).await
     }
 
     /// What Mercator runs cost since a time, over every server: the daily cap is the whole bot's.
@@ -1358,7 +1330,7 @@ impl Db {
     }
 
     pub async fn save_feedback(&self, guild: &str, channel: &str, author: &str, request: &str, report: &str, now: i64) -> Result<String> {
-        let report: String = report.chars().take(ROW_CHARS).collect();
+        let report = cut(report);
         let rows = self
             .query(
                 SqlAccess::Write,
@@ -1392,7 +1364,7 @@ impl Db {
         now: i64,
     ) -> Result<Option<(String, bool)>> {
         let id = id.to_string();
-        let report: String = report.chars().take(ROW_CHARS).collect();
+        let report = cut(report);
         let now = now.to_string();
         let rows = self
             .transaction(
@@ -1436,16 +1408,12 @@ impl Db {
     }
 
     pub async fn resolve_feedback(&self, guild: &str, id: i64, channel: &str, reason: &str, now: i64) -> Result<bool> {
-        let reason: String = reason.chars().take(ROW_CHARS).collect();
-        let rows = self
-            .query(
-                SqlAccess::Write,
+        let reason = cut(reason);
+        self.changed(
                 "imp.resolve_feedback",
                 "UPDATE feedback SET resolved=$3, resolved_at=$4::bigint WHERE id=$1::bigint AND channel_id=$2 AND guild_id=$5 AND resolved IS NULL RETURNING id::text",
                 &[&id.to_string(), channel, &reason, &now.to_string(), guild],
-            )
-            .await?;
-        Ok(!rows.is_empty())
+            ).await
     }
 
     /// Saves a schedule and gives its id.
@@ -1475,15 +1443,12 @@ impl Db {
     }
 
     pub async fn cancel_schedule(&self, id: &str, channels: &Readable) -> Result<bool> {
-        let rows = self
-            .query(
-                SqlAccess::Write,
-                "imp.cancel_schedule",
-                "DELETE FROM schedules WHERE guild_id = $1 AND id::text = $2 AND channel_id = ANY($3::text[]) RETURNING id::text",
-                &[channels.guild(), id, &array(channels.ids())],
-            )
-            .await?;
-        Ok(!rows.is_empty())
+        self.changed(
+            "imp.cancel_schedule",
+            "DELETE FROM schedules WHERE guild_id = $1 AND id::text = $2 AND channel_id = ANY($3::text[]) RETURNING id::text",
+            &[channels.guild(), id, &array(channels.ids())],
+        )
+        .await
     }
 
     /// The schedules due in these servers. In those that spent their day's limit, one that may start a turn waits.
@@ -1538,15 +1503,11 @@ impl Db {
 
     /// Claims a message trigger's firing unless it fired within its cooldown; false when it did.
     pub async fn fire_trigger(&self, guild: &str, id: &str, cooldown_ms: i64, now: i64) -> Result<bool> {
-        let rows = self
-            .query(
-                SqlAccess::Write,
+        self.changed(
                 "imp.fire_trigger",
                 "UPDATE schedules SET last_value = $4 WHERE guild_id = $1 AND id::text = $2 AND (last_value IS NULL OR last_value::bigint + $3::bigint <= $4::bigint) RETURNING id::text",
                 &[guild, id, &cooldown_ms.to_string(), &now.to_string()],
-            )
-            .await?;
-        Ok(!rows.is_empty())
+            ).await
     }
 
     /// Counts a schedule's failure in a row: how many now, who set it and what it does.
@@ -1564,19 +1525,18 @@ impl Db {
 
     pub async fn schedule_ok(&self, guild: &str, id: &str) -> Result<()> {
         const SQL: &str = "UPDATE schedules SET failures = 0 WHERE guild_id = $1 AND id::text = $2 AND failures > 0 RETURNING id::text";
-        self.query(SqlAccess::Write, "imp.schedule_ok", SQL, &[guild, id]).await.map(drop)
+        self.execute("imp.schedule_ok", SQL, &[guild, id]).await
     }
 
     /// Drops a schedule that ended (a watch that fired or expired); false when it was already gone.
     pub async fn end_schedule(&self, guild: &str, id: &str) -> Result<bool> {
         const SQL: &str = "DELETE FROM schedules WHERE guild_id = $1 AND id::text = $2 RETURNING id::text";
-        Ok(!self.query(SqlAccess::Write, "imp.drop_schedule", SQL, &[guild, id]).await?.is_empty())
+        self.changed("imp.drop_schedule", SQL, &[guild, id]).await
     }
 
     /// Keeps a poll or event to come back to; saving one again moves its time.
     pub async fn save_awaited(&self, awaited: &Awaited) -> Result<()> {
-        self.query(
-            SqlAccess::Write,
+        self.execute(
             "imp.save_awaited",
             "INSERT INTO awaited (id, poll, guild_id, channel_id, author_id, due_at, plan) VALUES ($1, $2::boolean, $3, $4, $5, $6::bigint, $7::boolean)
              ON CONFLICT (id) DO UPDATE SET due_at = excluded.due_at",
@@ -1591,7 +1551,6 @@ impl Db {
             ],
         )
         .await
-        .map(drop)
     }
 
     /// The polls and events due in these servers.
@@ -1613,73 +1572,59 @@ impl Db {
     /// Lets go of a poll or event; true for the one caller that then speaks about it.
     pub async fn claim_awaited(&self, guild: &str, id: &str) -> Result<bool> {
         const SQL: &str = "DELETE FROM awaited WHERE guild_id = $1 AND id = $2 RETURNING id";
-        Ok(!self.query(SqlAccess::Write, "imp.claim_awaited", SQL, &[guild, id]).await?.is_empty())
+        self.changed("imp.claim_awaited", SQL, &[guild, id]).await
     }
 
     /// Keeps a turn as pending; false when it was already started.
     pub async fn start_turn(&self, turn: &PendingTurn, now: i64) -> Result<bool> {
         let images = serde_json::to_string(&turn.images).unwrap_or_else(|_| "[]".to_owned());
-        self.query(
-            SqlAccess::Write,
+        self.changed(
             "imp.start_turn",
             "INSERT INTO turns (request_id, channel_id, status, prompt, images, created_at, thread_id, guild_id)
              VALUES ($1, $2, 'pending', $3, $4::jsonb, $5::bigint, $6, $7) ON CONFLICT (request_id) DO NOTHING RETURNING request_id",
             &[&turn.request_id, &turn.channel_id, &turn.prompt, &images, &now.to_string(), &turn.thread_id, &turn.guild_id],
         )
         .await
-        .map(|rows| !rows.is_empty())
     }
 
     pub async fn finish_turn(&self, turn: &PendingTurn, status: TurnStatus, now: i64) -> Result<()> {
-        self.query(
-            SqlAccess::Write,
+        self.execute(
             "imp.finish_turn",
             "INSERT INTO turns (request_id, channel_id, thread_id, status, created_at, guild_id) VALUES ($1, $2, $3, $4, $5::bigint, $6)
              ON CONFLICT (request_id) DO UPDATE SET status = excluded.status, prompt = NULL, images = NULL",
             &[&turn.request_id, &turn.channel_id, &turn.thread_id, status.as_str(), &now.to_string(), &turn.guild_id],
         )
         .await
-        .map(drop)
     }
 
     /// Finishes a turn whose reply Discord refused, adding why to any error it already has.
     pub async fn undelivered_turn(&self, turn: &PendingTurn, error: &str, now: i64) -> Result<()> {
-        let error: String = error.chars().take(ROW_CHARS).collect();
-        self.query(
-            SqlAccess::Write,
+        let error = cut(error);
+        self.execute(
             "imp.undelivered_turn",
             "INSERT INTO turns (request_id, channel_id, thread_id, status, error, created_at, guild_id) VALUES ($1, $2, $3, $4, $5, $6::bigint, $7)
              ON CONFLICT (request_id) DO UPDATE SET status = excluded.status, error = concat_ws('; then ', turns.error, excluded.error), prompt = NULL, images = NULL",
             &[&turn.request_id, &turn.channel_id, &turn.thread_id, TurnStatus::Undelivered.as_str(), &error, &now.to_string(), &turn.guild_id],
-        )
-        .await
-        .map(drop)
+        ).await
     }
 
     /// Keeps the tools a turn called beside it, those of an attempt that failed included.
     pub async fn note_tools(&self, guild: &str, request_id: &str, tools: &str) -> Result<()> {
         const SQL: &str = "UPDATE turns SET tools = concat_ws(',', tools, $3) WHERE guild_id = $1 AND request_id = $2";
-        self.query(SqlAccess::Write, "imp.note_tools", SQL, &[guild, request_id, tools]).await.map(drop)
+        self.execute("imp.note_tools", SQL, &[guild, request_id, tools]).await
     }
 
     /// Keeps why a turn failed beside it, so it outlives the pod's logs.
     pub async fn fail_turn(&self, guild: &str, request_id: &str, error: &str) -> Result<()> {
-        let error: String = error.chars().take(ROW_CHARS).collect();
+        let error = cut(error);
         const SQL: &str = "UPDATE turns SET error = $3 WHERE guild_id = $1 AND request_id = $2";
-        self.query(SqlAccess::Write, "imp.fail_turn", SQL, &[guild, request_id, &error]).await.map(drop)
+        self.execute("imp.fail_turn", SQL, &[guild, request_id, &error]).await
     }
 
     /// Keeps one log line; a line over ROW_CHARS is kept as its start, in a JSON string.
     pub async fn save_event(&self, at: i64, event: &str, line: &str) -> Result<()> {
-        let line = if line.chars().count() > ROW_CHARS { Value::String(line.chars().take(ROW_CHARS).collect()).to_string() } else { line.to_owned() };
-        self.query(
-            SqlAccess::Write,
-            "imp.save_event",
-            "INSERT INTO events (at, event, line) VALUES ($1::bigint, $2, $3::jsonb)",
-            &[&at.to_string(), event, &line],
-        )
-        .await
-        .map(drop)
+        let line = if line.chars().count() > ROW_CHARS { Value::String(cut(line)).to_string() } else { line.to_owned() };
+        self.execute("imp.save_event", "INSERT INTO events (at, event, line) VALUES ($1::bigint, $2, $3::jsonb)", &[&at.to_string(), event, &line]).await
     }
 
     /// What imp did for one request in a server, for imp_debug: its turn, the replies it posted, the
@@ -1732,13 +1677,13 @@ impl Db {
     pub async fn turn_thread(&self, guild: &str, request_id: &str) -> Result<Option<String>> {
         let rows =
             self.query(SqlAccess::Read, "imp.turn_thread", "SELECT thread_id FROM turns WHERE guild_id = $1 AND request_id = $2", &[guild, request_id]).await?;
-        Ok(rows.first().and_then(|row| row.first().cloned().flatten()))
+        Ok(rows.first().and_then(|row| value(row, 0)))
     }
 
     pub async fn turn_status(&self, guild: &str, request_id: &str) -> Result<Option<TurnStatus>> {
         let rows =
             self.query(SqlAccess::Read, "imp.turn_status", "SELECT status FROM turns WHERE guild_id = $1 AND request_id = $2", &[guild, request_id]).await?;
-        Ok(rows.first().and_then(|row| row.first().cloned().flatten()).as_deref().and_then(TurnStatus::parse))
+        Ok(rows.first().and_then(|row| value(row, 0)).as_deref().and_then(TurnStatus::parse))
     }
 
     pub async fn pending_turns(&self, guild: &str) -> Result<Vec<PendingTurn>> {
@@ -1755,7 +1700,7 @@ impl Db {
             .map(|row| PendingTurn {
                 channel_id: text(row, 1),
                 guild_id: guild.to_owned(),
-                images: row.get(3).cloned().flatten().and_then(|images| serde_json::from_str(&images).ok()).unwrap_or_default(),
+                images: value(row, 3).and_then(|images| serde_json::from_str(&images).ok()).unwrap_or_default(),
                 prompt: text(row, 2),
                 request_id: text(row, 0),
                 thread_id: text(row, 4),
@@ -1844,8 +1789,17 @@ fn array(values: &[String]) -> String {
     format!("{{{}}}", quoted.join(","))
 }
 
+/// A text as far as a row keeps it.
+fn cut(text: &str) -> String {
+    text.chars().take(ROW_CHARS).collect()
+}
+
+fn value(row: &SqlRow, index: usize) -> Option<String> {
+    row.get(index).cloned().flatten()
+}
+
 fn text(row: &SqlRow, index: usize) -> String {
-    row.get(index).cloned().flatten().unwrap_or_default()
+    value(row, index).unwrap_or_default()
 }
 
 fn to_memory(row: &SqlRow) -> Memory {
@@ -1876,18 +1830,18 @@ fn to_schedule(row: &SqlRow) -> Schedule {
         due_at: number(row, 4).unwrap_or_default(),
         every_ms: number(row, 5),
         prompt: text(row, 6),
-        watch: row.get(7).cloned().flatten().and_then(|watch| serde_json::from_str(&watch).ok()),
-        last_value: row.get(8).cloned().flatten(),
+        watch: value(row, 7).and_then(|watch| serde_json::from_str(&watch).ok()),
+        last_value: value(row, 8),
         expires_at: number(row, 9),
         pings: text(row, 10).split_whitespace().map(str::to_owned).collect(),
-        follow_up: text(row, 11) == "t" || text(row, 11) == "true",
-        post: text(row, 12) == "t" || text(row, 12) == "true",
-        on_message: row.get(13).cloned().flatten().and_then(|on| serde_json::from_str(&on).ok()),
+        follow_up: text(row, 11) == "true",
+        post: text(row, 12) == "true",
+        on_message: value(row, 13).and_then(|on| serde_json::from_str(&on).ok()),
     }
 }
 
 fn number(row: &SqlRow, index: usize) -> Option<i64> {
-    row.get(index).cloned().flatten()?.parse().ok()
+    value(row, index)?.parse().ok()
 }
 
 fn to_message(row: &SqlRow) -> Result<Message> {
@@ -1901,7 +1855,7 @@ fn to_message(row: &SqlRow) -> Result<Message> {
         created_at: number(row, 9).ok_or("a message row has no created_at")?,
         guild_id: text(row, 1),
         id: text(row, 0),
-        reply_to: row.get(8).cloned().flatten(),
+        reply_to: value(row, 8),
     })
 }
 
