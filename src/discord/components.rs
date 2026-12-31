@@ -228,7 +228,13 @@ fn read(components: &Value, text: &mut Vec<String>, files: &mut Vec<Value>) {
         match part["type"].as_u64() {
             Some(10) => text.extend(part["content"].as_str().map(str::to_owned)),
             Some(9 | 17) => read(&part["components"], text, files),
-            Some(12) => files.extend(part["items"].as_array().into_iter().flatten().filter_map(|item| attachment(&item["media"], None))),
+            Some(12) => {
+                for item in part["items"].as_array().into_iter().flatten() {
+                    // A shared card's words are in its picture, and here.
+                    text.extend(item["description"].as_str().map(str::to_owned));
+                    files.extend(attachment(&item["media"], None));
+                }
+            }
             Some(13) => files.extend(attachment(&part["file"], part["size"].as_u64())),
             Some(24) => {
                 for item in part["items"].as_array().into_iter().flatten() {
@@ -319,9 +325,10 @@ mod tests {
     fn a_folded_message_keeps_its_images_and_the_message_it_answers() {
         let media = json!({ "url": "https://cdn.example/a/cat.png?ex=1", "attachment_id": "123456789012345678", "content_type": "image/png" });
         let answered = json!({ "flags": FLAG, "content": "", "components": [{ "type": 17, "components": [{ "type": 10, "content": "hey" }] }] });
-        let mut message = json!({ "flags": FLAG, "components": [{ "type": 12, "items": [{ "media": media }] }], "referenced_message": answered });
+        let mut message = json!({ "flags": FLAG, "components": [{ "type": 12, "items": [{ "media": media, "description": "Toy: 9 points" }] }], "referenced_message": answered });
         fold(&mut message);
         assert_eq!(message["attachments"][0]["filename"], "cat.png");
+        assert_eq!(message["content"], "Toy: 9 points");
         assert_eq!(message["referenced_message"]["content"], "hey");
         let mut plain = json!({ "flags": 4, "content": "plain", "components": [], "referenced_message": null });
         fold(&mut plain);

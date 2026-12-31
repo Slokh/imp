@@ -45,6 +45,11 @@
     return reply.json();
   }
 
+  // The launcher draws the picture into the card. A canvas that can't be read leaves the cover.
+  const picture = canvas => new Promise(resolve => {
+    try { canvas.toBlob(resolve, 'image/png'); } catch { resolve(null); }
+  });
+
   async function share(fields = {}) {
     if (!canShare) throw new Error('Open this Imprint as a Discord Activity to share it.');
     if (navigator.userActivation && !navigator.userActivation.isActive) throw new Error('Use the Share button to open the preview.');
@@ -55,6 +60,11 @@
       ...fields,
       version: Number(version),
     };
+    let art;
+    if (card.image instanceof HTMLCanvasElement) {
+      art = await picture(card.image) ?? undefined;
+      delete card.image;
+    }
     return new Promise((resolve, reject) => {
       const channel = new MessageChannel();
       const close = () => { clearTimeout(timer); channel.port1.close(); };
@@ -64,7 +74,7 @@
         if (typeof data?.error === 'string') reject(new Error(data.error));
         else resolve(data?.shared === true);
       };
-      window.parent.postMessage({ type: 'imp:share', grant, message: card }, page.origin, [channel.port2]);
+      window.parent.postMessage({ type: 'imp:share', grant, message: card, art }, page.origin, [channel.port2]);
     });
   }
 

@@ -21,7 +21,7 @@ use serde_json::{Value, json};
 
 use super::{
     db::Imprint,
-    http::{failure, json_reply, missing, read_json, typed},
+    http::{failure, json_reply, missing, read_json, read_json_within, typed},
 };
 use crate::{agent::now, app::App, db::Db, discord::Id, text};
 
@@ -88,6 +88,7 @@ async fn serve_inner(app: &Arc<App>, request: Request) -> Result<Reply, String> 
             "/" | "/embed" | "/library" | "/login" | "/oauth/callback" => Some(("text/html; charset=utf-8", include_str!("launcher-ui/index.html"))),
             "/launcher.css" => Some(("text/css; charset=utf-8", include_str!("launcher-ui/launcher.css"))),
             "/launcher.mjs" => Some(("text/javascript; charset=utf-8", include_str!("launcher-ui/launcher.mjs"))),
+            "/poster.mjs" => Some(("text/javascript; charset=utf-8", include_str!("launcher-ui/poster.mjs"))),
             "/discord-sdk.mjs" => Some(("text/javascript; charset=utf-8", include_str!("launcher-ui/discord-sdk.mjs"))),
             "/robots.txt" => Some(("text/plain", "User-agent: *\nDisallow:\n")),
             _ => None,

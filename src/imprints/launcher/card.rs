@@ -6,7 +6,7 @@ use serde_json::{Value, json};
 
 use crate::{
     db::Db,
-    discord::Id,
+    discord::{Id, rest::File},
     imprints::{
         db::Imprint,
         metadata::{self, Look},
@@ -97,8 +97,9 @@ impl Card {
         Ok(Self { title, headline, detail, image, look, open: matches!(fields.action, Some(Action::Open)) })
     }
 
-    pub(super) fn discord(&self, imprint: &Imprint, user: Option<Id>, nonce: &str) -> Value {
-        // Each component owns its formatting; neither titles nor results can add another card heading.
+    /// The poster says the title and headline, so its description does too, for screen readers and for imp.
+    pub(super) fn discord(&self, imprint: &Imprint, user: Id, nonce: &str, poster: &File) -> Value {
+        // A detail can't add a heading or other formatting.
         let literal = |text: &str| {
             let mut out = String::new();
             for c in text.chars() {
@@ -109,17 +110,12 @@ impl Card {
             }
             out
         };
-        let mut blocks = vec![json!({"type":10,"content":format!("**{}**", literal(&self.title))})];
-        if let Some(headline) = &self.headline {
-            blocks.push(json!({"type":10,"content":format!("# {}", literal(headline))}));
-        }
+        let said = self.headline.as_ref().map_or_else(|| self.title.clone(), |headline| format!("{}: {headline}", self.title));
+        let mut blocks = vec![json!({"type":12,"items":[{"media":{"url":format!("attachment://{}", poster.name)},"description":said}]})];
         if let Some(detail) = &self.detail {
             blocks.push(json!({"type":10,"content":literal(detail)}));
         }
-        blocks.push(json!({"type":12,"items":[{"media":{"url":format!("{}{}", super::WEB, self.image.path)},"description":self.image.alt}]}));
-        if let Some(user) = user {
-            blocks.push(json!({"type":10,"content":format!("-# Shared by <@{user}>")}));
-        }
+        blocks.push(json!({"type":10,"content":format!("-# Shared by <@{user}>")}));
         let mut actions = crate::actions::open_row(imprint, true);
         if self.open && imprint.activity {
             actions["components"][0]["label"] = json!("Open");

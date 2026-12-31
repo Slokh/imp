@@ -130,7 +130,7 @@ An `imprint.json` beside `index.html` gives the library a title, summary and opt
   "look": { "paper": "#f4e9cf", "ink": "#33241a", "pop": "#c8452f", "voice": "book" } }
 ```
 
-The look colors the tile, the opening screen, the bar around the page and the share card, and light paper makes `/imp.css` light. Without a cover, imp draws one.
+The look colors the tile, the opening screen, the bar around the page and the share card (the Imprint's cover or a picture of its canvas, with the result in its typeface), and light paper makes `/imp.css` light. Without a cover, imp draws one.
 
 A version is at most 20 MiB and 128 files and folders. A server can publish as many as it likes. Serving pages makes no model calls.
 
