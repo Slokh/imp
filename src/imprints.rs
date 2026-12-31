@@ -12,6 +12,7 @@ use std::collections::BTreeMap;
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD as BASE64};
 use graviola::hashing::{Sha256, hmac::Hmac};
 use nanocode_shell::Kind;
+use nanocode_workspace_fs::{Digest, Manifest};
 use serde_json::{Value, json};
 
 use crate::{
@@ -247,19 +248,80 @@ pub async fn revise(db: &Db, server: &str, slug: &str, activity: bool, changes: 
 
 pub async fn checkout(app: &App, turn: &Turn, input: &Value) -> Result<Value, String> {
     let guild = server_of(app, turn)?;
+    let name = input["name"].as_str().filter(|name| !name.is_empty());
+    if let Some(message) = input["message_id"].as_str().filter(|id| !id.is_empty()) {
+        return draft(app, turn, message, name).await;
+    }
     let slug = name_of(input)?;
     let (version, files) = app.db().imprint_snapshot(&guild, slug).await?.ok_or("No Imprint with that name in this server")?;
     let files: BTreeMap<String, String> = serde_json::from_str(&files).map_err(|e| e.to_string())?;
-    let folder = format!("{slug}-{}", random::<9>()?);
-    let root = turn.root.to_str().ok_or("Invalid workspace path")?;
+    let (folder, root) = new_folder(turn, slug)?;
     for (path, data) in files {
         if !path.split('/').all(path_part) {
             return Err("Invalid path in published Imprint".into());
         }
         let bytes = BASE64.decode(data).map_err(|_| "Invalid file in published Imprint")?;
-        turn.workspace.write(format!("{root}/{folder}/{path}").as_bytes(), &bytes).await?;
+        turn.workspace.write(format!("{root}/{path}").as_bytes(), &bytes).await?;
     }
     Ok(json!({ "folder": folder, "version": version }))
+}
+
+/// A new folder in this workspace for a copy, and its full path.
+fn new_folder(turn: &Turn, name: &str) -> Result<(String, String), String> {
+    let folder = format!("{name}-{}", random::<9>()?);
+    let root = turn.root.to_str().ok_or("Invalid workspace path")?;
+    Ok((folder.clone(), format!("{root}/{folder}")))
+}
+
+/// Copies a page someone was building in another reply chain, found by any message of that chain. The message has to be
+/// readable by everyone this reply reaches, as for any other tool, and the chain's workspace is only read.
+async fn draft(app: &App, turn: &Turn, message: &str, name: Option<&str>) -> Result<Value, String> {
+    let channels = turn.searchable(app);
+    let message = app.db().message_in(&channels, message).await?.ok_or(format!("No message {message} in a channel readable from here"))?;
+    let above = match message.reply_to.as_deref() {
+        Some(parent) => app.db().ancestors(channels.guild(), parent).await?,
+        None => Vec::new(),
+    };
+    let chain = crate::agent::thread_root(&message.id, message.reply_to.as_deref(), &above);
+    let channel = message.channel_id.parse().map_err(|_| "Invalid channel")?;
+    let root = crate::workspace::root(channel, &chain);
+    let manifest = app.store.load(root.to_str().ok_or("Invalid workspace path")?).await.map_err(|error| error.to_string())?;
+    let mut drafts = drafts(&manifest, root.to_str().unwrap_or_default());
+    let found = match name {
+        Some(name) => drafts.remove_entry(name),
+        None if drafts.len() == 1 => drafts.pop_first(),
+        None => None,
+    };
+    let Some((name, files)) = found else {
+        let names: Vec<_> = drafts.into_keys().collect();
+        return Err(match names.is_empty() {
+            true => "Nobody was building an Imprint in that message's reply chain. Try a message from the chain where imp was asked for it.".into(),
+            false => format!("Give one of that reply chain's folders as name: {}", names.join(", ")),
+        });
+    };
+    let (folder, root) = new_folder(turn, name.rsplit('/').next().unwrap_or(&name))?;
+    for (path, digest) in files {
+        let blob = app.store.blob(&digest).await.map_err(|error| error.to_string())?;
+        turn.workspace.write(format!("{root}/{path}").as_bytes(), blob.bytes()).await?;
+    }
+    Ok(json!({ "folder": folder }))
+}
+
+/// The folders of a workspace with an index.html at their top, and the files in each.
+fn drafts(manifest: &Manifest, root: &str) -> BTreeMap<String, Vec<(String, Digest)>> {
+    let prefix = format!("{}/", root.trim_start_matches('/'));
+    let files: Vec<_> = manifest.entries().iter().filter_map(|(path, entry)| Some((path.strip_prefix(&prefix)?, entry.digest()?))).collect();
+    let folders: Vec<_> = files.iter().filter_map(|(path, _)| path.strip_suffix("/index.html")).collect();
+    let inside = |path: &str, folder: &str| path.strip_prefix(folder).is_some_and(|rest| rest.starts_with('/'));
+    folders
+        .iter()
+        // A page within another belongs to that one.
+        .filter(|folder| !folders.iter().any(|outer| inside(folder, outer)))
+        .map(|folder| {
+            let own = files.iter().filter(|(path, _)| inside(path, folder)).map(|(path, digest)| (path[folder.len() + 1..].to_owned(), *digest));
+            ((*folder).to_owned(), own.collect())
+        })
+        .collect()
 }
 
 pub async fn errors(app: &App, turn: &Turn, input: &Value) -> Result<Value, String> {
@@ -352,6 +414,25 @@ mod tests {
             drop(files);
             workspace.write(b"/imp/1/test/page/one-more.txt", b"!").await.unwrap();
             assert_eq!(snapshot(&workspace, root, "page").await.unwrap_err(), "A published version can be at most 20 MiB");
+        });
+    }
+
+    #[test]
+    fn drafts_are_the_folders_with_a_page_in_one_workspace() {
+        use nanocode_workspace_fs::Store;
+        nanocode_sync::block_on(async {
+            let store = std::sync::Arc::new(nanocode_workspace_fs::MemStore::new());
+            let root = "/imp/1/test";
+            let workspace = crate::workspace::start(store.clone(), std::path::Path::new(root)).unwrap();
+            for path in ["planes/index.html", "planes/art/index.html", "planes-2/index.html", "planes-2/a.js", "notes/todo.txt", "index.html"] {
+                workspace.write(format!("{root}/{path}").as_bytes(), b"x").await.unwrap();
+            }
+            let found = drafts(&store.load(root).await.unwrap(), root);
+            let found: Vec<_> =
+                found.iter().map(|(folder, files)| (folder.as_str(), files.iter().map(|(path, _)| path.as_str()).collect::<Vec<_>>())).collect();
+            assert_eq!(found, [("planes", vec!["art/index.html", "index.html"]), ("planes-2", vec!["a.js", "index.html"])]);
+            // A chain with no workspace has none, and looking doesn't make one.
+            assert!(drafts(&store.load("/imp/1/tes").await.unwrap(), "/imp/1/tes").is_empty());
         });
     }
 

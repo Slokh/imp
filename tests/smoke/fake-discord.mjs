@@ -401,8 +401,9 @@ function claude(response, request) {
       look: {paper: '#f4e9cf', ink: '#33241a', pop: '#c8452f', voice: 'book'}}) + "' >toy/imprint.json"
   }
   const inspected = checkoutAsk && 'text(await tools.Bash({command: "cat toy-*/game.js"}));'
+  const picked = planned && tool?.[0] === 'imprint_checkout' && 'text(await tools.Bash({command: "cat toy-*/index.html"}));'
   if (planned && tool?.[0] === 'publish') build = "mkdir -p toy && printf %s '<!doctype html><title>Toy</title><p>" + canary + "</p>' >toy/index.html"
-  const code = inspected ? call + ';' + inspected : build ? 'text(await tools.Bash(' + JSON.stringify({ command: build }) + '));' + call : call
+  const code = inspected || picked ? call + ';' + (inspected || picked) : build ? 'text(await tools.Bash(' + JSON.stringify({ command: build }) + '));' + call : call
   const delta = tool ? { type: 'input_json_delta', partial_json: JSON.stringify({ code }) } : { type: 'text_delta', text: reply }
   if (tool) out({ calls: tool[0], from: request.tools?.map((known) => known.name).join() })
   if (asked.includes('tool_result')) out({ result: asked.slice(0, 400) })
@@ -1307,6 +1308,18 @@ async function isolation(dispatch) {
     const kinds = ['chat', 'memory', 'store', 'schedule', 'state', 'error'].filter((kind) => !read.some(([, one]) => one.result.includes(own + ' ' + kind)))
     check('and each reads its own: ' + kinds, kinds.length === 0 && read.some(([tool, one]) => tool === 'time_zone' && one.result.includes(zone)))
   }
+
+  // A page built in one reply chain is picked up from another by a message of it, only where everyone reading can see that chain.
+  const pick = async (home, message_id) => use(home, 'imprint_checkout', { message_id })
+  canary = 'badger'
+  const mods = await use('11', 'publish', { folder: 'toy', name: 'mods' })
+  canary = 'heron'
+  const copied = (one, word) => /toy-[A-Za-z0-9_-]{12}/.test(one.result) && one.result.includes(word)
+  check('a page is picked up from another reply chain, in its channel or a wider one', copied(await pick('10', ours.published.id), 'heron') && copied(await pick('11', ours.published.id), 'heron') &&
+    copied(await pick('11', mods.id), 'badger'))
+  const refusals = [await pick('10', mods.id), await pick('20', mods.id), await pick('20', ours.published.id), await pick('10', theirs.published.id)]
+  check('but not from a private channel or another server', refusals.every((one) => one.result.includes('No message') && !/toy-/.test(one.result)))
+  check('and a chain that built none says so', (await pick('10', ours.store.id)).result.includes('Nobody was building'))
 
   // Each server's Activities open only there, even for Alex, who is in both.
   const activityIn = async (home) => {
