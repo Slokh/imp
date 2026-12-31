@@ -28,6 +28,7 @@ pub fn all(app: &Arc<App>) -> Vec<HostTool> {
     definitions()
         .into_iter()
         .filter(|(name, _, _)| *name != "generate_image" || app.images.is_some())
+        .filter(|(name, _, _)| *name != "generate_model" || app.models.get().is_some())
         .filter(|(name, _, _)| *name != "mercator" || app.mercator.get().is_some())
         .filter(|(name, _, _)| {
             !matches!(*name, "publish" | "imprint_guide" | "imprint_list" | "imprint_state" | "imprint_checkout" | "imprint_errors")
@@ -95,6 +96,13 @@ fn output_schema(name: &str) -> Value {
         "generate_image" => {
             json!({ "type": "object", "properties": { "path": { "type": "string" }, "attached": { "type": "string" }, "replaced": { "type": "string", "description": "The earlier image this one took the place of in the reply." }, "cost_usd": { "type": "number", "description": "What the image cost, when known." } } })
         }
+        "generate_model" => json!({ "type": "object", "properties": {
+            "attached": { "type": "array", "items": { "type": "string" } },
+            "path": { "type": "string" },
+            "preview": { "type": "string", "description": "Workspace path of a picture of it." },
+            "size_mm": { "type": "array", "items": { "type": "number" }, "description": "Width, depth and height." },
+            "cost_usd": { "type": "number" },
+        } }),
         "discord_react" => json!({ "type": "object", "properties": { "reacted": { "type": "boolean" } } }),
         "discord_poll" => json!({ "type": "object", "properties": {
             "message_id": { "type": "string" },
@@ -356,6 +364,21 @@ fn definitions() -> Vec<(&'static str, &'static str, Value)> {
                     "name": { "type": "string", "description": "File name for the result, without an extension." },
                     "aspect_ratio": { "type": "string", "enum": crate::image::ASPECTS, "description": "Shape of the image (default 1:1): 16:9 or 21:9 for scenes and landscapes, 4:5 or 9:16 for portraits and phone wallpapers." },
                     "spoiler": { "type": "boolean", "description": "Hide it behind a spoiler cover until tapped: game or show spoilers, quiz answers, anything the asker wants hidden." },
+                },
+                "required": ["prompt"],
+            }),
+        ),
+        (
+            "generate_model",
+            "Make a 3D model to print from a text prompt, and attach it to your reply as an STL with a picture of it (no attach_file needed). It takes a few minutes, so make one per request. \
+             It suits original figures, ornaments and other sculpted shapes; for a well-known character, find and link an existing model with web_search instead. For a part that has to fit something, write the STL yourself in Code Mode from exact measurements instead. \
+             Describe one solid object: its shape, pose and parts, thick enough to print, with a flat base or feet to stand on. Say its size in your reply, and that it is untested and may need supports.",
+            json!({
+                "type": "object",
+                "properties": {
+                    "prompt": { "type": "string", "maxLength": 1024 },
+                    "height_mm": { "type": "number", "minimum": 10, "maximum": 1000, "description": "How tall it stands (default 100). Keep it within their printer." },
+                    "name": { "type": "string", "description": "File name for the result, without an extension." },
                 },
                 "required": ["prompt"],
             }),
@@ -748,6 +771,7 @@ async fn dispatch(app: &App, turn: &Turn, name: &str, input: &Value) -> Result<V
         "discord_attachment" => attachment(app, turn, input).await,
         "discord_avatar" => avatar(app, turn, input).await,
         "generate_image" => image(app, turn, input).await,
+        "generate_model" => model(app, turn, input).await,
         "discord_react" => react(app, turn, input).await,
         "discord_poll" => poll(app, turn, input).await,
         "discord_event" => event(app, turn, input).await,
@@ -1072,6 +1096,38 @@ async fn image(app: &App, turn: &Turn, input: &Value) -> Result<Value, String> {
     if let Some(cost) = cost.usd() {
         result["cost_usd"] = json!((cost * 10_000.0).round() / 10_000.0);
     }
+    Ok(result)
+}
+
+async fn model(app: &App, turn: &Turn, input: &Value) -> Result<Value, String> {
+    let models = app.models.get().ok_or("3D models are not set up")?;
+    let prompt = string(input, "prompt").ok_or("prompt is required")?;
+    let height = input["height_mm"].as_f64().unwrap_or(100.0).clamp(10.0, 1000.0) as f32;
+    let made = models.generate(prompt, &turn.spend).await?;
+    let glb = crate::fetch::fetch(&made.mesh).await?.bytes;
+    let stl = nanocode_executor::spawn_blocking(move || crate::model3d::stl(&glb, height)).await.map_err(|error| error.to_string())??;
+    let stem = string(input, "name").map_or_else(|| format!("model-{}", crate::agent::now()), |name| name.replace(['/', '.'], "_"));
+    let mut files = vec![(format!("{stem}.stl"), stl.bytes)];
+    // The model is worth having without its picture.
+    if let Some(preview) = &made.preview
+        && let Ok(picture) = crate::fetch::fetch(preview).await
+        && let Some(kind) = image_type(&picture.bytes).and_then(|kind| kind.strip_prefix("image/"))
+        && picture.bytes.len() <= IMAGE_BYTES
+    {
+        files.push((format!("{stem}.{kind}"), picture.bytes));
+    }
+    let paths: Vec<String> = files.iter().map(|(name, _)| format!("{}/models/{name}", turn.root.display())).collect();
+    for (path, (_, bytes)) in paths.iter().zip(&files) {
+        turn.workspace.write(path.as_bytes(), bytes).await?;
+    }
+    let mut result = json!({
+        "attached": files.iter().map(|(name, _)| name).collect::<Vec<_>>(), "path": paths[0],
+        "size_mm": stl.size.map(|side| (f64::from(side) * 10.0).round() / 10.0), "cost_usd": made.usd,
+    });
+    if let Some(preview) = paths.get(1) {
+        result["preview"] = json!(preview);
+    }
+    turn.files.lock().expect("files lock").extend(files.into_iter().map(|(name, bytes)| File { bytes, name, spoiler: false }));
     Ok(result)
 }
 

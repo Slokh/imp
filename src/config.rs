@@ -57,6 +57,8 @@ pub struct Config {
     pub discord_gateway: String,
     pub discord_token: String,
     pub endpoint: String,
+    /// Turns on 3D models to print (generate_model).
+    pub fal_key: Option<String>,
     pub gemini_key: Option<String>,
     pub openai_key: Option<String>,
     pub image_model: Option<String>,
@@ -137,6 +139,7 @@ impl Config {
             discord_gateway: env("IMP_DISCORD_GATEWAY").unwrap_or_else(|| crate::discord::gateway::GATEWAY.to_owned()),
             discord_token: required("DISCORD_TOKEN")?,
             endpoint: env("IMP_ANTHROPIC_URL").unwrap_or_else(|| "https://api.anthropic.com/v1/messages".to_owned()),
+            fal_key: env("FAL_KEY").filter(|key| !key.is_empty()),
             gemini_key: env("GEMINI_API_KEY").filter(|key| !key.is_empty()),
             openai_key: env("OPENAI_API_KEY").filter(|key| !key.is_empty()),
             image_model: env("IMP_IMAGE_MODEL").filter(|model| !model.is_empty()),
