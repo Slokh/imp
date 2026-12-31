@@ -1742,11 +1742,45 @@ fn is_word(c: char) -> bool {
 /// that hold it may be someone's private question about it, or a channel fewer people can read.
 const TRACE_SESSION: &str = "SELECT id FROM nanocode.states WHERE id IN
    (SELECT session FROM sessions WHERE guild_id = $1 AND channel_id = $2 AND thread_id = $3) ORDER BY ord DESC LIMIT 1";
+/// What a nanocode record says: long ones are kept as a list of the chunks they are cut into.
+macro_rules! record {
+    () => {
+        "CASE left(r.value, 1) WHEN '=' THEN substr(r.value, 2) WHEN '%' THEN (
+           SELECT string_agg(c.value, '' ORDER BY part) FROM generate_series(0, length(r.value) / 64 - 1) AS part
+           JOIN nanocode.records c ON c.key = 'c:' || substr(r.value, 2 + part * 64, 64)) END"
+    };
+}
 /// A session's transcript from the prompt that carried the message on: what imp thought,
 /// the tools it called and what they returned (both backends' record shapes).
-const TRACE_TRANSCRIPT: &str = r#"WITH entries AS (
-  SELECT r.id, substr(r.value, 2)::jsonb AS body FROM nanocode.records r
-  WHERE r.holder = $1 AND (r.value LIKE '={"role"%' OR r.value LIKE '={"calls"%' OR r.value LIKE '={"type"%')
+///
+/// Records alone don't say what order things happened in: those saved together get their ids in no order, and sessions
+/// share equal ones, so an answer someone got before is an old record of another session. The session's latest checkpoint
+/// lists its messages in order, the older ones in groups of groups. What it leaves out (a turn that failed or still runs,
+/// or what came before a summary) goes by id.
+const TRACE_TRANSCRIPT: &str = concat!(
+    "WITH RECURSIVE head AS (
+  SELECT coalesce(body #> '{messages,tail}', body #> '{history,tail}') AS tail FROM (
+    SELECT (",
+    record!(),
+    ")::jsonb AS body FROM nanocode.states s
+    JOIN nanocode.records r ON r.key = s.payload::jsonb #>> '{nanocode_durable_state,latest_checkpoint}' WHERE s.id = $1) AS checkpoint
+), listed (key, place) AS (
+  SELECT key, ARRAY[0, n] FROM head, jsonb_array_elements_text(tail->'items') WITH ORDINALITY AS item (key, n)
+  UNION ALL
+  SELECT key, ARRAY[-level, n] FROM head, jsonb_array_elements(tail->'levels') WITH ORDINALITY AS groups (keys, level),
+    jsonb_array_elements_text(keys) WITH ORDINALITY AS item (key, n)
+  UNION ALL
+  SELECT item.key, place || n FROM listed JOIN nanocode.records r ON r.key = listed.key,
+    jsonb_array_elements_text(CASE WHEN r.value LIKE '={\"entries\"%' THEN substr(r.value, 2)::jsonb->'entries' ELSE '[]' END) WITH ORDINALITY AS item (key, n)
+), held AS (
+  SELECT r.id, place, ",
+    record!(),
+    r#" AS said FROM nanocode.records r LEFT JOIN listed ON listed.key = r.key WHERE r.holder = $1 OR place IS NOT NULL
+), timed AS (
+  SELECT *, CASE WHEN place IS NULL THEN id ELSE max(id) OVER (PARTITION BY place IS NULL ORDER BY place) END AS since FROM held
+), entries AS (
+  SELECT row_number() OVER (ORDER BY since, place, id) AS id, said::jsonb AS body FROM timed
+  WHERE said LIKE '{"role"%' OR said LIKE '{"calls"%' OR said LIKE '{"type"%'
 ), codex AS (
   SELECT id, CASE body->>'type' WHEN 'message' THEN body->>'role' WHEN 'reasoning' THEN 'assistant' WHEN 'custom_tool_call' THEN 'assistant'
                                 WHEN 'function_call' THEN 'assistant' ELSE 'tool' END AS role,
@@ -1782,7 +1816,8 @@ const TRACE_TRANSCRIPT: &str = r#"WITH entries AS (
 )
 SELECT role, left(content, 1500) FROM shown
 WHERE id >= coalesce((SELECT min(id) FROM shown WHERE role = 'user' AND content LIKE '%message_id="' || $2 || '"%'), 0)
-ORDER BY id LIMIT 40"#;
+ORDER BY id LIMIT 40"#
+);
 
 fn array(values: &[String]) -> String {
     let quoted: Vec<String> = values.iter().map(|value| format!("\"{}\"", value.replace(['"', '\\'], ""))).collect();
@@ -2072,6 +2107,37 @@ mod tests {
                      OR at % 86400000 <> 0 OR length(call) <> 36)";
         assert_eq!(text(&db.query(SqlAccess::Read, "imp.test_named", named, &[]).await.unwrap()[0], 0), "0");
         assert_eq!(spent(db, "other").await, ["image unknown 1"]);
+    }
+
+    /// A transcript keeps the order things happened in, whatever ids their records got and whichever session holds them.
+    async fn verify_transcript(db: &Db) {
+        crate::postgres::sessions(&std::env::var("IMP_TEST_DATABASE_URL").unwrap()).await.unwrap();
+        let clear = "WITH gone AS (DELETE FROM nanocode.states WHERE id = 'test-told') DELETE FROM nanocode.records WHERE key LIKE '%test-told%' OR holder = 'test-told'";
+        db.query(SqlAccess::Write, "imp.test", clear, &[]).await.unwrap();
+        let save = async |key: &str, holder: &str, value: String| {
+            let sql = "INSERT INTO nanocode.records (key, value, holder) VALUES ($1, $2, $3)";
+            db.query(SqlAccess::Write, "imp.test", sql, &[key, &value, holder]).await.unwrap();
+        };
+        let said = |role: &str, text: &str| format!(r#"{{"role":"{role}","content":[{{"type":"text","text":{}}}]}}"#, Value::from(text));
+        let prompt = said("user", r#"<message message_id="7"> long"#);
+        let (start, end) = prompt.split_at(40);
+        let hash = |letter: &str| format!("test-told{letter}{}", "0".repeat(54));
+        save("test-told-shared", "test-other", format!("={}", said("assistant", "Done."))).await;
+        save("test-told-early", "test-told", format!("={}", said("user", "before"))).await;
+        save("test-told-second", "test-told", format!("={}", said("assistant", "Looking."))).await;
+        save(&format!("c:{}", hash("a")), "test-told", start.into()).await;
+        save(&format!("c:{}", hash("b")), "test-told", end.into()).await;
+        save("test-told-prompt", "test-told", format!("%{}{}", hash("a"), hash("b"))).await;
+        save("test-told-group", "test-told", r#"={"entries":["test-told-early","test-told-prompt"]}"#.into()).await;
+        let head = r#"={"messages":{"tail":{"levels":[["test-told-group"]],"items":["test-told-second","test-told-shared"]}}}"#;
+        save("test-told-head", "test-told", head.into()).await;
+        save("test-told-unlisted", "test-told", format!("={}", said("user", "still running"))).await;
+        let state = r#"{"nanocode_durable_state":{"latest_checkpoint":"test-told-head"}}"#;
+        db.query(SqlAccess::Write, "imp.test", "INSERT INTO nanocode.states (id, revision, payload) VALUES ('test-told', '1', $1)", &[state]).await.unwrap();
+        let rows = db.query(SqlAccess::Read, "imp.test", TRACE_TRANSCRIPT, &["test-told", "7"]).await.unwrap();
+        let told: Vec<String> = rows.iter().map(|row| text(row, 1)).collect();
+        assert_eq!(told, [r#"<message message_id="7"> long"#, "Looking.", "Done.", "still running"]);
+        db.query(SqlAccess::Write, "imp.test", clear, &[]).await.unwrap();
     }
 
     /// Deleting a server leaves no row of its own in any table, and every row of the others.
@@ -2515,6 +2581,7 @@ mod tests {
 
             verify_deletion(&db).await;
             verify_spend(&db).await;
+            verify_transcript(&db).await;
         });
     }
 }
