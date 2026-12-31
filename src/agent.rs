@@ -546,9 +546,7 @@ impl Agents {
             handle.running.lock().expect("running lock").steers.retain(|steer| steer.request_id != turn.request_id);
         }
 
-        if let Err(error) = self.app.db().start_turn(&turn, now()).await {
-            crate::log(json!({ "event": "turn.unsaved", "request": turn.request_id, "error": error }));
-        }
+        self.keep_turn(&turn, now()).await;
         self.submit(channel, turn);
     }
 
@@ -626,6 +624,13 @@ impl Agents {
             }
             crate::log(json!({ "event": "turn.resumed", "request": turn.request_id }));
             self.submit(channel, turn);
+        }
+    }
+
+    /// Keeps a turn as pending. One that can't be kept still runs, but a restart would lose it.
+    async fn keep_turn(&self, turn: &PendingTurn, now: i64) {
+        if let Err(error) = self.app.db().start_turn(turn, now).await {
+            crate::log(json!({ "event": "turn.unsaved", "request": turn.request_id, "error": error }));
         }
     }
 
@@ -785,9 +790,7 @@ impl Agents {
         }
         if let Some(request_id) = menu::after_switch(&turn.request_id) {
             let next = PendingTurn { prompt: format!("{}\n{FRESH}\n{}", turn.prompt, menu::SWITCHED), request_id, ..turn.clone() };
-            if let Err(error) = self.app.db().start_turn(&next, now()).await {
-                crate::log(json!({ "event": "turn.unsaved", "request": next.request_id, "error": error }));
-            }
+            self.keep_turn(&next, now()).await;
         }
         nanocode_executor::sleep(Duration::from_secs(2)).await;
         std::process::exit(0);
@@ -1252,9 +1255,7 @@ impl Agents {
                 Ok(checked) => {
                     crate::log(json!({ "event": "watch.quiet", "schedule": schedule.id, "seen": checked.seen }));
                     self.schedule_outcome(channel, &schedule.guild_id, &schedule.id, None).await;
-                    if let Err(error) = self.app.db().watched(&schedule.guild_id, &schedule.id, &checked.keep).await {
-                        crate::log(json!({ "event": "watch.unsaved", "schedule": schedule.id, "error": error }));
-                    }
+                    self.keep_watched(&schedule, &checked.keep).await;
                     None
                 }
                 Err(error) => {
@@ -1269,6 +1270,12 @@ impl Agents {
             Ok(true) => self.run_schedule(channel, &schedule, None, Some(result), now).await,
             Ok(false) => {}
             Err(error) => crate::log(json!({ "event": "watch.unended", "schedule": schedule.id, "error": error })),
+        }
+    }
+
+    async fn keep_watched(&self, schedule: &crate::db::Schedule, value: &str) {
+        if let Err(error) = self.app.db().watched(&schedule.guild_id, &schedule.id, value).await {
+            crate::log(json!({ "event": "watch.unsaved", "schedule": schedule.id, "error": error }));
         }
     }
 
@@ -1318,9 +1325,7 @@ impl Agents {
                 if let Some((message, text)) = changed {
                     crate::log(json!({ "event": "live.updated", "schedule": schedule.id, "message": message }));
                     let kept = serde_json::to_string(&LivePost { message, text }).unwrap_or_default();
-                    if let Err(error) = self.app.db().watched(&schedule.guild_id, &schedule.id, &kept).await {
-                        crate::log(json!({ "event": "watch.unsaved", "schedule": schedule.id, "error": error }));
-                    }
+                    self.keep_watched(schedule, &kept).await;
                 }
                 self.schedule_outcome(channel, &schedule.guild_id, &schedule.id, None).await;
             }
@@ -1359,9 +1364,7 @@ impl Agents {
             thread_id: thread,
         };
         crate::log(json!({ "event": "schedule.run", "schedule": schedule.id, "request": turn.request_id, "late_ms": now - schedule.due_at }));
-        if let Err(error) = self.app.db().start_turn(&turn, now).await {
-            crate::log(json!({ "event": "turn.unsaved", "request": turn.request_id, "error": error }));
-        }
+        self.keep_turn(&turn, now).await;
         self.submit(channel, turn);
     }
 
@@ -1387,9 +1390,6 @@ impl Agents {
         lines.join("\n")
     }
 
-    /// A session's first prompt carries the channel's recent messages (yours from other
-    /// conversations included) and the reply chain above the message. Later prompts
-    /// carry the chain messages the session has not seen and others' channel messages since.
     /// The custom emojis imp can use: its own, then the server's, most used in the
     /// last 90 days first, so the ones the server actually uses come first.
     pub async fn emojis(&self, channel: u64) -> String {
@@ -1483,6 +1483,9 @@ impl Agents {
         Some(roster)
     }
 
+    /// A session's first prompt carries the channel's recent messages (yours from other
+    /// conversations included) and the reply chain above the message. Later prompts
+    /// carry the chain messages the session has not seen and others' channel messages since.
     async fn prompt(&self, message: &DiscordMessage, stored: &crate::db::Message, session: &str, ancestors: &[crate::db::Message]) -> (String, Vec<String>) {
         let channel = message.channel_id.get();
         let me = self.app.cache().me.map(|id| id.to_string()).unwrap_or_default();
