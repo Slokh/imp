@@ -97,8 +97,11 @@ pub(super) const SCHEMA: &[&str] = &[
               AND channel_id IN (SELECT unnest(string_to_array(current_setting(''imp.channels'', true), '','')))'
            USING pattern;
        END $$",
-    // Each person's IANA time zone in a server: set when they say it (source set), or guessed from when they post (source guess).
-    "CREATE TABLE IF NOT EXISTS zones (guild_id TEXT NOT NULL, user_id TEXT NOT NULL, zone TEXT NOT NULL, source TEXT NOT NULL, updated_at BIGINT NOT NULL, PRIMARY KEY (guild_id, user_id))",
+    // Each person's IANA time zone in a server, set when they say it.
+    "CREATE TABLE IF NOT EXISTS zones (guild_id TEXT NOT NULL, user_id TEXT NOT NULL, zone TEXT NOT NULL, updated_at BIGINT NOT NULL, PRIMARY KEY (guild_id, user_id))",
+    // The zone of a server's people who set none; null for IMP_TIME_ZONE.
+    "ALTER TABLE servers ADD COLUMN IF NOT EXISTS time_zone TEXT",
+    "ALTER TABLE zones DROP COLUMN IF EXISTS source",
     // Turns imp runs later on its own: reminders and recurring posts. A one-off row goes when it runs; a recurring one moves to its next time.
     "CREATE TABLE IF NOT EXISTS schedules (
        id BIGSERIAL PRIMARY KEY,

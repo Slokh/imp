@@ -156,7 +156,7 @@ pub(super) fn output_schema(name: &str) -> Value {
             "known": { "type": "array", "items": { "type": "object", "properties": { "id": { "type": "string" }, "text": { "type": "string" }, "closed": { "type": ["string", "null"], "description": "How it was closed, or null while open." } } } },
         } }),
         "server_settings" => json!({ "type": "object", "properties": {
-            "address": { "type": "string" }, "permanent_address": { "type": "string" }, "admin_role": { "type": ["string", "null"] },
+            "address": { "type": "string" }, "permanent_address": { "type": "string" }, "time_zone": { "type": "string" }, "admin_role": { "type": ["string", "null"] },
             "asker_can_change": { "type": "array", "items": { "type": "string" } },
             "confirm": { "type": "string", "description": "The button now under your reply. Nothing changes until it's pressed." },
             "will": { "type": "string", "description": "What pressing it does; say so." },
@@ -233,7 +233,7 @@ pub(super) fn output_schema(name: &str) -> Value {
         "time_zone" => json!({ "type": "object", "properties": {
             "user_id": { "type": "string" },
             "zone": { "type": "string" },
-            "from": { "type": "string", "description": "set (they gave it), guess (from when they post) or default (the server's)." },
+            "from": { "type": "string", "description": "set (they gave it) or default (the server's)." },
             "local": { "type": "string", "description": "Their current local time." },
         } }),
         _ => json!({ "type": "object", "properties": { "attached": { "type": "string" }, "bytes": { "type": "integer" } } }),
@@ -476,7 +476,7 @@ pub(super) fn definitions() -> Vec<(&'static str, &'static str, Value)> {
         ),
         (
             "server_settings",
-            "This server's settings: its web address, the role whose members can change these settings (your admins), and deleting an Imprint. \
+            "This server's settings: its web address, its default time zone, the role whose members can change these settings (your admins), and deleting an Imprint. \
              Give no fields to see them and what the asker may change. People set these by asking you, so offer when someone wonders about one, such as a nicer address. \
              Change one only when the person asks for it.",
             json!({
@@ -484,6 +484,7 @@ pub(super) fn definitions() -> Vec<(&'static str, &'static str, Value)> {
                 "properties": {
                     "address": { "type": "string", "description": "The name to use in name.imp.house." },
                     "admin_role": { "type": "string", "description": "A role's name, or none." },
+                    "time_zone": { "type": "string", "description": "The IANA zone of people here who haven't set their own, such as Europe/London." },
                     "delete_imprint": { "type": "string", "description": "The name in its link." },
                     "server": { "type": "string", "description": "With delete_imprint: another server's address, for the maintainer only." },
                 },

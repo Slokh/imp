@@ -163,8 +163,8 @@ pub struct Member {
     pub user_id: String,
     pub name: String,
     pub nicknames: Vec<String>,
-    /// Their zone and where it came from (set or guess).
-    pub zone: Option<(String, String)>,
+    /// The zone they set.
+    pub zone: Option<String>,
 }
 
 /// The most people a roster lists.
@@ -183,10 +183,8 @@ pub fn roster(members: &[Member]) -> String {
             if !member.nicknames.is_empty() {
                 line.push_str(&format!(", also called {}", escape(&member.nicknames.join(", "))));
             }
-            match &member.zone {
-                Some((zone, source)) if source == "guess" => line.push_str(&format!(", probably {}", escape(zone))),
-                Some((zone, _)) => line.push_str(&format!(", {}", escape(zone))),
-                None => {}
+            if let Some(zone) = &member.zone {
+                line.push_str(&format!(", {}", escape(zone)));
             }
             line
         })

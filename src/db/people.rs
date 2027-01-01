@@ -114,7 +114,7 @@ impl Db {
                 "imp.roster",
                 "WITH active AS (SELECT author_id AS user_id, count(*) AS posts FROM messages WHERE guild_id = $1 AND NOT bot AND created_at > $2::bigint GROUP BY 1),
                       people AS (SELECT user_id FROM active UNION SELECT user_id FROM nicknames WHERE guild_id = $1)
-                 SELECT people.user_id, nicknames.nicknames, zones.zone, zones.source FROM people
+                 SELECT people.user_id, nicknames.nicknames, zones.zone FROM people
                  LEFT JOIN active ON active.user_id = people.user_id
                  LEFT JOIN nicknames ON nicknames.guild_id = $1 AND nicknames.user_id = people.user_id
                  LEFT JOIN zones ON zones.guild_id = $1 AND zones.user_id = people.user_id
@@ -128,7 +128,7 @@ impl Db {
                 user_id: text(row, 0),
                 name: String::new(),
                 nicknames: value(row, 1).and_then(|saved| serde_json::from_str(&saved).ok()).unwrap_or_default(),
-                zone: value(row, 2).map(|zone| (zone, text(row, 3))),
+                zone: value(row, 2),
             })
             .collect())
     }
@@ -188,27 +188,41 @@ impl Db {
             .collect())
     }
 
-    /// A person's zone in a server and where it came from (set or guess), when known.
-    pub async fn zone(&self, guild: &str, user: &str) -> Result<Option<(String, String)>> {
-        let rows = self.query(SqlAccess::Read, "imp.zone", "SELECT zone, source FROM zones WHERE guild_id = $1 AND user_id = $2", &[guild, user]).await?;
-        Ok(rows.first().map(|row| (text(row, 0), text(row, 1))))
+    /// A person's zone in a server, or the server's own when they set none, and whether it is theirs.
+    pub async fn zone(&self, guild: &str, user: &str) -> Result<Option<(String, bool)>> {
+        let sql = "SELECT zone, true::text FROM zones WHERE guild_id = $1 AND user_id = $2
+             UNION ALL SELECT time_zone, false::text FROM servers WHERE guild_id = $1 AND time_zone IS NOT NULL
+             ORDER BY 2 DESC LIMIT 1";
+        let rows = self.query(SqlAccess::Read, "imp.zone", sql, &[guild, user]).await?;
+        Ok(rows.first().map(|row| (text(row, 0), text(row, 1) == "true")))
     }
 
-    /// Keeps a person's zone; an unknown zone name is an error.
-    pub async fn set_zone(&self, guild: &str, user: &str, zone: &str, source: &str, now: i64) -> Result<()> {
+    /// Whether Postgres knows a zone name; one it doesn't is an error.
+    async fn check_zone(&self, zone: &str, now: i64) -> Result<()> {
         let unknown = || format!("{zone} is not an IANA zone name such as America/Chicago or Europe/London");
         // Postgres reads UTC+5-style names backwards (POSIX), so only area/city names and UTC pass.
         if zone != "UTC" && !zone.contains('/') {
             return Err(unknown());
         }
-        self.local(now, zone).await.map_err(|_| unknown())?;
+        self.local(now, zone).await.map(drop).map_err(|_| unknown())
+    }
+
+    /// Keeps a person's zone; an unknown zone name is an error.
+    pub async fn set_zone(&self, guild: &str, user: &str, zone: &str, now: i64) -> Result<()> {
+        self.check_zone(zone, now).await?;
         self.execute(
             "imp.set_zone",
-            "INSERT INTO zones (guild_id, user_id, zone, source, updated_at) VALUES ($1, $2, $3, $4, $5::bigint)
-             ON CONFLICT (guild_id, user_id) DO UPDATE SET zone = excluded.zone, source = excluded.source, updated_at = excluded.updated_at",
-            &[guild, user, zone, source, &now.to_string()],
+            "INSERT INTO zones (guild_id, user_id, zone, updated_at) VALUES ($1, $2, $3, $4::bigint)
+             ON CONFLICT (guild_id, user_id) DO UPDATE SET zone = excluded.zone, updated_at = excluded.updated_at",
+            &[guild, user, zone, &now.to_string()],
         )
         .await
+    }
+
+    /// Keeps the zone of a server's people who set none; an unknown zone name is an error.
+    pub async fn set_server_zone(&self, guild: &str, zone: &str, now: i64) -> Result<()> {
+        self.check_zone(zone, now).await?;
+        self.execute("imp.set_server_zone", "UPDATE servers SET time_zone = $2 WHERE guild_id = $1", &[guild, zone]).await
     }
 
     pub async fn clear_zone(&self, guild: &str, user: &str) -> Result<()> {

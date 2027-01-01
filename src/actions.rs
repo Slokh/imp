@@ -321,7 +321,7 @@ async fn remind(used: &Used<'_>, text: &str, when: &str) -> Result<i64, String> 
             "days" => now + 3 * 24 * HOUR,
             "week" => now + 7 * 24 * HOUR,
             _ => {
-                let zone = db.zone(&used.guild.to_string(), &user).await?.map_or_else(|| app.config.time_zone.clone(), |(zone, _)| zone);
+                let (zone, _) = app.zone(&used.guild.to_string(), &user).await;
                 db.tomorrow_at_nine(now, &zone).await?
             }
         };

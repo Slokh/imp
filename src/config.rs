@@ -74,7 +74,7 @@ pub struct Config {
     /// The model a refused turn is retried on (another family), such as openai/gpt-6.3-astra.
     pub fallback_model: Option<Model>,
     pub thinking: Thinking,
-    /// The zone for people who have none set or guessed, such as America/New_York.
+    /// The zone for people who set none in a server that set none, such as America/New_York.
     pub time_zone: String,
     pub web_port: Option<u16>,
     pub discord_client_secret: Option<String>,
