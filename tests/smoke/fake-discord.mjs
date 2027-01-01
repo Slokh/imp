@@ -1675,7 +1675,9 @@ async function turns(dispatch) {
   sql("INSERT INTO imp.settings (key, value) VALUES ('model', 'vendor/plain')")
   const [socket] = sockets
   process.kill(Number(readFileSync(process.env.IMP_PID)))
-  await until(() => sockets.size && !sockets.has(socket), 30_000)
+  // Asked to stop while idle, it does so at once.
+  await until(() => !sockets.has(socket), 3_000)
+  await until(() => sockets.size, 30_000)
   await wait(1000)
   await use('10', 'web_search', { query: 'birds' })
   check('saved anyway, it gives way to the default at startup', asks.at(-1).model === main)
@@ -1689,6 +1691,17 @@ async function turns(dispatch) {
   process.kill(Number(readFileSync(process.env.IMP_PID)), 'SIGKILL')
   await until(() => status('3010') === 'delivered', 60_000)
   check('a turn cut off by a restart keeps what it had paid for', calls() === 2 && sql("SELECT round(sum(usd)::numeric, 4) FROM imp.spend WHERE request_id = '3010'") === '0.0400')
+
+  // Asked to stop halfway through a turn, imp finishes it first.
+  const callsOf = (id) => Number(sql("SELECT count(*) FROM imp.spend WHERE request_id = '" + id + "'"))
+  const [stopped] = sockets
+  dispatchAll('MESSAGE_CREATE', message('3011', '10', alex, '<@900> set a reminder'))
+  await until(() => callsOf('3011') === 1, 10_000)
+  process.kill(Number(readFileSync(process.env.IMP_PID)))
+  await until(() => !sockets.has(stopped), 30_000)
+  check('asked to stop mid-turn, it answers and then stops', status('3011') === 'delivered' && callsOf('3011') === 2 && replies('3011') === 1)
+  await until(() => sockets.size, 30_000)
+  await wait(1000)
 
   const other = main === 'claude-opus-5-5' ? 'claude-sonnet-5-5' : 'claude-opus-5-5'
   const both = (await use('10', 'switch_model', { action: 'switch', model: other }, owner)).id

@@ -77,13 +77,17 @@ pub struct Agents {
     backup: Option<(Nanocode, String)>,
     store: SessionStore,
     sessions: Mutex<HashMap<String, Handle>>,
-    intakes: Mutex<HashMap<Id, unbounded::Sender<DiscordMessage>>>,
+    intakes: Mutex<HashMap<Id, unbounded::Sender<(DiscordMessage, Working)>>>,
     /// Recent messages addressed to imp. Each gets its own turn, so a later turn's catch-up
     /// on the channel leaves them out rather than answering them a second time.
     asked: Mutex<VecDeque<String>>,
     /// The forms whose answers are still to come, by request id.
     answers: Mutex<HashMap<String, Arc<Answer>>>,
+    working: Working,
 }
+
+/// Held by whatever imp should finish before it stops: a message being read, a turn waiting or running, a due schedule.
+type Working = Arc<()>;
 
 /// What a turn came to.
 #[derive(Default)]
@@ -148,7 +152,7 @@ impl Filled<'_> {
 
 #[derive(Clone)]
 struct Handle {
-    jobs: unbounded::Sender<PendingTurn>,
+    jobs: unbounded::Sender<(PendingTurn, Working)>,
     running: Arc<Mutex<Running>>,
 }
 
@@ -189,6 +193,7 @@ impl Agents {
             intakes: Mutex::new(HashMap::new()),
             asked: Mutex::default(),
             answers: Mutex::default(),
+            working: Working::default(),
             store,
         })
     }
@@ -209,16 +214,16 @@ impl Agents {
         let channel = message.channel_id.get();
         let mut intakes = self.intakes.lock().expect("intakes lock");
         let intake = intakes.entry(channel).or_insert_with(|| {
-            let (intake, mut inbox) = unbounded::channel::<DiscordMessage>();
+            let (intake, mut inbox) = unbounded::channel::<(DiscordMessage, Working)>();
             let agents = Arc::clone(self);
             nanocode_executor::spawn(async move {
-                while let Some(message) = inbox.next().await {
+                while let Some((message, _working)) = inbox.next().await {
                     agents.handle(message).await;
                 }
             });
             intake
         });
-        let _ = intake.send(message);
+        let _ = intake.send((message, Arc::clone(&self.working)));
     }
 
     async fn handle(self: &Arc<Self>, message: DiscordMessage) {
@@ -317,6 +322,13 @@ impl Agents {
         self.answers.lock().expect("answers lock").get(request_id).cloned()
     }
 
+    /// Returns once nothing is in progress.
+    pub async fn finished(&self) {
+        while Arc::strong_count(&self.working) > 1 {
+            nanocode_executor::sleep(Duration::from_millis(100)).await;
+        }
+    }
+
     /// Picks up a server's turns a restart cut short.
     pub async fn resume(self: &Arc<Self>, guild: &str) {
         let pending = match self.app.db().pending_turns(guild).await {
@@ -347,7 +359,7 @@ impl Agents {
         self.app.place(&session, channel, &turn.thread_id);
         let mut sessions = self.sessions.lock().expect("sessions lock");
         let handle = sessions.entry(session.clone()).or_insert_with(|| self.start(&session, channel)).clone();
-        if handle.jobs.send(turn).is_err() {
+        if handle.jobs.send((turn, Arc::clone(&self.working))).is_err() {
             sessions.remove(&session);
         }
     }
@@ -366,7 +378,7 @@ impl Agents {
         handle
     }
 
-    async fn own(self: Arc<Self>, session: String, channel: Id, mut inbox: unbounded::Receiver<PendingTurn>, running: Arc<Mutex<Running>>) {
+    async fn own(self: Arc<Self>, session: String, channel: Id, mut inbox: unbounded::Receiver<(PendingTurn, Working)>, running: Arc<Mutex<Running>>) {
         let mut live: Option<Live> = None;
 
         loop {
@@ -374,7 +386,7 @@ impl Agents {
                 turn = inbox.next() => turn,
                 () = nanocode_executor::sleep(self.app.config.idle) => None,
             };
-            let turn = match next {
+            let (turn, _working) = match next {
                 Some(turn) => turn,
                 None => {
                     let mut sessions = self.sessions.lock().expect("sessions lock");
