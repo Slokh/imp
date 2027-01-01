@@ -16,14 +16,14 @@ pub(super) async fn zone(app: &App, turn: &Turn, input: &Value) -> Result<Value,
     match string(input, "action") {
         Some("set") => {
             let zone = string(input, "zone").ok_or("zone is required to set")?;
-            db.set_zone(&guild, &person, zone, "set", now).await?;
+            db.set_zone(&guild, &person, zone, now).await?;
             crate::log(json!({ "event": "zone.set", "user": person, "zone": zone, "request": turn.request }));
         }
         Some("clear") => db.clear_zone(&guild, &person).await?,
         Some("get") => {}
         _ => return Err("action must be get, set or clear".into()),
     }
-    let (zone, from) = db.zone(&guild, &person).await?.unwrap_or_else(|| (app.config.time_zone.clone(), "default".to_owned()));
+    let (zone, from) = app.zone(&guild, &person).await;
     let local = db.local(now, &zone).await?;
     Ok(json!({ "user_id": person, "zone": zone, "from": from, "local": local }))
 }

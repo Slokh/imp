@@ -66,14 +66,6 @@ impl Agents {
         all.join(" ")
     }
 
-    /// The asker's zone and where it came from: set by them, guessed from when they post, or the server default.
-    async fn zone(&self, guild: &str, user: &str) -> (String, String) {
-        match self.app.db().zone(guild, user).await {
-            Ok(Some(found)) => found,
-            _ => (self.app.config.time_zone.clone(), "default".to_owned()),
-        }
-    }
-
     /// What every prompt starts with: the time in the asker's zone, the place, and the emojis and
     /// roster when they changed since the session last saw them. Also gives the asker's zone.
     pub(super) async fn header(&self, guild: &str, channel: Id, session: &str, asker: &str) -> (Vec<String>, String) {
@@ -92,7 +84,7 @@ impl Agents {
             )
         };
         let at = now();
-        let (zone, from) = self.zone(guild, asker).await;
+        let (zone, from) = self.app.zone(guild, asker).await;
         let now_line = match self.app.db().local(at, &zone).await {
             Ok(local) => format!("<now utc=\"{}\" zone=\"{}\" zone_from=\"{from}\">{local}</now>", text::timestamp(at), text::escape(&zone)),
             Err(_) => format!("<now>{}</now>", text::timestamp(at)),

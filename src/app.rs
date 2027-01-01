@@ -246,6 +246,14 @@ impl App {
         self.cache().guild(guild).is_some_and(|guild| guild.has_role(user, role))
     }
 
+    /// Someone's zone in a server, and whether they set it or it is the default there.
+    pub async fn zone(&self, guild: &str, user: &str) -> (String, &'static str) {
+        match self.db.zone(guild, user).await {
+            Ok(Some((zone, theirs))) => (zone, if theirs { "set" } else { "default" }),
+            _ => (self.config.time_zone.clone(), "default"),
+        }
+    }
+
     pub fn set_active(&self, guild: Id, on: bool) {
         let mut active = self.active.lock().expect("active lock");
         if on {

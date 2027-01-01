@@ -310,13 +310,16 @@ fn database_round_trip() {
         assert_eq!(db.tomorrow_at_nine(winter, "America/New_York").await.unwrap(), 1_765_288_800_000); // 14:00Z
         // The clocks go forward overnight, so 9:00 AM comes an hour sooner.
         assert_eq!(db.tomorrow_at_nine(1_772_902_800_000, "America/New_York").await.unwrap(), 1_772_974_800_000);
-        assert!(db.set_zone("g1", "u1", "Mars/Olympus", "set", 1).await.is_err());
-        assert!(db.set_zone("g1", "u1", "EST", "set", 1).await.is_err());
-        db.set_zone("g1", "u1", "Europe/London", "guess", 1).await.unwrap();
-        db.set_zone("g1", "u1", "America/Chicago", "set", 2).await.unwrap();
-        assert_eq!(db.zone("g1", "u1").await.unwrap(), Some(("America/Chicago".into(), "set".into())));
+        assert!(db.set_zone("g1", "u1", "Mars/Olympus", 1).await.is_err());
+        assert!(db.set_zone("g1", "u1", "EST", 1).await.is_err());
+        db.set_zone("g1", "u1", "America/Chicago", 2).await.unwrap();
+        assert_eq!(db.zone("g1", "u1").await.unwrap(), Some(("America/Chicago".into(), true)));
         db.clear_zone("g1", "u1").await.unwrap();
         assert_eq!(db.zone("g1", "u1").await.unwrap(), None);
+        db.add_server("g1").await.unwrap();
+        assert!(db.set_server_zone("g1", "London", 1).await.is_err());
+        db.set_server_zone("g1", "Europe/London", 1).await.unwrap();
+        assert_eq!(db.zone("g1", "u1").await.unwrap(), Some(("Europe/London".into(), false)));
         assert_eq!(db.pending_turns("g1").await.unwrap(), [turn]);
         db.finish_turn(&started, TurnStatus::Delivered, 2).await.unwrap();
         assert!(db.pending_turns("g1").await.unwrap().is_empty());
@@ -413,10 +416,10 @@ fn database_round_trip() {
 
         // Nicknames and zones make the roster: whoever named themselves first, then the most active.
         db.set_nicknames("g1", "u9", &["niner".to_owned()], 1).await.unwrap();
-        db.set_zone("g1", "u1", "Europe/London", "set", 1).await.unwrap();
+        db.set_zone("g1", "u1", "Europe/London", 1).await.unwrap();
         let roster = db.roster("g1", 0, 10).await.unwrap();
         assert_eq!(roster[0], Member { user_id: "u9".into(), name: String::new(), nicknames: vec!["niner".into()], zone: None });
-        assert_eq!(roster[1].zone, Some(("Europe/London".into(), "set".into())));
+        assert_eq!(roster[1].zone, Some("Europe/London".into()));
         db.set_nicknames("g1", "u9", &[], 2).await.unwrap();
         assert!(db.roster("g1", 0, 10).await.unwrap().iter().all(|member| member.user_id != "u9"));
 

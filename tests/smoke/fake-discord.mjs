@@ -1170,7 +1170,7 @@ async function imprints(dispatch) {
   const shown = async (user) => (await ask(user, {})).result.replaceAll('\\', '')
   const id = a.hostname
   check('a server starts at its id, and imp says who can change what', /^s-[0-9a-f]{16}\.imp\.house$/.test(id) &&
-    (await shown(alex)).includes('"asker_can_change":[]') && (await shown(owner)).includes('"asker_can_change":["address","delete_imprint","admin_role"]') &&
+    (await shown(alex)).includes('"asker_can_change":[]') && (await shown(owner)).includes('"asker_can_change":["time_zone","address","delete_imprint","admin_role"]') &&
     (await shown(alex)).includes('"address":"https://' + id + '"'))
 
   check('only someone who manages the server picks its admin role', (await ask(sam, { admin_role: 'mods' })).result.includes('Only') &&
@@ -1178,7 +1178,7 @@ async function imprints(dispatch) {
   const role = await ask(owner, { admin_role: 'Mods' })
   check('and it changes when they press, not anyone else', confirmButton(role).label === 'Make admins: mods' && (await confirm(role, sam)).includes('Only') &&
     (await ask(sam, { address: 'test-server' })).result.includes('Only') && (await confirm(role, owner)).includes('<@&5>') &&
-    (await shown(sam)).includes('"asker_can_change":["address","delete_imprint"]') && (await ask(sam, { admin_role: 'none' })).result.includes('Only'))
+    (await shown(sam)).includes('"asker_can_change":["time_zone","address","delete_imprint"]') && (await ask(sam, { admin_role: 'none' })).result.includes('Only'))
 
   check('a non-admin cannot delete or set the address', (await ask(alex, { delete_imprint: 'toy' })).result.includes('Only') && (await ask(alex, { address: 'test-server' })).result.includes('Only'))
   check('nor can an admin take a reserved name or something like an id', (await ask(sam, { address: 'open' })).result.includes('Pick another name') &&
@@ -1194,6 +1194,9 @@ async function imprints(dispatch) {
     await leads('/i/toy/game.js', 'test-server') && (await req(id, '/i/toy/_imp/error/1', { message: 'sample error' })).status === 204)
   const again = await use('10', 'publish', { folder: 'toy', name: 'other' })
   check('new links use the name', confirmButton(again).url === 'https://test-server.imp.house/i/other/')
+
+  check('an admin sets the zone of whoever set none', (await ask(alex, { time_zone: 'Europe/London' })).result.includes('Only') && (await ask(sam, { time_zone: 'London' })).result.includes('not an IANA zone') &&
+    (await ask(sam, { time_zone: 'Europe/London' })).result.includes('Europe/London') && (await use('10', 'time_zone', { action: 'get' })).seen.includes('zone=\\"Europe/London\\" zone_from=\\"default\\"'))
 
   const move = await ask(sam, { address: 'new-name' })
   check('replacing a name waits for an admin to press', confirmButton(move).label === 'Move to new-name.imp.house' && (await confirm(move, alex)).includes('Only') &&

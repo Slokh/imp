@@ -1,5 +1,5 @@
-//! A server's settings, changed by asking imp: its web address, the role whose members are its admins, and deleting
-//! an Imprint. What can't be taken back, or hands someone power, waits for a button.
+//! A server's settings, changed by asking imp: its web address, its default time zone, the role whose members are its
+//! admins, and deleting an Imprint. What can't be taken back, or hands someone power, waits for a button.
 
 use serde_json::{Value, json};
 
@@ -33,8 +33,8 @@ async fn permit(app: &App, guild: Id, user: Id, who: Who) -> Result<(), String> 
 /// The server_settings tool: shows the settings, makes a change, or puts its button under the reply.
 pub async fn ask(app: &App, turn: &Turn, user: Option<Id>, input: &Value) -> Result<Value, String> {
     let get = |key: &str| input[key].as_str().map(str::trim).filter(|value| !value.is_empty());
-    let (address, role, imprint, server) = (get("address"), get("admin_role"), get("delete_imprint"), get("server"));
-    match [address, role, imprint].into_iter().flatten().count() {
+    let (address, role, zone, imprint, server) = (get("address"), get("admin_role"), get("time_zone"), get("delete_imprint"), get("server"));
+    match [address, role, zone, imprint].into_iter().flatten().count() {
         0 if server.is_some() => return Err("server only goes with delete_imprint".into()),
         0 => return show(app, turn.guild, user).await,
         1 => {}
@@ -42,6 +42,12 @@ pub async fn ask(app: &App, turn: &Turn, user: Option<Id>, input: &Value) -> Res
     }
     let user = user.filter(|_| turn.request != 0 && turn.asker.is_none()).ok_or("Settings change only when someone asks for it in a message to you")?;
     let (db, guild) = (app.db(), turn.guild.to_string());
+    if let Some(zone) = zone {
+        permit(app, turn.guild, user, Who::Admin).await?;
+        db.set_server_zone(&guild, zone, crate::agent::now()).await?;
+        changed("time_zone", turn.guild, user);
+        return show(app, turn.guild, Some(user)).await;
+    }
     let (style, text, change, will) = if let Some(role) = role {
         permit(app, turn.guild, user, Who::Manager).await?;
         if role.eq_ignore_ascii_case("none") {
@@ -114,14 +120,18 @@ async fn show(app: &App, guild: Id, user: Option<Id>) -> Result<Value, String> {
     let role = role.parse().ok().and_then(|role| app.cache().guild(guild)?.role_name(role).map(str::to_owned));
     let mut can_change = Vec::new();
     if let Some(user) = user {
-        if on && app.admin(guild, user).await {
-            can_change.extend(["address", "delete_imprint"]);
+        if app.admin(guild, user).await {
+            can_change.push("time_zone");
+            if on {
+                can_change.extend(["address", "delete_imprint"]);
+            }
         }
         if app.runs(guild, user) {
             can_change.push("admin_role");
         }
     }
-    let mut settings = json!({ "admin_role": role, "asker_can_change": can_change });
+    let (zone, _) = app.zone(&guild.to_string(), "").await;
+    let mut settings = json!({ "admin_role": role, "time_zone": zone, "asker_can_change": can_change });
     if on {
         let (current, permanent) = app.db().imprint_address(&guild.to_string()).await?;
         settings["address"] = origin(&current).into();

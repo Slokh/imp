@@ -53,7 +53,7 @@ Discord gateway event
 | Imprints | `publish` (publish or update a page), `imprint_guide` (how to build one, read only then), `imprint_list` (find links or share the Library button), `imprint_state` (read shared state), `imprint_checkout` (copy published files, or another reply chain's unpublished draft, for editing) and `imprint_errors` (browser errors) |
 | Web | `web_search`, `read_page`, `mercator` |
 | Time | `schedule`: one-off and recurring turns or plain posts, turns before a poll closes or an event starts, `watch` (checks a public URL on an interval without the model and starts a turn only when a condition holds or the watch expires) and `on_message` (fires on a matching message, such as every one with a print file or a link to a site, or only adds vote reactions to each one, without a turn; imp adds them itself to an entry someone asks it for in words). `time_zone` keeps each person's zone |
-| Memory and upkeep | `server_store` (small values kept by key, such as scores and lists), `server_memory` (memories people ask imp to keep, the nicknames people give themselves, and boundaries people set about themselves), `imp_debug` (imp reads its own turn record and transcript to explain what it did, or adds up what an answer cost), `report_issue` (files or follows up on feedback; the maintainer can close a report explicitly), `server_settings` (the server's address, who its admins are and deleting an Imprint), `switch_model` |
+| Memory and upkeep | `server_store` (small values kept by key, such as scores and lists), `server_memory` (memories people ask imp to keep, the nicknames people give themselves, and boundaries people set about themselves), `imp_debug` (imp reads its own turn record and transcript to explain what it did, or adds up what an answer cost), `report_issue` (files or follows up on feedback; the maintainer can close a report explicitly), `server_settings` (the server's address and default time zone, who its admins are and deleting an Imprint), `switch_model` |
 
 `generate_image` appears only when an image key is set, and `mercator` only when Mercator is connected.
 
@@ -64,7 +64,7 @@ The maintainer is `IMP_MAINTAINER` (a Discord user ID), in every server. A serve
 | Who | What |
 | --- | --- |
 | The owner and people who manage the server | Picking the admin role |
-| Server admins | The server's address, deleting its Imprints, imp's nickname, other people's boundaries and sensitive memories, and Change and Cancel on anyone's event or schedule (moderators too) |
+| Server admins | The server's address and default time zone, deleting its Imprints, imp's nickname, other people's boundaries and sensitive memories, and Change and Cancel on anyone's event or schedule (moderators too) |
 | Anyone who asks | imp's picture, banner, About Me, status and emoji, which show in every server |
 | The maintainer only | The console, approving and suspending servers, daily limits, `switch_model`, deleting another server's Imprints and closing feedback |
 
@@ -114,6 +114,7 @@ A page that was never published can be picked up from another reply chain: ask i
 There are no slash commands. People set up their server by asking imp:
 
 - "@imp make our address paper-club" gives the server a name. Replacing one waits for a button.
+- "@imp set this server's time zone to London" sets the zone of everyone who hasn't given their own.
 - "@imp delete the pocket-putt Imprint" deletes it with its versions and state, once an admin presses the button. imp's maintainer can name another server's address.
 - "@imp let the mods role change your settings" picks the admin role, once someone who manages the server presses the button.
 
