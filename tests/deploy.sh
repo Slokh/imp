@@ -97,3 +97,23 @@ if apply_fixture enabled '' 2>/dev/null; then
   exit 1
 fi
 test ! -e "$ROLLOUT/applied.yaml"
+
+# Closing reports: only whole lines count, the note falls back to the first line, and a failure doesn't stop the rest.
+mkdir "$temp/scripts"
+cp scripts/close-reports.sh "$temp/scripts/"
+cat > "$temp/scripts/debug.sh" <<'EOF'
+#!/usr/bin/env bash
+printf '%s|' "$@" >> "$CLOSED"
+echo >> "$CLOSED"
+[ "$2" != 7 ]
+EOF
+chmod +x "$temp/scripts/debug.sh"
+export CLOSED="$temp/closed"
+jq -cn '"Fix it (#1)\n\nCloses report 7\nCloses report 8: Now $(it) \"works\".\r\nThis never Closes report 9\nCloses report 10x", "Other (#2)"' |
+  "$temp/scripts/close-reports.sh" >"$temp/said"
+diff "$CLOSED" - <<'EOF'
+resolve|7|Fix it (#1)|
+resolve|8|Now $(it) "works".|
+EOF
+grep -q '^::warning::Could not close report 7' "$temp/said"
+grep -Fqx 'Closed report 8.' "$temp/said"
