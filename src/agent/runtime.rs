@@ -200,7 +200,10 @@ fn session_tools(app: &Arc<App>, session: &str) -> Result<Tools, ToolsBuildError
     for tool in tools::all(app) {
         builder = builder.tool(tool);
     }
-    builder.build()
+    // Each of these says its arguments in its description, so its schema isn't sent with every call.
+    let described: std::collections::HashMap<String, String> = tools::WORKSPACE.iter().map(|(name, text)| ((*name).to_owned(), (*text).to_owned())).collect();
+    let undeclared: Vec<String> = described.keys().cloned().chain(tools::BRIEF.iter().map(|name| (*name).to_owned())).collect();
+    builder.with_descriptions(&described).undeclared_code_tools(undeclared).build()
 }
 
 /// A reply chain's session id: a top-level message starts a session, and every reply under it,

@@ -22,7 +22,8 @@ use crate::{
     text,
 };
 
-use definitions::{definitions, output_schema};
+pub use definitions::{BRIEF, WORKSPACE};
+use definitions::{brief, definitions, output_schema};
 use events::{event, poll};
 use files::{attach, attachment, avatar, crop_image, fetch_url, image};
 use memory::{memory, store, zone};
@@ -49,6 +50,11 @@ pub fn all(app: &Arc<App>) -> Vec<HostTool> {
             !matches!(*name, "publish" | "imprint_guide" | "imprint_list" | "imprint_state" | "imprint_checkout" | "imprint_errors")
                 || app.imprints.get().is_some()
         })
+        .map(
+            |(name, description, parameters)| {
+                if BRIEF.contains(&name) { brief(name, description, parameters) } else { (name, description.to_owned(), parameters) }
+            },
+        )
         .map(|(name, description, parameters)| HostTool {
             app: Arc::clone(app),
             definition: serde_json::from_value(json!({
