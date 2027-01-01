@@ -236,6 +236,10 @@ async fn run() -> Result<(), String> {
                     if let Err(error) = commands_app.rest.register_commands(application, &actions::commands()).await {
                         log(json!({ "event": "commands.unregistered", "error": error.to_string() }));
                     }
+                    match commands_app.rest.user_name(commands_app.config.maintainer).await {
+                        Ok(name) => drop(commands_app.maintainer.set(name)),
+                        Err(error) => log(json!({ "event": "maintainer.unnamed", "error": error.to_string() })),
+                    }
                     if let Err(error) = commands_app.rest.set_application(&actions::install()).await {
                         log(json!({ "event": "install.unset", "error": error.to_string() }));
                     }

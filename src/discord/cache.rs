@@ -360,6 +360,14 @@ impl Cache {
         self.allows(guild, channel_id, user_id, Permissions::VIEW_CHANNEL | send)
     }
 
+    /// Whether imp is sure it can't post in a channel. One it doesn't know yet is not.
+    pub fn muted(&self, channel_id: Id) -> bool {
+        let Some((guild, me)) = self.guild_of(channel_id).zip(self.me) else { return false };
+        let parent = guild.channels.get(&channel_id).filter(|channel| is_thread(channel.kind)).map(|thread| thread.parent_id);
+        let placed = parent.is_none_or(|parent| parent.is_some_and(|parent| guild.channels.contains_key(&parent.get())));
+        placed && guild.members.contains_key(&me) && !self.can_post(guild, channel_id, me)
+    }
+
     /// Where imp introduces itself: the channel Discord says who joined in, or else the text channel the most people
     /// read, the oldest of several. None when it can't post in any.
     pub fn hello_channel(&self, guild: Id) -> Option<Id> {

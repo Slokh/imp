@@ -31,7 +31,7 @@ const guild = {
   channels: [
     channel('10', 'general'),
     channel('12', 'random'),
-    channel('11', 'mods', [{ id: '1', type: 0, allow: '0', deny: VIEW.toString() }, { id: '5', type: 0, allow: VIEW.toString(), deny: '0' }]),
+    channel('11', 'mods', [{ id: '1', type: 0, allow: '0', deny: VIEW.toString() }, { id: '5', type: 0, allow: VIEW.toString(), deny: '0' }, { id: '900', type: 1, allow: VIEW.toString(), deny: '0' }]),
     ...(mode === 'activity' ? [channel('13', 'read-only', [{ id: '102', type: 1, allow: '0', deny: SEND.toString() }])] : []),
   ],
   threads: [],
@@ -123,6 +123,7 @@ const server = http.createServer((request, response) => {
       response.writeHead(401)
       return response.end('{}')
     }
+    if (request.method === 'GET' && url === '/users/999') return json(response, owner)
     if (launches && url.startsWith('/applications/900/activity-instances/')) {
       const instance = url.split('/').at(-1)
       const location = {
@@ -1538,7 +1539,7 @@ async function gate() {
   posted = null
   await wait(500)
   const [hello] = hellos()
-  check('imp says hello where joins show, before it reads or keeps anything', quiet && hello.channel_id === '22' && hello.content.includes('full message history') && hello.content.includes('within about three weeks'))
+  check('imp says hello where joins show, before it reads or keeps anything', quiet && hello.channel_id === '22' && hello.content.includes('full message history') && hello.content.includes('within about three weeks') && hello.content.includes('Server admins can ask me'))
   // The first read never gets its second page.
   let stuck = false
   paging = () => stuck = true
@@ -1575,6 +1576,16 @@ async function gate() {
   await until(() => kept() === 167 && pages.includes('22'), 15_000)
   await wait(500)
   check('after that only what was missed is read: ' + pages, pages.filter((id) => id === '20').length === 1 && !pages.includes('26') && !pages.includes('27'))
+
+  check('it knows its maintainer by name where they aren\'t a member', /maintainer=\\*"Owner/.test((await use('20', 'discord_search', { query: 'x' })).seen))
+  const calls = asks.length
+  opens(added.channels[1], true)
+  const unheard = message(idAt(0), '22', alex, '<@900> hello?')
+  dispatch('MESSAGE_CREATE', unheard)
+  await until(() => reacted.some((one) => one.includes('/22/messages/' + unheard.id + '/reactions/🔇')), 5_000)
+  await wait(500)
+  check('where it can\'t post, it shows that and makes no model call', asks.length === calls && count('turns') > 0 && !sql("SELECT 1 FROM imp.turns WHERE request_id = '" + unheard.id + "'"))
+  opens(added.channels[1], false)
 
   const hide = { id: '2', type: 0, allow: '0', deny: VIEW.toString() }
   const staff = channel('23', 'staff', [hide], '2')
