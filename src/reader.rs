@@ -16,7 +16,8 @@ pub const MAX_MESSAGES: usize = 12_000;
 const CHUNK_CHARS: usize = 80_000;
 const MAX_CHUNKS: usize = 8;
 const MESSAGE_CHARS: usize = 1_200;
-const MAX_TOKENS: u32 = 1_500;
+/// Thinking counts toward it too.
+const MAX_TOKENS: u32 = 4_096;
 const NOTHING: &str = "NOTHING";
 
 const INSTRUCTIONS: &str = "You read one stretch of a Discord server's message archive for another assistant, which will combine your notes with other readers'. \

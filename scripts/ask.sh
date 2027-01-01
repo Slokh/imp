@@ -32,7 +32,7 @@ else
   echo "set OPENROUTER_API_KEY, or GEMINI_API_KEY for a google/ model" >&2; exit 64
 fi
 
-# The last user message in the shape imp sends it (src/agent.rs), with made-up names and IDs.
+# The last user message in the shape imp sends it (src/agent/prompt.rs), with made-up names and IDs.
 prompt() {
   printf '<now utc="%s" zone="UTC" zone_from="default">%s</now>\n' "$(date -u +%FT%TZ)" "$(date -u '+%a %F %H:%M UTC')"
   printf '<place server="Sample" server_id="1" channel="#general" channel_id="2" you="imp" maintainer="sam" maintainer_id="3"/>\n'

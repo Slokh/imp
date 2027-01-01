@@ -203,3 +203,7 @@ jobs:
           cmp src/imprints/launcher-ui/index.html "$RUNNER_TEMP/launcher-landing"
           curl --fail --silent --show-error --max-time 10 https://open.imp.house/api/config \
             | jq -e '.redirect == "https://open.imp.house/oauth/callback"'
+      - name: Close the reports these commits deal with
+        env:
+          COMMITS: ${{ toJSON(github.event.commits.*.message) }}
+        run: jq -c '.[]' <<<"$COMMITS" | scripts/close-reports.sh
