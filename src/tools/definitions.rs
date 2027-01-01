@@ -501,7 +501,7 @@ pub(super) fn definitions() -> Vec<(&'static str, &'static str, Value)> {
                     "channel": { "type": "string", "description": "For create: a channel name, #mention or id to post in; this channel when left out." },
                     "ping": { "type": "array", "items": { "type": "string" }, "maxItems": 25, "description": "For create: names, @mentions or user ids of the people the post may ping, besides whoever scheduled it." },
                     "at": { "type": "string", "description": "When it first runs, for create: an ISO time with its UTC offset, such as 2026-12-09T09:00:00-05:00. Now when left out for a watch." },
-                    "every_minutes": { "type": "integer", "minimum": 1, "maximum": 527_040, "description": "Repeat this often (1440 is daily, 10080 weekly), at least 60, or 5 for a watch, or 1 to 60 for a live watch; once when left out. Required for a watch." },
+                    "every_minutes": { "type": "integer", "minimum": 1, "maximum": 527_040, "description": "Repeat this often (1440 is daily, 10080 weekly), at least 60, or 5 for a watch, 10 for on_message, or 1 to 60 for a live watch; once when left out. Required for a watch." },
                     "watch": {
                         "type": "object",
                         "description": "For create: check a public URL each run and wake only when this holds. Find a JSON API for the data first (fetch_url or web_fetch) and test the path on its reply.",
@@ -514,12 +514,12 @@ pub(super) fn definitions() -> Vec<(&'static str, &'static str, Value)> {
                         },
                         "required": ["url", "op"],
                     },
-                    "expires_in_days": { "type": "integer", "minimum": 1, "maximum": crate::watch::MAX_DAYS, "description": "For a watch or on_message: give up after this many days (7 when left out). A watch gives you a turn when it does; on_message ends quietly." },
+                    "expires_in_days": { "type": "integer", "minimum": 1, "maximum": crate::watch::MAX_DAYS, "description": "For a watch or on_message: give up after this many days (7 when left out, but until cancelled for an on_message with react, or with files or links and no post). A watch gives you a turn when it does; on_message ends quietly." },
                     "expires_in_hours": { "type": "integer", "minimum": 1, "maximum": crate::watch::LIVE_MAX_HOURS, "description": "For a live watch: stop updating after this many hours (3 when left out)." },
                     "post": { "type": "boolean", "description": "For create: post the prompt exactly as written when it's due, with no turn of yours. Best for plain reminders (\"game night starts in 30 minutes\"); write any pings as <@user_id>." },
                     "on_message": {
                         "type": "object",
-                        "description": "For create: fire on a matching message instead of at a time, such as \"when Sam posts in #general\" or \"whenever someone mentions the trip\". It fires at most once per every_minutes (60 when left out) until it expires; your turn sees the message.",
+                        "description": "For create: fire on a matching message instead of at a time, such as \"when Sam posts in #general\" or \"whenever someone mentions the trip\". It fires at most once per every_minutes (60 when left out) until it expires; your turn sees the message. With files or links and no post, leave out every_minutes and it fires on every match.",
                         "properties": {
                             "channel": { "type": "string", "description": "The channel to watch (name, #mention or id); this one when left out." },
                             "from": { "type": "string", "description": "Only messages from this person (name, @mention or user id)." },

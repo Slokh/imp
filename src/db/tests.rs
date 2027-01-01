@@ -496,6 +496,14 @@ fn database_round_trip() {
         assert_eq!((saved.watch.as_ref(), saved.last_value.as_deref(), saved.expires_at), (Some(&watch), Some("4"), Some(900)));
         assert!(db.end_schedule("g1", &id).await.unwrap());
         assert!(!db.end_schedule("g1", &id).await.unwrap());
+        let id = db.add_schedule(&new, 1).await.unwrap();
+        let fired = [(50, 100), (50, 149), (50, 150), (0, 150), (0, 149)];
+        let mut times = Vec::new();
+        for (cooldown, now) in fired {
+            times.push(db.fire_trigger("g1", &id, cooldown, now).await.unwrap());
+        }
+        assert_eq!(times, [Some(100), None, Some(150), Some(151), Some(152)], "without a cooldown every message fires, each at its own time");
+        assert!(db.end_schedule("g1", &id).await.unwrap());
 
         let report = db.save_feedback("g1", "1001", "u1", "r", "search misses threads", 1).await.unwrap();
         let newer = db.save_feedback("g1", "1001", "u1", "s", "second issue", 2).await.unwrap();

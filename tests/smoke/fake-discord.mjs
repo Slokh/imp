@@ -1291,6 +1291,14 @@ async function isolation(dispatch) {
   check('someone asking imp there in words has it told of the votes, and it can add them', worded.seen.includes('<votes emojis=') && reacted.at(-1).includes('/12/messages/' + worded.id + '/'))
   check('and nowhere else', !known.seen.includes('<votes') && !torn.seen.includes('<votes'))
   check('votes asked for in two channels at once are refused', torn.result.includes('on_message.channel differ'))
+  const fetching = await use('10', 'schedule', { action: 'create', on_message: { links: ['video.example'] }, prompt: 'fetch the video' })
+  const clips = [1, 2, 3].map((one) => message(nextId(), '10', alex, 'https://video.example/' + one))
+  const fetched = () => clips.filter((clip) => asks.some((ask) => JSON.stringify(ask.messages).includes('message_id=\\"' + clip.id)))
+  const before = sent.length
+  planned = null
+  for (const clip of clips) dispatch('MESSAGE_CREATE', clip)
+  await until(() => sent.length >= before + clips.length, 10_000)
+  check('a turn for each link runs for every one, even posted together, and never expires', sent.length === before + clips.length && fetched().length === clips.length && /expires\\*":null/.test(fetching.result))
   past.unshift(print)
   const queue = await use('10', 'discord_read', { channel: 'random', reactions: true })
   check('and its votes can be read, without imp\'s own', queue.result.includes('👍') && /👍\\*":2/.test(queue.result))
