@@ -197,9 +197,9 @@ The Watch workflow checks [/health](https://imp.house/health) from outside the h
 
 ### Restore the database
 
-AWS Backup snapshots the Postgres disk daily at 07:00 UTC and keeps each snapshot for 14 days, so a restore can lose about a day. On December 29, 2026 a nightly snapshot was restored onto a temporary machine with these steps: Postgres answered in just over two minutes, every table could be read, and its messages and turns matched production's up to the snapshot. Starting imp on a restored disk, and swapping one into production, haven't been tried.
+AWS Backup snapshots the Postgres disk daily at 07:00 UTC and keeps each snapshot for 14 days, so a restore can lose about a day. On December 29, 2026 a nightly snapshot was restored onto a temporary machine with these steps: Postgres answered in just over two minutes, every table could be read, and its messages and turns matched production's up to the snapshot. On January 1, 2027 imp itself was started on a restored copy, against a stand-in for Discord: it came up without errors, found every message and turn, and answered a new message. Swapping a restored disk into production hasn't been tried.
 
-Never boot from a snapshot or start imp on the copy: it would answer Discord as a second imp. Attach the snapshot as a second disk on a clean machine that accepts no connections, and start only Postgres.
+Never boot from a snapshot, or start imp on the copy with its real token or a way to the internet: it would answer Discord as a second imp, and post whatever schedules have come due since the snapshot. Attach the snapshot as a second disk on a clean machine that accepts no connections, and start only Postgres.
 
 ```bash
 # The newest snapshot of the Postgres disk
@@ -231,6 +231,18 @@ docker exec pg sh -c 'pg_dump -U postgres -d imp > /dev/null' && echo dump ok
 docker exec pg pg_amcheck -U postgres -d imp --install-missing --heapallindexed && echo amcheck ok
 docker stop -t 60 pg
 ```
+
+To start imp on the copy too, put it, Postgres and a stand-in for Discord and the model on a Docker network made with `--internal`, which has no way out. Build the images before mounting the disk; building imp also needs port 80 out, and about four minutes on a `c7a.2xlarge`. `--network none` above becomes `--network restore`.
+
+```bash
+docker network create --internal restore
+docker exec pg psql -U postgres -d imp -c "ALTER ROLE imp PASSWORD 'restore'"   # on the copy only
+docker run -d --name imp --network restore -e DATABASE_URL=postgres://imp:restore@pg:5432/imp -e DISCORD_TOKEN=test \
+  -e IMP_DISCORD_API=http://fake:7979 -e IMP_DISCORD_GATEWAY=ws://fake:7979 \
+  -e ANTHROPIC_API_KEY=none -e IMP_ANTHROPIC_URL=http://fake:7979/v1/messages -e IMP_MAINTAINER=999 imp
+```
+
+The stand-in, `fake` here, works like `tests/smoke/fake-discord.mjs` but offers the restored server's own ID and channels, since imp only answers in a server it has approved. imp logs `model.unusable` and falls back to the default model, because the saved one has no key here.
 
 Read the results, then remove the machine and, once it has terminated, its security group:
 
