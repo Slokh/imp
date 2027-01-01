@@ -1289,6 +1289,13 @@ async function isolation(dispatch) {
   check('a posted print file or link gets its votes in order, and chat gets none', isDeepStrictEqual(reacted, [print, linked].flatMap((one) => ['👍', '👎'].map((emoji) => '/channels/12/messages/' + one.id + '/reactions/' + emoji + '/@me'))))
   const worded = await use('12', 'discord_react', { emoji: '👍' })
   check('someone asking imp there in words has it told of the votes, and it can add them', worded.seen.includes('<votes emojis=') && reacted.at(-1).includes('/12/messages/' + worded.id + '/'))
+  const found = (text, more) => message(nextId(), '12', bot, text, more)
+  const before12 = reacted.length
+  const offered = found('try https://printables.com/model/2')
+  for (const one of [found('no link here'), found('more on https://printables.com/model/1', { message_reference: { message_id: linked.id, channel_id: '12' } }), offered]) dispatch('MESSAGE_CREATE', one)
+  await until(() => reacted.length > before12 + 1, 5_000)
+  await wait(500)
+  check('a model imp finds gets votes too, unless it is answering about one already up', isDeepStrictEqual(reacted.slice(before12), ['👍', '👎'].map((emoji) => '/channels/12/messages/' + offered.id + '/reactions/' + emoji + '/@me')))
   check('and nowhere else', !known.seen.includes('<votes') && !torn.seen.includes('<votes'))
   check('votes asked for in two channels at once are refused', torn.result.includes('on_message.channel differ'))
   const fetching = await use('10', 'schedule', { action: 'create', on_message: { links: ['video.example'] }, prompt: 'fetch the video' })

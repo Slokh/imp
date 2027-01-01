@@ -125,8 +125,10 @@ impl Agents {
     /// Fires the message triggers a new message matches: each at most once per cooldown,
     /// posting as written or running a turn that sees the message. One that only reacts does so every time,
     /// and so does one that runs a turn for files or links, unless it sets a cooldown.
+    /// imp's own messages only get reactions: votes on what it found or made.
     pub async fn on_message(self: &Arc<Self>, message: &crate::db::Message) {
-        if message.bot {
+        let mine = self.app.cache().me.is_some_and(|me| me.to_string() == message.author_id);
+        if message.bot && !mine {
             return;
         }
         let triggers = match self.app.db().message_triggers(&message.guild_id, &message.channel_id).await {
@@ -138,12 +140,12 @@ impl Agents {
             let Some(on) = &schedule.on_message else { continue };
             let Ok(channel) = schedule.channel_id.parse::<Id>() else { continue };
             if !on.react.is_empty() {
-                if schedule.due_at > now && on.matches(message) {
+                if schedule.due_at > now && on.matches(message) && !(mine && self.answers_entry(on, message).await) {
                     self.react_to(channel, &schedule, message, &on.react, now).await;
                 }
                 continue;
             }
-            if !on.matches(message) || schedule.due_at <= now || (!schedule.post && self.app.spent(&message.guild_id).await) {
+            if mine || !on.matches(message) || schedule.due_at <= now || (!schedule.post && self.app.spent(&message.guild_id).await) {
                 continue;
             }
             let cooldown = schedule.every_ms.unwrap_or(if on.shares() && !schedule.post { 0 } else { TRIGGER_COOLDOWN });
@@ -170,6 +172,12 @@ impl Agents {
                 self.run_schedule(channel, &schedule, None, Some(seen), now).await;
             }
         }
+    }
+
+    /// Whether a reply of imp's is about something already up for votes, so talking about it doesn't put it up twice.
+    async fn answers_entry(&self, on: &crate::db::OnMessage, reply: &crate::db::Message) -> bool {
+        let Some(answered) = &reply.reply_to else { return false };
+        self.app.db().message(&reply.guild_id, answered).await.ok().flatten().is_some_and(|answered| on.matches(&answered))
     }
 
     /// What a turn is told when its channel collects votes and the message has no file or link to match:
