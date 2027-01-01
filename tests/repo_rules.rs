@@ -133,7 +133,7 @@ fn allowed_mentions_never_parse() {
 /// return one from a channel some reader of the current channel can't see.
 #[test]
 fn tools_read_messages_only_from_readable_channels() {
-    for (path, source) in rust_sources().into_iter().filter(|(path, _)| matches!(path.as_str(), "src/tools.rs" | "src/mercator.rs")) {
+    for (path, source) in rust_sources().into_iter().filter(|(path, _)| path.starts_with("src/tools") || path == "src/mercator.rs") {
         let source: String = source.split("#[cfg(test)]").next().unwrap_or_default().split_whitespace().collect();
         for (raw, instead) in [
             (".message(", "message_in, or author for who wrote it"),
@@ -351,23 +351,25 @@ fn queries_name_their_server() {
         "SELECT guild_id FROM servers WHERE removed_at < $1::bigint",
         "SELECT coalesce(sum(usd), 0)::text FROM spend WHERE kind = 'mercator' AND at > $1::bigint",
     ];
-    let source = fs::read_to_string(root().join("src/db.rs")).unwrap();
-    let code = source.split("#[cfg(test)]").next().unwrap();
-    let (schema, queries) = code.split_once("\n];\n").expect("the end of SCHEMA");
-    let owned: Vec<String> = literals(schema)
+    let schema = fs::read_to_string(root().join("src/db/schema.rs")).unwrap();
+    let owned: Vec<String> = literals(&schema)
         .iter()
         .filter(|text| text.contains("guild_id"))
         .filter_map(|text| text.strip_prefix("CREATE TABLE IF NOT EXISTS ")?.split_whitespace().next().map(str::to_owned))
         .collect();
     assert!(owned.len() > 10, "only found {owned:?}");
     let mut checked = 0;
-    for sql in literals(queries) {
-        // select_schedule! and select_memory! name the table, and what they are given names the server.
-        let names_table = tables(&sql).iter().any(|table| owned.iter().any(|name| name == table)) && !sql.ends_with(' ');
-        if (names_table || sql.starts_with("WHERE ")) && !every_server.contains(&sql.as_str()) {
-            let inserts = sql.split_once("INSERT INTO ").and_then(|(_, rest)| rest.split_once(')')).is_some_and(|(columns, _)| columns.contains("guild_id"));
-            assert!(inserts || sql.replace(' ', "").contains("guild_id="), "src/db.rs has a query that doesn't name its server: {sql}");
-            checked += 1;
+    let queries = |path: &str| path == "src/db.rs" || path.starts_with("src/db/") && !matches!(path, "src/db/schema.rs" | "src/db/tests.rs");
+    for (path, source) in rust_sources().into_iter().filter(|(path, _)| queries(path)) {
+        for sql in literals(source.split("#[cfg(test)]").next().unwrap()) {
+            // select_schedule! and select_memory! name the table, and what they are given names the server.
+            let names_table = tables(&sql).iter().any(|table| owned.iter().any(|name| name == table)) && !sql.ends_with(' ');
+            if (names_table || sql.starts_with("WHERE ")) && !every_server.contains(&sql.as_str()) {
+                let inserts =
+                    sql.split_once("INSERT INTO ").and_then(|(_, rest)| rest.split_once(')')).is_some_and(|(columns, _)| columns.contains("guild_id"));
+                assert!(inserts || sql.replace(' ', "").contains("guild_id="), "{path} has a query that doesn't name its server: {sql}");
+                checked += 1;
+            }
         }
     }
     assert!(checked > 50, "only {checked} queries checked");

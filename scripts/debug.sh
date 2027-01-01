@@ -185,7 +185,7 @@ $(session_sql "$req" 40 "$req")" | run
       FROM imp.feedback_activity f $where ORDER BY f.updated_at DESC, f.id DESC LIMIT $n" | run
     ;;
   resolve)
-    # The one write here: this statement opts out of imp_sql's read-only default, and matches resolve_feedback in src/db.rs.
+    # The one write here: this statement opts out of imp_sql's read-only default, and matches resolve_feedback in src/db/feedback.rs.
     id=${2:-} note=${3:-}
     [[ $# -eq 3 && "$id" =~ ^[0-9]+$ && "$note" =~ [^[:space:]] ]] || { echo "usage: debug.sh resolve <report-id> '<note>'" >&2; exit 64; }
     # Base64 carries any note through SSM, the shells and psql as plain letters.
