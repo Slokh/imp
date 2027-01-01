@@ -496,7 +496,7 @@ async function buttons(dispatch) {
   check('and shows what imp did for a message sent to it', /transcript.*hello.*Hi\./.test(await told(alex, '<@900> debug 3001')))
 
   const cost = await told(alex, '<@900> cost of 3001')
-  check('it says what an answer cost, and only that', /kinds.*reply.*usd/.test(cost) && !cost.includes('transcript'))
+  check('it says what an answer cost and what that was made of, and only that', /parts.*calls.*reply.*model.*usd/.test(cost) && !cost.includes('transcript'))
   check('and nothing for a message nobody but the asker knows was asked about', /cost\W+null/.test(await told(alex, '<@900> cost of 3900')))
 
   await fill(sam, 'ask:3900', { question: words('my quiet wish'), private: { type: 23, value: true } })

@@ -75,13 +75,15 @@ impl Db {
         self.execute("imp.drop_unknown_spend", SQL, &[guild, call]).await
     }
 
-    /// What answering a message cost, for imp_debug, with any second try and the turn after a model switch. None when
+    /// What answering a message cost and what that is made of, for imp_debug, with any second try and the turn after a model switch. None when
     /// nothing was paid for it. What was asked about it from the Apps menu isn't counted: that can be private.
     pub async fn turn_cost(&self, guild: &str, channel: &str, request: &str) -> Result<Option<Value>> {
-        const SQL: &str = "SELECT jsonb_build_object('usd', round(sum(usd)::numeric, 4), 'unknown', sum(unknown), 'kinds', jsonb_object_agg(kind, round(usd::numeric, 4)))::text
-             FROM (SELECT kind, coalesce(sum(usd), 0) AS usd, count(*) - count(usd) AS unknown FROM spend
+        const SQL: &str = "SELECT jsonb_build_object('usd', round(sum(usd)::numeric, 4), 'unknown', sum(unknown), 'parts', jsonb_agg(jsonb_strip_nulls(jsonb_build_object(
+               'kind', kind, 'model', model, 'calls', calls, 'usd', round(usd::numeric, 4), 'input', input, 'cached', cached, 'output', output)) ORDER BY usd DESC, kind, model))::text
+             FROM (SELECT kind, model, count(*) AS calls, coalesce(sum(usd), 0) AS usd, count(*) - count(usd) AS unknown,
+                     nullif(sum(input), 0) AS input, nullif(sum(cache_read), 0) AS cached, nullif(sum(output), 0) AS output FROM spend
                    WHERE guild_id = $1 AND channel_id = $2 AND (request_id = $3 OR request_id LIKE $3 || '~a%' OR request_id LIKE $3 || '~m%')
-                   GROUP BY kind) AS kinds HAVING count(*) > 0";
+                   GROUP BY kind, model) AS parts HAVING count(*) > 0";
         let rows = self.query(SqlAccess::Read, "imp.turn_cost", SQL, &[guild, channel, request]).await?;
         Ok(rows.first().and_then(|row| serde_json::from_str(&text(row, 0)).ok()))
     }
