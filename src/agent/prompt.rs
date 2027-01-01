@@ -98,6 +98,7 @@ impl Agents {
             Err(_) => format!("<now>{}</now>", text::timestamp(at)),
         };
         let mut lines = vec![now_line, place];
+        lines.extend(self.unread(channel));
         let db = self.app.db();
         let emojis = self.emojis(channel).await;
         if !emojis.is_empty() && db.emojis_seen(guild, session).await.ok().as_deref() != Some(emojis.as_str()) {
@@ -111,6 +112,30 @@ impl Agents {
             let _ = db.save_roster_seen(guild, session, &roster).await;
         }
         (lines, zone)
+    }
+
+    /// Says which channels a search from here may miss old messages of, while imp reads them for the first time.
+    fn unread(&self, channel: Id) -> Option<String> {
+        const NAMED: usize = 5;
+        let unread = self.app.unread();
+        if unread.is_empty() {
+            return None;
+        }
+        let cache = self.app.cache();
+        let guild = cache.guild_of(channel)?;
+        let from = cache.readable(channel);
+        let names: Vec<String> = from
+            .ids()
+            .iter()
+            .filter_map(|id| id.parse().ok())
+            .filter(|id| unread.contains(id))
+            .map(|id| format!("#{}", text::escape(guild.channel_name(id).unwrap_or_default())))
+            .collect();
+        let more = if names.len() > NAMED { format!(" and {} more", names.len() - NAMED) } else { String::new() };
+        let named = names.iter().take(NAMED).cloned().collect::<Vec<_>>().join(", ");
+        (!names.is_empty()).then(|| {
+            format!("<reading>Right now you are still reading the old messages of {named}{more} for the first time, so searches and counts can miss some. If that may change your answer, say you're still reading.</reading>")
+        })
     }
 
     /// The server's roster (memory.rs), rebuilt at most every ROSTER_MS or when someone changes

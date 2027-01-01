@@ -1530,6 +1530,7 @@ async function gate() {
   dispatch('MESSAGE_CREATE', live('said during the first read'))
   await until(() => kept() === 101, 5_000)
   check('a read cut short is not marked as done', marked() === 0)
+  check('and imp is told its history has gaps, only in that server', (await use('20', 'discord_search', { query: 'ancient' })).seen.includes('still reading the old messages of #general') && !(await use('10', 'discord_search', { query: 'ancient' })).seen.includes('<reading>'))
   const [before] = sockets
   kill()
   live('said while imp was down')
@@ -1539,16 +1540,31 @@ async function gate() {
     arrived = true
   }
   await until(() => !sockets.has(before) && marked() === 4, 30_000)
-  check('a restart reads everything from the start, threads too', arrived && kept() === 165 && sql("SELECT count(*) FROM imp.messages WHERE content LIKE 'ancient%'") === '11')
+  check('a restart reads everything from the start, threads too', arrived && kept() === 166 && sql("SELECT count(*) FROM imp.messages WHERE content LIKE 'ancient%'") === '11')
 
   paging = null
   pages.length = 0
   live('said between connections')
   dispatch('READY', ready())
   for (const one of guilds) dispatch('GUILD_CREATE', one)
-  await until(() => kept() === 166 && pages.includes('22'), 15_000)
+  await until(() => kept() === 167 && pages.includes('22'), 15_000)
   await wait(500)
   check('after that only what was missed is read: ' + pages, pages.filter((id) => id === '20').length === 1 && !pages.includes('26') && !pages.includes('27'))
+
+  const hide = { id: '2', type: 0, allow: '0', deny: VIEW.toString() }
+  const staff = channel('23', 'staff', [hide], '2')
+  added.channels = [...added.channels, staff]
+  dispatch('CHANNEL_CREATE', staff)
+  say('23', 30.5 * day, 'zebra plans')
+  pages.length = 0
+  await wait(500)
+  const closed = !pages.length
+  staff.permission_overwrites = []
+  dispatch('CHANNEL_UPDATE', staff)
+  await until(() => sql("SELECT count(*) FROM imp.messages WHERE content = 'zebra plans'") === '1' && marked() === 5, 5_000)
+  check('a channel opened to imp later is read then, and only it: ' + pages, closed && pages.join() === '23')
+  staff.permission_overwrites = [hide]
+  dispatch('CHANNEL_UPDATE', staff)
 
   canary = 'walrus'
   const url = (await use('20', 'publish', { folder: 'toy', name: 'toy' })).posts.at(-1).components[0].components[0].url

@@ -155,7 +155,7 @@ pub async fn approve(app: &Arc<App>, guild: Id) -> Result<Result<(), &'static st
         let app = Arc::clone(app);
         nanocode_executor::spawn(async move {
             save_channels(&app, guild, None).await;
-            archive::catch_up(&app, guild).await;
+            archive::catch_up(&app, guild, None).await;
         });
     }
     Ok(Ok(()))

@@ -1,5 +1,7 @@
 //! What people said before imp was there, or while it was away: each channel is read back to its start once, and after
-//! that to where the last read got.
+//! that to where the last read got. A channel opened to imp later is read then.
+
+use std::collections::HashSet;
 
 use serde_json::json;
 use twilight_model::channel::Channel;
@@ -9,12 +11,14 @@ use crate::{agent::now, app::App, db::Message, discord::Id};
 /// How far a read reaches into the last one, for messages sent while it started.
 const OVERLAP: i64 = 60_000;
 
-pub async fn catch_up(app: &App, guild: Id) {
-    let saved = crawl(app, guild).await;
+/// Reads what a server's channels have that isn't archived: all of them, or only some and their threads.
+pub async fn catch_up(app: &App, guild: Id, only: Option<&HashSet<Id>>) {
+    let saved = crawl(app, guild, only).await;
     crate::log(json!({ "event": "catchup.done", "guild": guild, "saved": saved }));
 }
 
-async fn crawl(app: &App, guild: Id) -> usize {
+async fn crawl(app: &App, guild: Id, only: Option<&HashSet<Id>>) -> usize {
+    let wanted = |channel: Id| only.is_none_or(|only| only.contains(&channel));
     let started = now();
     let server = guild.to_string();
     let marks = match app.db().read_marks(&server).await {
@@ -30,9 +34,13 @@ async fn crawl(app: &App, guild: Id) -> usize {
         let cache = app.cache();
         cache.guild(guild).map(|guild| cache.readable_by_me(guild)).unwrap_or_default()
     };
+    channels.retain(|channel| wanted(*channel));
+    let unread = |channels: &[Id]| channels.iter().copied().filter(|channel| !marks.contains_key(&channel.to_string())).collect::<Vec<_>>();
+    // Before the threads are looked up, which can take a while.
+    app.set_unread(&unread(&channels), true);
     match app.rest.active_threads(guild).await {
         Ok(threads) => {
-            for thread in &threads {
+            for thread in threads.iter().filter(|thread| thread.parent_id.is_some_and(|parent| wanted(parent.get()))) {
                 save_thread(app, &server, thread).await;
                 channels.push(thread.id.get());
             }
@@ -40,7 +48,7 @@ async fn crawl(app: &App, guild: Id) -> usize {
         Err(error) => crate::log(json!({ "event": "crawl.failed", "guild": guild, "error": error.to_string() })),
     }
     let parents = app.cache().thread_parents(guild);
-    for parent in parents {
+    for parent in parents.into_iter().filter(|parent| wanted(*parent)) {
         let Ok(threads) = app.rest.archived_threads(parent).await else { continue };
         for thread in &threads {
             app.cache().put_any(thread);
@@ -52,9 +60,10 @@ async fn crawl(app: &App, guild: Id) -> usize {
     }
     channels.sort_unstable();
     channels.dedup();
+    app.set_unread(&unread(&channels), true);
 
     let mut total = 0;
-    for channel in channels {
+    for &channel in &channels {
         // imp can be removed meanwhile.
         if !app.active(guild) {
             break;
@@ -70,7 +79,9 @@ async fn crawl(app: &App, guild: Id) -> usize {
             }
             Err(error) => crate::log(json!({ "event": "crawl.failed", "channel": channel, "error": error })),
         }
+        app.set_unread(&[channel], false);
     }
+    app.set_unread(&channels, false);
     total
 }
 

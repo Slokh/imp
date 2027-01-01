@@ -87,7 +87,7 @@ The maintainer is `IMP_MAINTAINER` (a Discord user ID), in every server. A serve
 cargo run --release
 ```
 
-New messages are archived while imp runs, and each start catches up on messages it missed. The first time it sees a channel or a public thread it reads it back to its start, which takes about a second for every 100 messages; it answers meanwhile. A read cut short by a restart starts over.
+New messages are archived while imp runs, and each start catches up on messages it missed. The first time it sees a channel or a public thread it reads it back to its start, which takes about a second for every 100 messages; it answers meanwhile, and its prompts name the channels it is still reading, so it doesn't take a gap for an answer. A channel opened to imp later is read then. A read cut short by a restart starts over.
 
 With Docker on any Linux machine:
 

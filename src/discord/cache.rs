@@ -488,6 +488,23 @@ impl Cache {
         Some(members.map(|(id, _)| *id).filter(|member| self.allows(guild, from, *member, sees)).collect())
     }
 
+    /// The server where an event may change which channels imp can read.
+    pub fn access_changed(&self, event: &DispatchEvent) -> Option<Id> {
+        match event {
+            DispatchEvent::ChannelCreate(channel) => channel.0.guild_id.map(|guild| guild.get()),
+            DispatchEvent::ChannelUpdate(channel) => channel.0.guild_id.map(|guild| guild.get()),
+            DispatchEvent::RoleUpdate(role) => Some(role.guild_id.get()),
+            DispatchEvent::MemberUpdate(member) if Some(member.user.id.get()) == self.me => Some(member.guild_id.get()),
+            _ => None,
+        }
+    }
+
+    /// Every channel imp can read in a server, those that only hold threads too.
+    pub fn open_to_me(&self, guild: Id) -> HashSet<Id> {
+        let channels = self.guilds.get(&guild).map(|guild| self.readable_by_me(guild)).unwrap_or_default();
+        channels.into_iter().chain(self.thread_parents(guild)).collect()
+    }
+
     /// Channels imp can read that hold threads (text, announcement, forum and media).
     pub fn thread_parents(&self, guild: Id) -> Vec<Id> {
         let (Some(me), Some(guild)) = (self.me, self.guilds.get(&guild)) else { return Vec::new() };

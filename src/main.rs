@@ -205,14 +205,21 @@ async fn run() -> Result<(), String> {
     let mut resumed = HashSet::new();
 
     while let Some(event) = inbox.next().await {
-        let (created, name) = {
+        let (created, name, opened) = {
             let mut cache = app.cache();
             // The cache drops a server imp was removed from.
             let name = if let DispatchEvent::GuildDelete(gone) = &event { cache.guild(gone.id.get()).map(|guild| guild.name.clone()) } else { None };
-            (cache.apply(&event), name)
+            let before = cache.access_changed(&event).map(|guild| (guild, cache.open_to_me(guild)));
+            let created = cache.apply(&event);
+            let opened = before.map(|(guild, before)| (guild, cache.open_to_me(guild).difference(&before).copied().collect::<HashSet<_>>()));
+            (created, name, opened)
         };
         servers::on_event(&app, &event, created, name).await;
         save_channels(&app, &event, created).await;
+        if let Some((guild, opened)) = opened.filter(|(guild, opened)| !opened.is_empty() && app.active(*guild)) {
+            let app = Arc::clone(&app);
+            nanocode_executor::spawn(async move { archive::catch_up(&app, guild, Some(&opened)).await });
+        }
         match &event {
             DispatchEvent::Ready(ready) => {
                 caught_up.clear();
@@ -289,7 +296,7 @@ async fn run() -> Result<(), String> {
         }
         let crawl_app = Arc::clone(&app);
         nanocode_executor::spawn(async move {
-            archive::catch_up(&crawl_app, guild).await;
+            archive::catch_up(&crawl_app, guild, None).await;
         });
     }
 
