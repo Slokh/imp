@@ -413,11 +413,15 @@ pub(super) fn state_key(key: &str) -> bool {
     key.len() <= 64 && path_part(key)
 }
 
-pub(super) async fn read_json<T: DeserializeOwned>(mut body: Incoming) -> Result<T, Status> {
-    let data = timeout(Duration::from_secs(3), async {
+pub(super) async fn read_json<T: DeserializeOwned>(body: Incoming) -> Result<T, Status> {
+    read_json_within(body, BODY_MAX, Duration::from_secs(3)).await
+}
+
+pub(super) async fn read_json_within<T: DeserializeOwned>(mut body: Incoming, max: usize, wait: Duration) -> Result<T, Status> {
+    let data = timeout(wait, async {
         let mut bytes = Vec::new();
         while let Some(chunk) = body.chunk().await.map_err(|_| Status::BAD_REQUEST)? {
-            if bytes.len() + chunk.len() > BODY_MAX {
+            if bytes.len() + chunk.len() > max {
                 return Err(Status::PAYLOAD_TOO_LARGE);
             }
             bytes.extend_from_slice(&chunk);

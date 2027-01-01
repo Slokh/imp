@@ -786,20 +786,22 @@ async function activity(dispatch) {
     (await previewShare(await joined('i-other-player'))).status === 403 &&
     (await previewShare(await joined('i-wrong-server'))).status === 403 &&
     (await previewShare(await joined('i-readonly'))).status === 403)
-  const postShare = (channel, message) => request('/api/share', {
-    origin: discord, value: { action: 'post', token: shareToken, channel, message, nonce: 's'.repeat(22) },
+  const poster = Buffer.concat([Buffer.from([0xff, 0xd8, 0xff]), Buffer.alloc(300_000)]).toString('base64url')
+  const postShare = (channel, message, picture = poster) => request('/api/share', {
+    origin: discord, value: { action: 'post', token: shareToken, channel, message, nonce: 's'.repeat(22), poster: picture },
   })
-  check('a caller cannot redirect the share or post an oversized recap',
-    (await postShare('12', { detail: 'A score', version: 1 })).status === 403 && (await postShare('10', { detail: 'x'.repeat(401), version: 1 })).status === 400 && sent.length === beforeShare)
+  check('a caller cannot redirect the share, post an oversized recap or attach anything but a JPEG',
+    (await postShare('12', { detail: 'A score', version: 1 })).status === 403 && (await postShare('10', { detail: 'x'.repeat(401), version: 1 })).status === 400 &&
+    (await postShare('10', proposal, png)).status === 400 && sent.length === beforeShare)
   const posted = await postShare('10', proposal)
   const card = sent.at(-1)
-  const [title, headline, detail, gallery, byline, buttons] = card.components?.[0]?.components || []
+  const [gallery, detail, byline, buttons] = card.components?.[0]?.components || []
   const [sharedPlay, sharedBrowser] = buttons?.components || []
-  check('one confirmed share posts a native result card to the current channel without pings',
+  check('one confirmed share posts the poster as a card to the current channel without pings',
     posted.status === 200 && JSON.parse(posted.data).shared && sent.length === beforeShare + 1 &&
     byId.get(card.id)?.channel_id === '10' && (card.flags & 32768) === 32768 && card.components[0].type === 17 && card.components[0].accent_color === 0xc8452f && !card.content &&
-    title?.content === '**TOY Box**' && headline?.content === '# 16 moves' && detail?.content === '6 moves to spare' &&
-    gallery?.items[0].media.url === web + root + 'v/1/art.png' && byline?.content === '-# Shared by <@102>' &&
+    detail?.content === '6 moves to spare' &&
+    gallery?.items[0].media.url === 'attachment://card.jpg' && gallery.items[0].description === 'TOY Box: 16 moves' && byline?.content === '-# Shared by <@102>' &&
     card.allowed_mentions.parse.length === 0 && card.enforce_nonce === true &&
     sharedPlay?.label === 'Open' && sharedPlay.custom_id === play.custom_id && sharedBrowser?.label === 'Browser' && sharedBrowser.url === url.href)
   check('repeat taps are rate limited', (await postShare('10', { detail: 'Repeat', version: 1 })).status === 429 && sent.length === beforeShare + 1)

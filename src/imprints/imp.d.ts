@@ -15,8 +15,8 @@ interface ImpShareCard {
   headline?: string;
   /** Optional context (at most 400 characters). */
   detail?: string;
-  /** Optional PNG, JPEG, or WebP from this published version, up to 512 KiB, with alt text. Defaults to the cover. */
-  image?: { path: string; alt: string };
+  /** Optional picture: a canvas as it looks now, or a published PNG, JPEG, or WebP up to 512 KiB with alt text. Defaults to the cover. */
+  image?: HTMLCanvasElement | { path: string; alt: string };
   /** Open works for non-games; either label opens the same Activity. Defaults to Play. */
   action?: 'open' | 'play';
 }

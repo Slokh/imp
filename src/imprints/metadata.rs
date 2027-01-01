@@ -95,6 +95,11 @@ pub(super) fn artwork(path: &str, encoded: &str) -> bool {
         && BASE64.decode(encoded).is_ok_and(|bytes| bytes.len() <= ARTWORK_BYTES && crate::image::image_type(&bytes) == Some(kind))
 }
 
+/// A share's poster, drawn by the launcher as a JPEG. Three quarters of a megabyte holds a detailed one.
+pub(super) fn poster(encoded: &str) -> Option<Vec<u8>> {
+    BASE64.decode(encoded).ok().filter(|bytes| bytes.len() <= 768 * 1024 && crate::image::image_type(bytes) == Some("image/jpeg"))
+}
+
 pub(super) fn read(files: &BTreeMap<String, String>) -> Result<String, String> {
     let Some(encoded) = files.get("imprint.json") else { return Ok(String::new()) };
     if encoded.len() > 5_464 {
@@ -172,6 +177,14 @@ mod tests {
         files.insert("imprint.json".into(), BASE64.encode(br#"{"title":"Planes","summary":"Fly.","cover":"https://elsewhere.test/art.png"}"#));
         assert!(read(&files).is_err());
         assert_eq!(title("paper-planes"), "Paper Planes");
+    }
+
+    #[test]
+    fn a_poster_is_a_jpeg_of_limited_size() {
+        let jpeg = |len: usize| BASE64.encode([&[0xFF, 0xD8, 0xFF][..], &vec![0; len - 3]].concat());
+        assert!(poster(&jpeg(768 * 1024)).is_some());
+        assert!(poster(&jpeg(768 * 1024 + 1)).is_none());
+        assert!(poster(&BASE64.encode(b"<svg/>")).is_none() && poster("not base64!").is_none());
     }
 
     #[test]

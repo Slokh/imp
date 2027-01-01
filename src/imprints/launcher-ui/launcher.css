@@ -127,19 +127,25 @@ body { margin: 0; }
 @media (prefers-reduced-motion: reduce) { .art img { transition: none; } #launcher[data-waiting] #status { animation-duration: 1ms; } }
 @media (forced-colors: active) { .tile, #dock { border: 1px solid; } #dock [aria-current] { outline: 2px solid; } }
 
-/* The share card is the Imprint's tile, with the words that will be posted. */
-#share-preview { box-sizing: border-box; inline-size: min(25rem, calc(100% - 2rem)); max-block-size: calc(100% - 6rem); overflow: auto; padding: 0; border: 0; border-radius: var(--imp-radius-panel); background: var(--paper); color: var(--ink); }
-#share-preview::backdrop { background: rgb(0 0 0 / 55%); }
-#share-image { display: block; inline-size: 100%; max-block-size: 30dvh; object-fit: contain; }
-#share-preview > div { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; padding: 16px 20px 20px; }
-#share-preview > div > :not(button) { grid-column: 1 / -1; margin: 0; overflow-wrap: anywhere; }
-#share-title:has(+ [hidden]), #share-headline { font: var(--weight) calc(1.85rem * var(--scale)) / 1.08 var(--voice); text-wrap: balance; }
+/* The frame is imp's; the poster in it is the Imprint's, exactly as it will be posted. */
+#share { max-block-size: calc(100% - 2 * var(--imp-space-4)); overflow: auto; padding: var(--imp-space-4); border-radius: var(--imp-radius-feature); }
+#share[open] { display: grid; gap: var(--imp-space-4); animation: rise .24s cubic-bezier(.2, .8, .2, 1); }
+#share::backdrop { background: rgb(0 0 0 / 62%); animation: appear .18s; }
+@keyframes rise { from { opacity: 0; transform: translateY(20px) scale(.97); } }
+#share > p { margin: 0; overflow-wrap: anywhere; }
+#share-channel { padding: var(--imp-space-1) var(--imp-space-2) 0; font-size: 1.2rem; overflow-wrap: anywhere; }
+#share-poster { justify-self: center; overflow: hidden; border-radius: var(--imp-radius-control); }
+#share-poster canvas { display: block; max-inline-size: 100%; max-block-size: 52dvh; }
+#share-message, #share-status { padding-inline: var(--imp-space-2); }
 #share-message { white-space: pre-wrap; }
-#share-channel { font-size: .82rem; font-weight: 650; }
-#share-preview button { min-block-size: 48px; border: 2px solid var(--ink); border-radius: var(--imp-radius-control); background: none; color: inherit; font: 700 .92rem/1.1 var(--imp-font-body); cursor: pointer; touch-action: manipulation; }
-#share-preview #share-post { background: var(--ink); color: var(--paper); }
-#share-preview button:focus-visible { outline: 3px solid var(--ink); outline-offset: 3px; }
+#share-actions { display: grid; grid-template-columns: 1fr 1fr; gap: var(--imp-space-2); }
+#share-actions button { min-block-size: 52px; }
 @media (max-height: 480px) and (min-width: 560px) {
-  #share-preview[open] { display: grid; grid-template-columns: 1fr 1fr; align-items: center; inline-size: min(44rem, calc(100% - 2rem)); max-block-size: calc(100% - 2rem); }
-  #share-image { max-block-size: 80dvh; }
+  #share { inline-size: min(46rem, 100% - 2 * var(--imp-space-4)); }
+  #share[open] { grid-template: auto auto auto 1fr / auto minmax(13rem, 1fr); column-gap: var(--imp-space-5); }
+  #share > * { grid-column: 2; }
+  #share-poster { grid-area: 1 / 1 / -1 / 1; align-self: center; }
+  #share-poster canvas { max-block-size: calc(100dvh - 4 * var(--imp-space-4)); }
+  #share-actions { align-self: end; }
 }
+@media (prefers-reduced-motion: reduce) { #share, #share::backdrop { animation: none; } }

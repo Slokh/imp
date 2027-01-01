@@ -29,15 +29,14 @@
   <iframe id="imprint" title="Imprint" sandbox="allow-scripts allow-pointer-lock" hidden></iframe>
   <nav id="dock" aria-label="Navigation" hidden></nav>
 </main>
-<dialog id="share-preview" aria-labelledby="share-title" aria-describedby="share-channel">
-  <img id="share-image" alt="">
-  <div>
-    <strong id="share-title"></strong>
-    <p id="share-headline" hidden></p>
-    <p id="share-message" hidden></p>
-    <p id="share-channel"></p>
-    <button id="share-cancel" type="button" autofocus>Cancel</button>
-    <button id="share-post" type="button">Post</button>
+<dialog id="share" class="imp-dialog" aria-labelledby="share-channel">
+  <h2 id="share-channel" class="imp-title"></h2>
+  <div id="share-poster" role="img"></div>
+  <p id="share-message" hidden></p>
+  <p id="share-status" class="imp-hint" role="status" hidden></p>
+  <div id="share-actions">
+    <button id="share-cancel" class="imp-button" data-variant="secondary" type="button">Cancel</button>
+    <button id="share-post" class="imp-button" type="button" autofocus>Post</button>
   </div>
 </dialog>
 <script type="module" src="/launcher.mjs"></script>
