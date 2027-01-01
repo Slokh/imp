@@ -18,7 +18,7 @@ pub(super) fn schedule_of(request: &str) -> Option<&str> {
     request.strip_prefix('s')?.split('.').next().filter(|id| !id.is_empty() && id.bytes().all(|byte| byte.is_ascii_digit()))
 }
 
-/// How soon a message trigger may fire again when it sets no every_minutes.
+/// How soon a message trigger may fire again when it sets no every_minutes, unless it runs a turn for files or links.
 const TRIGGER_COOLDOWN: i64 = 60 * 60_000;
 
 /// A live watch's message and the text it shows now, kept as the watch's last value.
@@ -122,7 +122,8 @@ impl Agents {
     }
 
     /// Fires the message triggers a new message matches: each at most once per cooldown,
-    /// posting as written or running a turn that sees the message. One that only reacts does so every time.
+    /// posting as written or running a turn that sees the message. One that only reacts does so every time,
+    /// and so does one that runs a turn for files or links, unless it sets a cooldown.
     pub async fn on_message(self: &Arc<Self>, message: &crate::db::Message) {
         if message.bot {
             return;
@@ -144,15 +145,15 @@ impl Agents {
             if !on.matches(message) || schedule.due_at <= now || (!schedule.post && self.app.spent(&message.guild_id).await) {
                 continue;
             }
-            let cooldown = schedule.every_ms.unwrap_or(TRIGGER_COOLDOWN);
-            match self.app.db().fire_trigger(&schedule.guild_id, &schedule.id, cooldown, now).await {
-                Ok(true) => {}
-                Ok(false) => continue,
+            let cooldown = schedule.every_ms.unwrap_or(if on.shares() && !schedule.post { 0 } else { TRIGGER_COOLDOWN });
+            let fired = match self.app.db().fire_trigger(&schedule.guild_id, &schedule.id, cooldown, now).await {
+                Ok(Some(fired)) => fired,
+                Ok(None) => continue,
                 Err(error) => {
                     crate::log(json!({ "event": "trigger.unclaimed", "schedule": schedule.id, "error": error }));
                     continue;
                 }
-            }
+            };
             crate::log(json!({ "event": "trigger.fired", "schedule": schedule.id, "message": message.id }));
             if schedule.post {
                 self.post_schedule(channel, &schedule, &message.id).await;
@@ -164,7 +165,7 @@ impl Agents {
                     message.author_id,
                     text::escape(&message.content.chars().take(500).collect::<String>()),
                 );
-                let schedule = crate::db::Schedule { due_at: now, ..schedule.clone() };
+                let schedule = crate::db::Schedule { due_at: fired, ..schedule.clone() };
                 self.run_schedule(channel, &schedule, None, Some(seen), now).await;
             }
         }

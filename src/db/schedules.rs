@@ -65,7 +65,8 @@ impl OnMessage {
         self.from.is_some() || self.contains.is_some() || self.shares()
     }
 
-    fn shares(&self) -> bool {
+    /// Whether it looks for files or links, which are rarer than chat.
+    pub fn shares(&self) -> bool {
         !self.files.is_empty() || !self.links.is_empty()
     }
 
@@ -225,13 +226,19 @@ impl Db {
         Ok(rows.iter().map(to_schedule).collect())
     }
 
-    /// Claims a message trigger's firing unless it fired within its cooldown; false when it did.
-    pub async fn fire_trigger(&self, guild: &str, id: &str, cooldown_ms: i64, now: i64) -> Result<bool> {
-        self.changed(
+    /// Claims a message trigger's firing unless it fired within its cooldown. Gives the time it fired,
+    /// which no other firing of it has, even for messages that arrive together.
+    pub async fn fire_trigger(&self, guild: &str, id: &str, cooldown_ms: i64, now: i64) -> Result<Option<i64>> {
+        let rows = self
+            .query(
+                SqlAccess::Write,
                 "imp.fire_trigger",
-                "UPDATE schedules SET last_value = $4 WHERE guild_id = $1 AND id::text = $2 AND (last_value IS NULL OR last_value::bigint + $3::bigint <= $4::bigint) RETURNING id::text",
+                "UPDATE schedules SET last_value = greatest($4::bigint, last_value::bigint + 1)::text
+                 WHERE guild_id = $1 AND id::text = $2 AND (last_value IS NULL OR $3::bigint = 0 OR last_value::bigint + $3::bigint <= $4::bigint) RETURNING last_value",
                 &[guild, id, &cooldown_ms.to_string(), &now.to_string()],
-            ).await
+            )
+            .await?;
+        Ok(rows.first().and_then(|row| number(row, 0)))
     }
 
     /// Counts a schedule's failure in a row: how many now, who set it and what it does.

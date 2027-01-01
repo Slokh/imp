@@ -151,9 +151,10 @@ pub(super) async fn schedule(app: &App, turn: &Turn, input: &Value) -> Result<Va
             if due < now - 60_000 || due > now + YEAR_MS {
                 return Err(format!("at must be between now ({}) and a year from now", text::timestamp(now)));
             }
-            // Reacting costs nothing, so it goes on until someone cancels it.
+            let post = input["post"].as_bool().unwrap_or(false);
+            // Votes, and turns for files or links, go on until someone cancels them.
             let reacts = on_message.as_ref().filter(|on| !on.react.is_empty());
-            let endless = reacts.is_some() && !input["expires_in_days"].is_i64();
+            let endless = on_message.as_ref().is_some_and(|on| reacts.is_some() || (on.shares() && !post)) && !input["expires_in_days"].is_i64();
             let live = watch.as_ref().is_some_and(|watch| watch.op == crate::watch::Op::Live);
             let (every, expires) = if live {
                 let (every, lasts) = crate::watch::live_timing(input["every_minutes"].as_i64(), input["expires_in_hours"].as_i64())?;
@@ -217,7 +218,7 @@ pub(super) async fn schedule(app: &App, turn: &Turn, input: &Value) -> Result<Va
                 expires_at: expires,
                 pings: &joined,
                 follow_up: parent.is_some(),
-                post: input["post"].as_bool().unwrap_or(false),
+                post,
                 on_message: on_message.as_ref(),
             };
             let id = app.db().add_schedule(&new, now).await?;
