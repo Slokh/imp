@@ -13,6 +13,7 @@
 #   scripts/debug.sh resolve <id> '<note>'  closes one open report, with a note on how it was dealt with
 #   scripts/debug.sh credits                the API key's balance, spend today, this week and month, and days left
 #   scripts/debug.sh costs [since]          what imp spent (default 1d): by day, kind and model, channel and person, tool, and the costliest turns
+#   scripts/debug.sh imprints               each Imprint: people who opened it, how many came back, its last 14 days and last error
 #   scripts/debug.sh review <ms|since>      every turn since a checkpoint (epoch ms) or span, by reply chain: replied-to, ask, reply, status, cost
 #   scripts/debug.sh sql '<query>'          any read-only SQL (schemas imp and nanocode)
 #
@@ -212,6 +213,14 @@ curl -sf -H "Authorization: Bearer $key" https://openrouter.ai/api/v1/key | jq -
   "key limit    \(if $k.limit then "$\($k.limit_remaining * 100 | round / 100) of $\($k.limit) left, resets \($k.limit_reset)" else "none" end)",
   "days left    \(if $k.usage_weekly > 0 then ($left / ($k.usage_weekly / 7) * 10 | round / 10 | tostring) else "-" end) at this week'"'"'s daily rate"'
 EOF
+    ;;
+  imprints)
+    sql "SELECT i.slug, v.version, count(DISTINCT o.player) AS people,
+  (SELECT count(*) FROM (SELECT 1 FROM imp.imprint_opens WHERE imprint = i.id GROUP BY player HAVING count(*) > 1) AS back) AS came_back,
+  (SELECT string_agg(to_char(day, 'Mon DD') || ': ' || n, ', ' ORDER BY day DESC) FROM
+    (SELECT day, count(*) AS n FROM imp.imprint_opens WHERE imprint = i.id GROUP BY day ORDER BY day DESC LIMIT 14) AS days) AS by_day, left(v.last_error, 120) AS last_error
+FROM imp.imprints i JOIN LATERAL (SELECT version, last_error FROM imp.imprint_versions WHERE imprint = i.id ORDER BY version DESC LIMIT 1) v ON true
+LEFT JOIN imp.imprint_opens o ON o.imprint = i.id GROUP BY i.id, i.slug, v.version, v.last_error ORDER BY people DESC, i.slug;" | run
     ;;
   costs)
     since=${2:-1d}

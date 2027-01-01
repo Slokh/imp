@@ -82,11 +82,13 @@ pub fn origin(subdomain: &str) -> String {
     format!("https://{subdomain}.{DOMAIN}")
 }
 
-pub(super) fn library_items(entries: impl Iterator<Item = db::LibraryEntry>) -> Vec<Value> {
+fn library_items(entries: &[db::LibraryEntry], people: &std::collections::HashMap<String, Value>) -> Vec<Value> {
     entries
+        .iter()
         .map(|entry| {
             json!({
-                "name": entry.imprint.slug, "url": url(&entry.imprint), "activity": entry.imprint.activity, "version": entry.version
+                "name": entry.imprint.slug, "url": url(&entry.imprint), "activity": entry.imprint.activity, "version": entry.version,
+                "people": people.get(&entry.imprint.id),
             })
         })
         .collect()
@@ -116,7 +118,8 @@ pub async fn list(app: &App, turn: &Turn, input: &Value) -> Result<Value, String
         return Ok(json!({ "library_button": true }));
     }
     let entries = visible(app, turn, &guild).await?;
-    Ok(json!({ "library": library, "imprints": library_items(entries.into_iter()), "library_button": false }))
+    let people = app.db().imprint_openers(&guild).await?;
+    Ok(json!({ "library": library, "imprints": library_items(&entries, &people), "library_button": false }))
 }
 
 async fn readable(app: &App, turn: &Turn, guild: &str, slug: &str) -> Result<db::Imprint, String> {

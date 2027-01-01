@@ -313,6 +313,9 @@ async fn discord_user(app: &App, token: &str) -> Result<User, ()> {
 
 async fn session(app: &App, imprints: &super::Imprints, id: &str, user: Id, profile: Option<User>, member: &Value) -> Result<Value, String> {
     let (player, grant) = imprints.grant(id, user, now() / 1000);
+    if let Err(error) = app.db().imprint_opened(id, &player).await {
+        crate::log(json!({ "event": "imprint.open_uncounted", "imprint": id, "error": error }));
+    }
     let profile = match profile.or_else(|| serde_json::from_value(member["user"].clone()).ok()) {
         Some(profile) => player_profile(app.db(), id, &player, user, &profile, member).await,
         None => None,
