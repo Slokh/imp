@@ -14,6 +14,7 @@ mod math;
 mod memory;
 mod menu;
 mod mercator;
+mod mesh;
 mod postgres;
 mod reader;
 mod render;

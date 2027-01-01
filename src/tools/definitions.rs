@@ -697,12 +697,13 @@ pub(super) fn definitions() -> Vec<(&'static str, &'static str, Value)> {
             "attach_file",
             "Attach a workspace file (an image, chart, CSV or document you made) to your reply. Images from generate_image are attached already. \
              An .svg file is drawn and attached as a PNG, so write charts, stat cards and recaps as SVG; it may link workspace images by path. \
-             An image too big for Discord is sent as a smaller JPEG.",
+             An image too big for Discord is sent as a smaller JPEG. A .glb model given height_mm is attached as an STL to print.",
             json!({
                 "type": "object",
                 "properties": {
                     "path": { "type": "string", "description": "Absolute path, or relative to the workspace." },
                     "name": { "type": "string", "description": "File name shown in Discord." },
+                    "height_mm": { "type": "number", "minimum": 1, "maximum": 1000, "description": "How tall a .glb model prints." },
                     "spoiler": { "type": "boolean", "description": "Hide it behind a spoiler cover until tapped: game or show spoilers, quiz answers, anything the asker wants hidden." },
                 },
                 "required": ["path"],

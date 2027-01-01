@@ -219,6 +219,12 @@ pub(super) async fn attach(turn: &Turn, input: &Value) -> Result<Value, String> 
         bytes = svg_png(turn, &full_path(turn, path), bytes).await?;
         name = format!("{}.png", name.strip_suffix(".svg").or_else(|| name.strip_suffix(".SVG")).unwrap_or(&name));
     }
+    let mut size_mm = None;
+    if let Some(height) = input["height_mm"].as_f64() {
+        let made = nanocode_executor::spawn_blocking(move || crate::mesh::stl(&bytes, height as f32)).await.map_err(|error| error.to_string())??;
+        (bytes, size_mm) = (made.bytes, Some(made.size.map(|side| (f64::from(side) * 10.0).round() / 10.0)));
+        name = format!("{}.stl", name.rsplit_once('.').map_or(name.as_str(), |(stem, _)| stem));
+    }
     // Discord refuses bot uploads over 20 MiB: an image that big goes out as a smaller JPEG.
     if bytes.len() > UPLOAD_BYTES && image_type(&bytes).is_some_and(|kind| kind != "image/gif") {
         let original = bytes.len();
@@ -240,7 +246,11 @@ pub(super) async fn attach(turn: &Turn, input: &Value) -> Result<Value, String> 
         return Ok(json!({ "attached": same.name, "bytes": size, "note": "Already attached to this reply; a later generate_image won't replace it" }));
     }
     files.push(File { bytes, name: name.clone(), spoiler });
-    Ok(json!({ "attached": name, "bytes": size }))
+    let mut result = json!({ "attached": name, "bytes": size });
+    if let Some(size_mm) = size_mm {
+        result["size_mm"] = json!(size_mm);
+    }
+    Ok(result)
 }
 
 /// Draws a workspace SVG as a PNG, with the workspace images it links (relative to the SVG).
