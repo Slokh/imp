@@ -105,7 +105,11 @@ async fn verify_spend(db: &Db) {
     }
     save(&Spend::new(db, &turn("priced", "g3")), "", Kind::Image, Usage::default(), Cost::Unknown).await;
     let cost = db.turn_cost("g3", "c", "priced").await.unwrap().unwrap();
-    assert_eq!(cost, serde_json::json!({ "usd": 0.05, "unknown": 1, "kinds": { "reply": 0.05, "image": 0.0 } }));
+    let parts = serde_json::json!([
+        { "kind": "reply", "model": "m", "calls": 2, "usd": 0.05, "input": 200, "cached": 80, "output": 20 },
+        { "kind": "image", "model": "m", "calls": 1, "usd": 0.0 },
+    ]);
+    assert_eq!(cost, serde_json::json!({ "usd": 0.05, "unknown": 1, "parts": parts }));
     for (guild, channel, request) in [("g1", "c", "priced"), ("g3", "elsewhere", "priced"), ("g3", "c", "free")] {
         assert_eq!(db.turn_cost(guild, channel, request).await.unwrap(), None);
     }

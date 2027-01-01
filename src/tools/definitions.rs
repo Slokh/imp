@@ -105,7 +105,7 @@ pub(super) fn output_schema(name: &str) -> Value {
             "request": { "type": "string" }, "turn": { "type": ["object", "null"] }, "replies": { "type": "array" },
             "session": { "type": ["string", "null"] }, "transcript": { "type": "array" }, "log": { "type": "array" },
             "cost": { "type": ["object", "null"], "properties": {
-                "usd": { "type": "number" }, "kinds": { "type": "object" }, "unknown": { "type": "integer" },
+                "usd": { "type": "number" }, "parts": { "type": "array", "items": { "type": "object" } }, "unknown": { "type": "integer" },
             } },
         } }),
         "discord_sql" => {
@@ -508,7 +508,8 @@ pub(super) fn definitions() -> Vec<(&'static str, &'static str, Value)> {
              the transcript of that turn (your thinking, the tools you called with their inputs, and what they returned) and your log lines that name it. \
              Use it when someone asks why you did something, says you got something wrong, posted twice, ignored them or failed, or asks you to debug yourself. \
              Give the message they mean (theirs, or your reply to it). Then explain plainly what happened, and call report_issue when it is a bug in you. \
-             When someone asks what an answer cost, set cost: you get only the dollars, in all and by kind, and how many calls have no known price. \
+             When someone asks what an answer cost, or why, set cost: you get the dollars, how many calls have no known price, and the parts: for each kind and model, \
+             its calls, dollars and tokens (input counts the cached ones, output counts thinking). Each round of tools is another reply call that reads the whole conversation again. \
              A null cost means nothing was paid for that message alone, such as a follow-up you read while already answering.",
             json!({
                 "type": "object",
