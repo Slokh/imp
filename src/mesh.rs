@@ -1,96 +1,11 @@
-//! Makes 3D models to print from a text prompt, with Tripo through fal's queue. fal answers with a
-//! GLB, which slicers don't take and which has no real size, so it is turned into an STL here:
-//! in millimeters, upright, standing on the plate.
+//! Turns a GLB, which 3D model generators answer with, into an STL for a printer. Slicers don't take
+//! a GLB, and it has no real size: the STL is in millimeters, upright, standing on the plate.
 
-use std::time::{Duration, Instant};
-
-use nanocode_http::Client;
 use serde_json::{Value, json};
 
-use crate::{
-    llm::Usage,
-    spend::{Call, Cost, FAL, Failed, Kind, Spend, exchange},
-};
-
-const QUEUE: &str = "https://queue.fal.run/";
-const MODEL: &str = "tripo3d/h3.1/text-to-3d";
-/// fal's list price without textures; its answers don't say what they charged.
-const USD: f64 = 0.10;
-/// Finer than a printer's nozzle shows, and an STL of 7.5 MB, well under what Discord takes.
-const FACES: usize = 150_000;
-const CALL: Duration = Duration::from_secs(30);
-const POLL: Duration = Duration::from_secs(4);
-const LIMIT: Duration = Duration::from_secs(6 * 60);
-/// More than FACES asks for. It also bounds the work a malformed file can cause.
+/// Finer than a print shows, and an STL of 17.5 MB, which Discord still takes. It also bounds the work a malformed file can cause.
 const MAX_TRIANGLES: usize = 350_000;
 const MAX_NODES: usize = 10_000;
-
-pub struct Models {
-    client: Client,
-    key: String,
-}
-
-/// Where a made model and a picture of it can be downloaded.
-pub struct Made {
-    pub mesh: String,
-    pub preview: Option<String>,
-    pub usd: f64,
-}
-
-impl Models {
-    pub fn new(key: String) -> Result<Self, String> {
-        Ok(Self { client: Client::builder().build().map_err(|error| error.to_string())?, key })
-    }
-
-    async fn call(&self, request: nanocode_http::RequestBuilder) -> Result<Value, Failed> {
-        let (status, text) = exchange(request.header("authorization", format!("Key {}", self.key)), CALL).await?;
-        if !(200..300).contains(&status) {
-            return Err(Failed::unpaid(format!("HTTP {status}: {}", text.chars().take(300).collect::<String>())));
-        }
-        serde_json::from_str(&text).map_err(Failed::unsure)
-    }
-
-    pub async fn generate(&self, prompt: &str, spend: &Spend) -> Result<Made, String> {
-        let made = self.run(prompt).await;
-        let cost = match &made {
-            Ok(_) => Cost::Listed(USD),
-            Err(failed) if failed.unsure => Cost::Unknown,
-            Err(failed) => return Err(failed.message.clone()),
-        };
-        spend.record(Call { id: None, kind: Kind::Model3d, provider: FAL, model: MODEL, usage: Usage::default(), cost }).await;
-        made.map_err(|failed| failed.message)
-    }
-
-    async fn run(&self, prompt: &str) -> Result<Made, Failed> {
-        let body = json!({ "prompt": prompt, "texture": false, "pbr": false, "face_limit": FACES });
-        let queued = self.call(self.client.post(format!("{QUEUE}{MODEL}")).json(&body)).await?;
-        let (status, response) = (queue_url(&queued, "status_url")?, queue_url(&queued, "response_url")?);
-        let started = Instant::now();
-        loop {
-            nanocode_executor::sleep(POLL).await;
-            // A status call that fails is asked again: the model is being made, and paid for, either way.
-            if let Ok(state) = self.call(self.client.get(status)).await
-                && state["status"] == "COMPLETED"
-            {
-                if let Some(error) = state["error"].as_str() {
-                    return Err(Failed::unpaid(error));
-                }
-                break;
-            }
-            if started.elapsed() > LIMIT {
-                return Err(Failed::unsure(format!("it wasn't done after {} minutes", LIMIT.as_secs() / 60)));
-            }
-        }
-        let result = self.call(self.client.get(response)).await?;
-        let mesh = result["model_mesh"]["url"].as_str().ok_or_else(|| Failed::unsure("fal answered without a model"))?;
-        Ok(Made { mesh: mesh.to_owned(), preview: result["rendered_image"]["url"].as_str().map(str::to_owned), usd: USD })
-    }
-}
-
-/// A link fal's queue gave, only when it is on the queue: the key goes with it.
-fn queue_url<'a>(queued: &'a Value, field: &str) -> Result<&'a str, Failed> {
-    queued[field].as_str().filter(|url| url.starts_with(QUEUE)).ok_or_else(|| Failed::unsure(format!("fal answered without a {field}")))
-}
 
 type Point = [f32; 3];
 /// Columns first, as glTF writes them.
@@ -351,25 +266,5 @@ mod tests {
         assert!(stl(&glb(json!({ "scale": [1, 0, 1] }), json!({})), 80.0).is_err(), "flat");
         let beyond = json!({ "accessors": [{ "bufferView": 0, "componentType": 5126, "count": 2 }, { "bufferView": 1, "componentType": 5123, "count": 12 }] });
         assert!(stl(&glb(json!({}), beyond), 80.0).is_err(), "indices past the points");
-    }
-
-    #[test]
-    fn the_key_only_goes_to_the_queue() {
-        let queued = json!({ "status_url": "https://queue.fal.run/tripo3d/h3.1/requests/1/status", "response_url": "https://example.com/" });
-        assert!(queue_url(&queued, "status_url").is_ok());
-        assert!(queue_url(&queued, "response_url").is_err());
-    }
-
-    /// Makes one model, for about $0.10: FAL_KEY=<key> cargo test live_model -- --ignored
-    #[test]
-    #[ignore = "network, paid"]
-    fn live_model() {
-        let Ok(key) = std::env::var("FAL_KEY") else { return };
-        let runtime = nanocode_executor::Builder::new_current_thread().enable_all().build().unwrap();
-        runtime.block_on(async {
-            let made = Models::new(key).unwrap().run("a small round teapot with a short spout").await.map_err(|failed| failed.message).unwrap();
-            let made = stl(&crate::fetch::fetch(&made.mesh).await.unwrap().bytes, 100.0).unwrap();
-            assert!((made.size[2] - 100.0).abs() < 0.01 && made.bytes.len() < 19 << 20);
-        });
     }
 }

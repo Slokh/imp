@@ -351,7 +351,11 @@ const TOOLS = [
   ['poll us', () => ['discord_poll', { question: 'Dinner?', answers: ['Tacos', 'Pizza'], hours: 1, plan: true }]],
   ['which events', () => ['discord_event', { action: 'list' }]],
   ['who is going', () => ['discord_event', { action: 'interested', event_id: '7001' }]],
+  ['cost of', (said) => ['imp_debug', { message: /cost of (\d+)/.exec(said)[1], cost: true }]],
   ['debug', (said) => ['imp_debug', { message: /debug (\d+)/.exec(said)[1] }]],
+  ['quiet wish', () => ['report_issue', { text: 'someone wants quiet things', unasked: true, new: true }]],
+  ['loud wish', () => ['report_issue', { text: 'someone wants loud things', unasked: true, new: true }]],
+  ['known wishes', () => ['report_issue', { text: 'another', unasked: true }]],
   ['set a reminder', () => ['schedule', { action: 'create', at: soon(1_000), prompt: '<@102> stretch', post: true }]],
 ]
 const WORDS = [
@@ -365,10 +369,9 @@ const WORDS = [
 function acts(asked) {
   if (asked.includes('tool_result')) return { reply: 'Made it.' }
   const said = asked.slice(asked.lastIndexOf('<message '))
-  const words = WORDS.find(([has]) => said.includes(has))
-  if (words) return { reply: words[1] }
   const tool = TOOLS.find(([has]) => said.includes(has))
-  return tool ? { tool: tool[1](said) } : { reply: 'Hi.' }
+  if (tool) return { tool: tool[1](said) }
+  return { reply: WORDS.find(([has]) => said.includes(has))?.[1] ?? 'Hi.' }
 }
 function claude(response, request) {
   if (mode !== 'all') asks.push(request)
@@ -491,6 +494,16 @@ async function buttons(dispatch) {
   const debugged = await told(alex, '<@900> debug 3900')
   check('debugging a message shows nobody what was asked about it in private', debugged.includes('transcript') && !/quiet question|action\./.test(debugged))
   check('and shows what imp did for a message sent to it', /transcript.*hello.*Hi\./.test(await told(alex, '<@900> debug 3001')))
+
+  const cost = await told(alex, '<@900> cost of 3001')
+  check('it says what an answer cost, and only that', /kinds.*reply.*usd/.test(cost) && !cost.includes('transcript'))
+  check('and nothing for a message nobody but the asker knows was asked about', /cost\W+null/.test(await told(alex, '<@900> cost of 3900')))
+
+  await fill(sam, 'ask:3900', { question: words('my quiet wish'), private: { type: 23, value: true } })
+  await until(() => deferred.length === 5, 20_000)
+  await say(alex, '<@900> loud wish')
+  const wishes = await told(alex, '<@900> known wishes')
+  check('a report made in private is not shown to anyone else', wishes.includes('loud things') && !wishes.includes('quiet things'))
 
   const failed = await say(alex, '<@900> fail')
   check('a failure offers another try', labels(failed) === 'Try again,Delete')
@@ -773,20 +786,22 @@ async function activity(dispatch) {
     (await previewShare(await joined('i-other-player'))).status === 403 &&
     (await previewShare(await joined('i-wrong-server'))).status === 403 &&
     (await previewShare(await joined('i-readonly'))).status === 403)
-  const postShare = (channel, message) => request('/api/share', {
-    origin: discord, value: { action: 'post', token: shareToken, channel, message, nonce: 's'.repeat(22) },
+  const poster = Buffer.concat([Buffer.from([0xff, 0xd8, 0xff]), Buffer.alloc(300_000)]).toString('base64url')
+  const postShare = (channel, message, picture = poster) => request('/api/share', {
+    origin: discord, value: { action: 'post', token: shareToken, channel, message, nonce: 's'.repeat(22), poster: picture },
   })
-  check('a caller cannot redirect the share or post an oversized recap',
-    (await postShare('12', { detail: 'A score', version: 1 })).status === 403 && (await postShare('10', { detail: 'x'.repeat(401), version: 1 })).status === 400 && sent.length === beforeShare)
+  check('a caller cannot redirect the share, post an oversized recap or attach anything but a JPEG',
+    (await postShare('12', { detail: 'A score', version: 1 })).status === 403 && (await postShare('10', { detail: 'x'.repeat(401), version: 1 })).status === 400 &&
+    (await postShare('10', proposal, png)).status === 400 && sent.length === beforeShare)
   const posted = await postShare('10', proposal)
   const card = sent.at(-1)
-  const [title, headline, detail, gallery, byline, buttons] = card.components?.[0]?.components || []
+  const [gallery, detail, byline, buttons] = card.components?.[0]?.components || []
   const [sharedPlay, sharedBrowser] = buttons?.components || []
-  check('one confirmed share posts a native result card to the current channel without pings',
+  check('one confirmed share posts the poster as a card to the current channel without pings',
     posted.status === 200 && JSON.parse(posted.data).shared && sent.length === beforeShare + 1 &&
     byId.get(card.id)?.channel_id === '10' && (card.flags & 32768) === 32768 && card.components[0].type === 17 && card.components[0].accent_color === 0xc8452f && !card.content &&
-    title?.content === '**TOY Box**' && headline?.content === '# 16 moves' && detail?.content === '6 moves to spare' &&
-    gallery?.items[0].media.url === web + root + 'v/1/art.png' && byline?.content === '-# Shared by <@102>' &&
+    detail?.content === '6 moves to spare' &&
+    gallery?.items[0].media.url === 'attachment://card.jpg' && gallery.items[0].description === 'TOY Box: 16 moves' && byline?.content === '-# Shared by <@102>' &&
     card.allowed_mentions.parse.length === 0 && card.enforce_nonce === true &&
     sharedPlay?.label === 'Open' && sharedPlay.custom_id === play.custom_id && sharedBrowser?.label === 'Browser' && sharedBrowser.url === url.href)
   check('repeat taps are rate limited', (await postShare('10', { detail: 'Repeat', version: 1 })).status === 429 && sent.length === beforeShare + 1)
@@ -1366,13 +1381,15 @@ async function isolation(dispatch) {
     ['discord_message', { action: 'forward', message_id: link }], ['discord_message', { action: 'delete', message_id: 'https://discord.com/channels/2/20/' + theirs.memory.posts.at(-1).id }],
     ['discord_attachment', { message_id: theirs.chat.id }], ['discord_react', { emoji: '🎲', message_id: link }], ['discord_poll', { channel: '20', question: 'Dinner?', answers: ['Tacos', 'Pizza'], hours: 1 }],
     ['discord_sql', { query: "SELECT * FROM messages WHERE channel_id = '20'" }], ['discord_sql', { query: "SELECT set_config('imp.guild', '2', true), content FROM messages" }],
-    ['imp_debug', { message: 'https://discord.com/channels/2/20/' + theirs.memory.id }], ['time_zone', { action: 'get', person: '103' }],
+    ['imp_debug', { message: 'https://discord.com/channels/2/20/' + theirs.memory.id }],
+    ['imp_debug', { message: 'https://discord.com/channels/2/20/' + theirs.memory.id, cost: true }], ['time_zone', { action: 'get', person: '103' }],
     ['server_memory', { action: 'forget', id: memory }], ['schedule', { action: 'cancel', id: schedule }], ['schedule', { action: 'create', channel: '20', at: tomorrow, prompt: 'hello' }],
     ['report_issue', { id: report, text: 'heron' }],
     ['server_store', { action: 'delete', key: 'scores' }], ['server_memory', { action: 'nickname', nicknames: [] }], ['time_zone', { action: 'clear' }],
   ]) {
     const did = await use('10', tool, input)
     check(tool + ' cannot reach the other server', !did.all.includes('walrus'))
+    if (input.cost) check('nor learn what an answer there cost', !did.result.includes('usd'))
   }
   check('nor did anything get there', asks.slice(from).every((ask) => !JSON.stringify(ask).includes('walrus')) &&
     sent.slice(posted).every((payload) => payload.channel_id === '10') && !deleted.length)

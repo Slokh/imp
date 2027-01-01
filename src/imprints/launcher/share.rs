@@ -1,5 +1,7 @@
 //! Only the trusted launcher gets a chat share token. The Imprint itself can only ask to show a preview.
 
+use std::time::Duration;
+
 use nanocode_executor::timeout;
 use nanocode_http::{
     StatusCode as Status,
@@ -11,14 +13,18 @@ use serde_json::{Value, json};
 use super::{
     TIMEOUT,
     card::{Card, Fields},
-    failure, imprint_id, json_reply, opaque, playable, read_json,
+    failure, imprint_id, json_reply, opaque, playable, read_json_within,
 };
 use crate::{
     agent::now,
     app::App,
-    discord::Id,
-    imprints::{GRANT_SECONDS, Imprints},
+    discord::{Id, rest::File},
+    imprints::{GRANT_SECONDS, Imprints, metadata},
 };
+
+/// Room for a poster in base64 beside the words, and time to send it from a phone.
+const BODY_MAX: usize = 1100 * 1024;
+const BODY_TIME: Duration = Duration::from_secs(10);
 
 const CONTEXT: &str = "imp activity share v1";
 
@@ -41,7 +47,7 @@ fn verify<'a>(imprints: &Imprints, value: &'a str, now: i64) -> Option<(&'a str,
 #[serde(tag = "action", rename_all = "lowercase", deny_unknown_fields)]
 enum Share {
     Preview { token: String, message: Fields },
-    Post { token: String, channel: String, message: Fields, nonce: String },
+    Post { token: String, channel: String, message: Fields, nonce: String, poster: String },
 }
 
 /// Resolve the destination from Discord, never from a channel selected by a published page.
@@ -59,7 +65,7 @@ pub(super) fn destination(activity: &Value, application: Id, guild: Id, user: Id
 }
 
 pub(super) async fn request(app: &App, imprints: &Imprints, application: Id, body: Incoming) -> Result<Reply, String> {
-    let share: Share = match read_json(body).await {
+    let share: Share = match read_json_within(body, BODY_MAX, BODY_TIME).await {
         Ok(share) => share,
         Err(status) => return Ok(failure(status, "Invalid share request.")),
     };
@@ -89,7 +95,7 @@ pub(super) async fn request(app: &App, imprints: &Imprints, application: Id, bod
     }) else {
         return Ok(failure(Status::FORBIDDEN, "Can't post in this channel."));
     };
-    let (confirmed, nonce, message) = match share {
+    let (confirmed, nonce, message, poster) = match share {
         Share::Preview { message, .. } => {
             let card = match Card::read(app.db(), &imprint, message).await {
                 Ok(card) => card,
@@ -100,7 +106,7 @@ pub(super) async fn request(app: &App, imprints: &Imprints, application: Id, bod
             preview["channelName"] = json!(channel_name);
             return Ok(json_reply(&preview));
         }
-        Share::Post { channel, nonce, message, .. } => (channel, nonce, message),
+        Share::Post { channel, nonce, message, poster, .. } => (channel, nonce, message, poster),
     };
     if confirmed.parse::<Id>().ok() != Some(channel) {
         return Ok(failure(Status::FORBIDDEN, "The Activity channel changed. Preview the share again."));
@@ -112,6 +118,9 @@ pub(super) async fn request(app: &App, imprints: &Imprints, application: Id, bod
         Ok(card) => card,
         Err(status) => return Ok(failure(status, "Use a short headline, detail, and an optional published image.")),
     };
+    let Some(bytes) = metadata::poster(&poster) else {
+        return Ok(failure(Status::BAD_REQUEST, "Couldn't read the card's picture."));
+    };
     let Ok(Ok(member)) = timeout(TIMEOUT, app.rest.member(guild, user)).await else {
         return Ok(failure(Status::FORBIDDEN, "Can't post for this player."));
     };
@@ -121,8 +130,9 @@ pub(super) async fn request(app: &App, imprints: &Imprints, application: Id, bod
     if !app.allow_share(guild, user, at) {
         return Ok(failure(Status::TOO_MANY_REQUESTS, "Wait a moment before sharing again."));
     }
-    let payload = card.discord(&imprint, Some(user), &nonce);
-    if !matches!(timeout(TIMEOUT, app.rest.send(channel, &payload, &[])).await, Ok(Ok(_))) {
+    let poster = File { bytes, name: "card.jpg".into(), spoiler: false };
+    let payload = card.discord(&imprint, user, &nonce, &poster);
+    if !matches!(timeout(TIMEOUT, app.rest.send(channel, &payload, &[poster])).await, Ok(Ok(_))) {
         return Ok(failure(Status::BAD_GATEWAY, "Couldn't confirm that Discord posted the card. Check the channel before trying again."));
     }
     Ok(json_reply(&json!({ "shared": true })))

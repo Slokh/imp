@@ -31,7 +31,6 @@ pub struct App {
     launches: Mutex<HashMap<(Id, Id), Launch>>,
     shares: Mutex<HashMap<(Id, Id), i64>>,
     pub images: Option<crate::image::Images>,
-    pub models: OnceLock<crate::model3d::Models>,
     /// Paid outside APIs, when the maintainer connected Mercator (mercator.rs).
     pub mercator: OnceLock<crate::mercator::Mercator>,
     /// The bot's own emojis (usable in any server), loaded on READY.
@@ -118,7 +117,6 @@ impl App {
             bot_emojis: Mutex::new(Vec::new()),
             gateway,
             images,
-            models: OnceLock::new(),
             mercator: OnceLock::new(),
             imprints: OnceLock::new(),
             launches: Mutex::default(),

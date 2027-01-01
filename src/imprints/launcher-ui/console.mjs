@@ -2,12 +2,12 @@ const DAY = 24 * 60 * 60 * 1000;
 const ORDER = ['waiting', 'approved', 'suspended', 'removed'];
 const TONE = { waiting: 'accent', approved: 'success', suspended: 'danger' };
 const KIND = { reply: 'Replies', compaction: 'Summing up long reply chains', web_search: 'Web search', read_page: 'Reading pages', history: 'Reading chat history', image: 'Images',
-  model_3d: '3D models', mercator: 'Paid data (Mercator)' };
+  mercator: 'Paid data (Mercator)' };
 const ACTIVITY = { message: 'Messages to imp', again: 'Try again', ask: 'Ask imp', change: 'Changing an event or schedule', schedule: 'Schedules and watches',
   imprint: 'Making and updating Imprints', none: 'Not tied to a reply' };
 const BASIS = { charged: 'The provider said', list: 'Tokens at list price', quote: 'Mercator’s quote', unknown: 'Unknown' };
-const PROVIDER = { anthropic: 'Anthropic', fal: 'fal', google: 'Google', mercator: 'Mercator', openai: 'OpenAI', openrouter: 'OpenRouter' };
-const UNREAD = { anthropic: 'its bill needs an admin key', fal: 'its answers don’t say what they charged', google: 'its bill needs access to Cloud Billing', openai: 'its bill needs an admin key' };
+const PROVIDER = { anthropic: 'Anthropic', google: 'Google', mercator: 'Mercator', openai: 'OpenAI', openrouter: 'OpenRouter' };
+const UNREAD = { anthropic: 'its bill needs an admin key', google: 'its bill needs access to Cloud Billing', openai: 'its bill needs an admin key' };
 const error = document.getElementById('error');
 const range = document.getElementById('range');
 

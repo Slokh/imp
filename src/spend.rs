@@ -15,7 +15,6 @@ use crate::{
 pub const DAY: i64 = 24 * 3_600_000;
 
 pub const ANTHROPIC: &str = "anthropic";
-pub const FAL: &str = "fal";
 pub const GOOGLE: &str = "google";
 pub const MERCATOR: &str = "mercator";
 pub const OPENAI: &str = "openai";
@@ -32,7 +31,6 @@ pub enum Kind {
     /// discord_ask's readers.
     History,
     Image,
-    Model3d,
     Mercator,
 }
 
@@ -45,7 +43,6 @@ impl Kind {
             Self::ReadPage => "read_page",
             Self::History => "history",
             Self::Image => "image",
-            Self::Model3d => "model_3d",
             Self::Mercator => "mercator",
         }
     }
@@ -108,6 +105,7 @@ pub struct Spend {
     pub guild: String,
     pub channel: String,
     pub thread: String,
+    /// The turn's whole id, which says when it was asked in private (menu.rs).
     pub request: String,
 }
 

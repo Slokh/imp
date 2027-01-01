@@ -1,3 +1,5 @@
+import { drawPoster, encodePoster } from '/poster.mjs';
+
 const button = document.getElementById('sign-in');
 const status = document.getElementById('status');
 const frame = document.getElementById('imprint');
@@ -5,7 +7,7 @@ const activity = document.getElementById('activity');
 const dock = document.getElementById('dock');
 const home = document.getElementById('home');
 const launcher = document.getElementById('launcher');
-const preview = document.getElementById('share-preview');
+const preview = document.getElementById('share');
 let launch;
 let sharing = false;
 let place;
@@ -38,7 +40,7 @@ function face(url, name) {
   return mark;
 }
 
-// An Imprint's look colors its tile, the sheet it opens into and its share card, and the frame around it if it chose one.
+// An Imprint's look colors its tile, the sheet it opens into and the frame around it if it chose one.
 function dress(element, look) {
   for (const key of ['paper', 'ink']) {
     if (look) element.style.setProperty('--' + key, look[key]);
@@ -124,14 +126,14 @@ window.addEventListener('message', async event => {
     try {
       const token = current.shareToken;
       const card = await api('share', { action: 'preview', token, message });
-      if (launch !== current || !await confirmShare(card) || launch !== current) {
-        port.postMessage({ shared: false });
-        return;
-      }
-      const result = await api('share', {
-        action: 'post', token, channel: card.channel, message, nonce: fresh().slice(0, 22),
+      const poster = await drawPoster(card, await artwork(event.data.art) ?? await artwork(card.image.path));
+      if (launch !== current) return port.postMessage({ shared: false });
+      const nonce = fresh().slice(0, 22);
+      const shared = await confirmShare(card, poster, async () => {
+        if (launch !== current) throw new Error('This Imprint was closed.');
+        await api('share', { action: 'post', token, channel: card.channel, message, nonce, poster: await encodePoster(poster) });
       });
-      port.postMessage({ shared: result?.shared === true });
+      port.postMessage({ shared });
     } finally {
       sharing = false;
     }
@@ -170,30 +172,55 @@ async function api(path, body) {
   return result.json();
 }
 
-function confirmShare({ title, channelName, headline, detail, image, look }) {
-  dress(preview, look);
-  document.getElementById('share-title').textContent = title;
-  document.getElementById('share-channel').textContent = 'Post to #' + channelName;
-  for (const [id, value] of [['share-headline', headline], ['share-message', detail]]) {
-    const element = document.getElementById(id);
-    element.textContent = value ?? '';
-    element.hidden = !value;
-  }
-  const artwork = document.getElementById('share-image');
-  artwork.alt = image.alt;
-  artwork.src = image.path;
+/// A picture from the page or a published file, or nothing when it can't be read.
+async function artwork(source) {
+  try {
+    if (source instanceof Blob) return await createImageBitmap(source);
+    if (typeof source !== 'string') return;
+    const reply = await fetch(source);
+    if (reply.ok) return await createImageBitmap(await reply.blob());
+  } catch { /* The card is drawn without it. */ }
+}
+
+/// Shows the card and posts it when the player says so. A post that fails can be tried again. True once posted.
+function confirmShare({ title, channelName, headline, detail }, poster, send) {
+  const [picture, about, said, cancel, post] = ['poster', 'message', 'status', 'cancel', 'post'].map(id => document.getElementById('share-' + id));
+  document.getElementById('share-channel').textContent = 'Share to #' + channelName;
+  picture.setAttribute('aria-label', headline ? title + ': ' + headline : title);
+  picture.replaceChildren(poster);
+  about.textContent = detail ?? '';
+  about.hidden = !detail;
+  said.hidden = true;
+  post.textContent = 'Post';
+  cancel.disabled = post.disabled = false;
   return new Promise(resolve => {
-    const cancel = document.getElementById('share-cancel');
-    const post = document.getElementById('share-post');
-    preview.returnValue = '';
-    cancel.onclick = () => preview.close();
-    post.onclick = () => preview.close('post');
-    preview.showModal();
+    let busy = false;
+    let shared = false;
     const expired = setTimeout(() => preview.close(), 100_000);
+    cancel.onclick = () => preview.close();
+    preview.oncancel = event => { if (busy) event.preventDefault(); };
+    post.onclick = async () => {
+      busy = cancel.disabled = post.disabled = true;
+      said.hidden = true;
+      post.textContent = 'Posting…';
+      try {
+        await send();
+        shared = true;
+        post.textContent = 'Posted';
+        setTimeout(() => preview.close(), 900);
+      } catch (error) {
+        said.textContent = error.message || 'Could not share in Discord.';
+        said.hidden = false;
+        post.textContent = 'Try again';
+        cancel.disabled = post.disabled = false;
+      }
+      busy = false;
+    };
     preview.addEventListener('close', () => {
       clearTimeout(expired);
-      resolve(preview.returnValue === 'post');
+      resolve(shared);
     }, { once: true });
+    preview.showModal();
   });
 }
 

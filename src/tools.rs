@@ -28,7 +28,6 @@ pub fn all(app: &Arc<App>) -> Vec<HostTool> {
     definitions()
         .into_iter()
         .filter(|(name, _, _)| *name != "generate_image" || app.images.is_some())
-        .filter(|(name, _, _)| *name != "generate_model" || app.models.get().is_some())
         .filter(|(name, _, _)| *name != "mercator" || app.mercator.get().is_some())
         .filter(|(name, _, _)| {
             !matches!(*name, "publish" | "imprint_guide" | "imprint_list" | "imprint_state" | "imprint_checkout" | "imprint_errors")
@@ -85,6 +84,9 @@ fn output_schema(name: &str) -> Value {
         "imp_debug" => json!({ "type": "object", "properties": {
             "request": { "type": "string" }, "turn": { "type": ["object", "null"] }, "replies": { "type": "array" },
             "session": { "type": ["string", "null"] }, "transcript": { "type": "array" }, "log": { "type": "array" },
+            "cost": { "type": ["object", "null"], "properties": {
+                "usd": { "type": "number" }, "kinds": { "type": "object" }, "unknown": { "type": "integer" },
+            } },
         } }),
         "discord_sql" => {
             json!({ "type": "object", "properties": { "rows": { "type": "array", "items": { "type": "object" } }, "truncated": { "type": "boolean" } } })
@@ -96,13 +98,6 @@ fn output_schema(name: &str) -> Value {
         "generate_image" => {
             json!({ "type": "object", "properties": { "path": { "type": "string" }, "attached": { "type": "string" }, "replaced": { "type": "string", "description": "The earlier image this one took the place of in the reply." }, "cost_usd": { "type": "number", "description": "What the image cost, when known." } } })
         }
-        "generate_model" => json!({ "type": "object", "properties": {
-            "attached": { "type": "array", "items": { "type": "string" } },
-            "path": { "type": "string" },
-            "preview": { "type": "string", "description": "Workspace path of a picture of it." },
-            "size_mm": { "type": "array", "items": { "type": "number" }, "description": "Width, depth and height." },
-            "cost_usd": { "type": "number" },
-        } }),
         "discord_react" => json!({ "type": "object", "properties": { "reacted": { "type": "boolean" } } }),
         "discord_poll" => json!({ "type": "object", "properties": {
             "message_id": { "type": "string" },
@@ -372,21 +367,6 @@ fn definitions() -> Vec<(&'static str, &'static str, Value)> {
             }),
         ),
         (
-            "generate_model",
-            "Make a 3D model to print from a text prompt, and attach it to your reply as an STL with a picture of it (no attach_file needed). It takes a few minutes, so make one per request. \
-             It suits original figures, ornaments and other sculpted shapes; for a well-known character, find and link an existing model with web_search instead. \
-             Describe one solid object: its shape, pose and parts, thick enough to print, with a flat base or feet to stand on. Say its size in your reply, and that it is untested and may need supports.",
-            json!({
-                "type": "object",
-                "properties": {
-                    "prompt": { "type": "string", "maxLength": 1024 },
-                    "height_mm": { "type": "number", "minimum": 10, "maximum": 1000, "description": "How tall it stands (default 100). Keep it within their printer." },
-                    "name": { "type": "string", "description": "File name for the result, without an extension." },
-                },
-                "required": ["prompt"],
-            }),
-        ),
-        (
             "discord_react",
             "Add an emoji reaction to a message (default: the message you are answering). Give a message_id in the current channel, or a message link to another channel this channel can read.",
             json!({
@@ -507,10 +487,15 @@ fn definitions() -> Vec<(&'static str, &'static str, Value)> {
             "Look at what you actually did for one message, instead of guessing: your turn's status and error, every reply you posted to it (with files), \
              the transcript of that turn (your thinking, the tools you called with their inputs, and what they returned) and your log lines that name it. \
              Use it when someone asks why you did something, says you got something wrong, posted twice, ignored them or failed, or asks you to debug yourself. \
-             Give the message they mean (theirs, or your reply to it). Then explain plainly what happened, and call report_issue when it is a bug in you.",
+             Give the message they mean (theirs, or your reply to it). Then explain plainly what happened, and call report_issue when it is a bug in you. \
+             When someone asks what an answer cost, set cost: you get only the dollars, in all and by kind, and how many calls have no known price. \
+             A null cost means nothing was paid for that message alone, such as a follow-up you read while already answering.",
             json!({
                 "type": "object",
-                "properties": { "message": { "type": "string", "description": "A message_id or Discord message link." } },
+                "properties": {
+                    "message": { "type": "string", "description": "A message_id or Discord message link." },
+                    "cost": { "type": "boolean", "description": "Only what it cost, in USD." },
+                },
                 "required": ["message"],
             }),
         ),
@@ -693,12 +678,13 @@ fn definitions() -> Vec<(&'static str, &'static str, Value)> {
             "attach_file",
             "Attach a workspace file (an image, chart, CSV or document you made) to your reply. Images from generate_image are attached already. \
              An .svg file is drawn and attached as a PNG, so write charts, stat cards and recaps as SVG; it may link workspace images by path. \
-             An image too big for Discord is sent as a smaller JPEG.",
+             An image too big for Discord is sent as a smaller JPEG. A .glb model given height_mm is attached as an STL to print.",
             json!({
                 "type": "object",
                 "properties": {
                     "path": { "type": "string", "description": "Absolute path, or relative to the workspace." },
                     "name": { "type": "string", "description": "File name shown in Discord." },
+                    "height_mm": { "type": "number", "minimum": 1, "maximum": 1000, "description": "How tall a .glb model prints." },
                     "spoiler": { "type": "boolean", "description": "Hide it behind a spoiler cover until tapped: game or show spoilers, quiz answers, anything the asker wants hidden." },
                 },
                 "required": ["path"],
@@ -774,7 +760,6 @@ async fn dispatch(app: &App, turn: &Turn, name: &str, input: &Value) -> Result<V
         "discord_attachment" => attachment(app, turn, input).await,
         "discord_avatar" => avatar(app, turn, input).await,
         "generate_image" => image(app, turn, input).await,
-        "generate_model" => model(app, turn, input).await,
         "discord_react" => react(app, turn, input).await,
         "discord_poll" => poll(app, turn, input).await,
         "discord_event" => event(app, turn, input).await,
@@ -803,24 +788,30 @@ async fn dispatch(app: &App, turn: &Turn, name: &str, input: &Value) -> Result<V
     }
 }
 
-async fn search(app: &App, turn: &Turn, input: &Value) -> Result<Value, String> {
+/// The channels a search covers: the one named in channel, or all this one can read.
+fn searched(app: &App, turn: &Turn, input: &Value) -> Result<Readable, String> {
     let allowed = turn.searchable(app);
-    let channels = match string(input, "channel") {
+    match string(input, "channel") {
         Some(reference) => {
             let id = channel(app, turn, &allowed, reference)?;
-            allowed.narrow(id)
+            Ok(allowed.narrow(id))
         }
-        None => allowed,
-    };
-    let authors = match string(input, "author") {
-        Some(reference) => {
-            let found = app.cache().guild_of(turn.channel).map(|guild| guild.find_members(reference)).unwrap_or_default();
-            if found.is_empty() {
-                return Ok(json!({ "error": format!("No member matches {reference}") }));
-            }
-            Some(found)
-        }
-        None => None,
+        None => Ok(allowed),
+    }
+}
+
+/// The members a search's author may mean; None when it names none.
+fn authors(app: &App, turn: &Turn, input: &Value) -> Result<Option<Vec<String>>, String> {
+    let Some(reference) = string(input, "author") else { return Ok(None) };
+    let found = members(app, turn, reference);
+    if found.is_empty() { Err(format!("No member matches {reference}")) } else { Ok(Some(found)) }
+}
+
+async fn search(app: &App, turn: &Turn, input: &Value) -> Result<Value, String> {
+    let channels = searched(app, turn, input)?;
+    let authors = match authors(app, turn, input) {
+        Ok(authors) => authors,
+        Err(error) => return Ok(json!({ "error": error })),
     };
 
     let results = app
@@ -842,24 +833,8 @@ async fn search(app: &App, turn: &Turn, input: &Value) -> Result<Value, String> 
 
 async fn ask(app: &App, turn: &Turn, input: &Value) -> Result<Value, String> {
     let question = string(input, "question").ok_or("question is required")?;
-    let allowed = turn.searchable(app);
-    let channels = match string(input, "channel") {
-        Some(reference) => {
-            let id = channel(app, turn, &allowed, reference)?;
-            allowed.narrow(id)
-        }
-        None => allowed,
-    };
-    let authors = match string(input, "author") {
-        Some(reference) => {
-            let found = app.cache().guild_of(turn.channel).map(|guild| guild.find_members(reference)).unwrap_or_default();
-            if found.is_empty() {
-                return Err(format!("No member matches {reference}"));
-            }
-            Some(found)
-        }
-        None => None,
-    };
+    let channels = searched(app, turn, input)?;
+    let authors = authors(app, turn, input)?;
     let filter = SearchFilter {
         after: time(input, "after")?,
         author_ids: authors.as_deref(),
@@ -935,7 +910,7 @@ async fn read(app: &App, turn: &Turn, input: &Value) -> Result<Value, String> {
         db.recent_in(&allowed, &target_text, after, before, count).await?
     };
 
-    let name = app.cache().guild_of(target).and_then(|guild| guild.channel_name(target).map(str::to_owned));
+    let name = channel_name(app, target);
     let mut shown: Vec<Value> = messages.iter().map(|message| view(app, message, &message.content)).collect();
     // Reactions aren't archived: Discord counts them, for up to 100 messages at once.
     if input["reactions"].as_bool() == Some(true)
@@ -967,15 +942,7 @@ fn votes(reactions: &[twilight_model::channel::message::Reaction]) -> Value {
 async fn react(app: &App, turn: &Turn, input: &Value) -> Result<Value, String> {
     let emoji = string(input, "emoji").ok_or("emoji is required")?;
     let (channel, message) = match string(input, "message_id") {
-        Some(reference) => match link(reference) {
-            Some((channel, message)) => {
-                if channel != turn.channel && !turn.searchable(app).contains(&channel.to_string()) {
-                    return Err("That message is in a channel this channel can't read".into());
-                }
-                (channel, message)
-            }
-            None => (turn.channel, reference.parse::<Id>().map_err(|_| format!("Not a message id or link: {reference}"))?),
-        },
+        Some(reference) => here_or_linked(app, turn, reference)?,
         None if turn.request == 0 => return Err("This turn answers no message; give a message_id".into()),
         None => (turn.channel, turn.request),
     };
@@ -1009,10 +976,25 @@ async fn locate(app: &App, turn: &Turn, id: &str) -> Result<(Id, Id), String> {
             (stored.channel_id.parse().map_err(|_| "bad channel id")?, id.parse().map_err(|_| "bad message id")?)
         }
     };
+    readable(app, turn, channel)?;
+    Ok((channel, message))
+}
+
+/// A message by its id in this channel, or by a link to one this channel can read.
+fn here_or_linked(app: &App, turn: &Turn, reference: &str) -> Result<(Id, Id), String> {
+    let (channel, message) = match link(reference) {
+        Some(found) => found,
+        None => (turn.channel, reference.parse().map_err(|_| format!("Not a message id or link: {reference}"))?),
+    };
+    readable(app, turn, channel)?;
+    Ok((channel, message))
+}
+
+fn readable(app: &App, turn: &Turn, channel: Id) -> Result<(), String> {
     if channel != turn.channel && !turn.searchable(app).contains(&channel.to_string()) {
         return Err("That message is in a channel this channel can't read".into());
     }
-    Ok((channel, message))
+    Ok(())
 }
 
 const ATTACHMENT_BYTES: u64 = 25 << 20;
@@ -1036,19 +1018,13 @@ async fn attachment(app: &App, turn: &Turn, input: &Value) -> Result<Value, Stri
     Ok(json!({ "saved": saved }))
 }
 
+fn server(app: &App, turn: &Turn) -> Result<Id, String> {
+    Ok(app.cache().guild_of(turn.channel).ok_or("This channel is in no server")?.id)
+}
+
 async fn avatar(app: &App, turn: &Turn, input: &Value) -> Result<Value, String> {
-    let user = match string(input, "user") {
-        Some(reference) => {
-            let found = app.cache().guild_of(turn.channel).map(|guild| guild.find_members(reference)).unwrap_or_default();
-            match found.as_slice() {
-                [one] => one.clone(),
-                [] => return Err(format!("No member matches {reference}")),
-                _ => return Err(format!("More than one member matches {reference}; give their user_id")),
-            }
-        }
-        None => requester(app, turn).await.map(|message| message.author_id).ok_or("No one asked in this turn; name the person")?,
-    };
-    let guild = app.cache().guild_of(turn.channel).map(|guild| guild.id).ok_or("This channel is in no server")?;
+    let user = person(app, turn, string(input, "user")).await?;
+    let guild = server(app, turn)?;
     let id: Id = user.parse().map_err(|_| format!("Not a user id: {user}"))?;
     let member = app.rest.member(guild, id).await.map_err(|error| error.to_string())?;
     let url = crate::discord::cache::avatar_url(guild, &member).ok_or("Discord returned no user for that member")?;
@@ -1064,9 +1040,8 @@ async fn image(app: &App, turn: &Turn, input: &Value) -> Result<Value, String> {
     let prompt = string(input, "prompt").ok_or("prompt is required")?;
     let mut references = Vec::new();
     for path in input["images"].as_array().into_iter().flatten().filter_map(Value::as_str) {
-        let full = if path.starts_with('/') { path.to_owned() } else { format!("{}/{path}", turn.root.display()) };
-        let bytes = turn.workspace.read(full.as_bytes()).await?.ok_or(format!("No file at {path}"))?;
-        unprotected(app, turn, &full, &bytes).await?;
+        let bytes = workspace_file(turn, path).await?;
+        unprotected(app, turn, &full_path(turn, path), &bytes).await?;
         // Image models take PNG, JPEG and WebP; a GIF goes as its first frame.
         let reference = match image_type(&bytes).ok_or(format!("{path} is not a PNG, JPEG, GIF or WebP image"))? {
             "image/gif" => ("image/png", shrink(&bytes, 4096)?),
@@ -1099,38 +1074,6 @@ async fn image(app: &App, turn: &Turn, input: &Value) -> Result<Value, String> {
     if let Some(cost) = cost.usd() {
         result["cost_usd"] = json!((cost * 10_000.0).round() / 10_000.0);
     }
-    Ok(result)
-}
-
-async fn model(app: &App, turn: &Turn, input: &Value) -> Result<Value, String> {
-    let models = app.models.get().ok_or("3D models are not set up")?;
-    let prompt = string(input, "prompt").ok_or("prompt is required")?;
-    let height = input["height_mm"].as_f64().unwrap_or(100.0).clamp(10.0, 1000.0) as f32;
-    let made = models.generate(prompt, &turn.spend).await?;
-    let glb = crate::fetch::fetch(&made.mesh).await?.bytes;
-    let stl = nanocode_executor::spawn_blocking(move || crate::model3d::stl(&glb, height)).await.map_err(|error| error.to_string())??;
-    let stem = string(input, "name").map_or_else(|| format!("model-{}", crate::agent::now()), |name| name.replace(['/', '.'], "_"));
-    let mut files = vec![(format!("{stem}.stl"), stl.bytes)];
-    // The model is worth having without its picture.
-    if let Some(preview) = &made.preview
-        && let Ok(picture) = crate::fetch::fetch(preview).await
-        && let Some(kind) = image_type(&picture.bytes).and_then(|kind| kind.strip_prefix("image/"))
-        && picture.bytes.len() <= IMAGE_BYTES
-    {
-        files.push((format!("{stem}.{kind}"), picture.bytes));
-    }
-    let paths: Vec<String> = files.iter().map(|(name, _)| format!("{}/models/{name}", turn.root.display())).collect();
-    for (path, (_, bytes)) in paths.iter().zip(&files) {
-        turn.workspace.write(path.as_bytes(), bytes).await?;
-    }
-    let mut result = json!({
-        "attached": files.iter().map(|(name, _)| name).collect::<Vec<_>>(), "path": paths[0],
-        "size_mm": stl.size.map(|side| (f64::from(side) * 10.0).round() / 10.0), "cost_usd": made.usd,
-    });
-    if let Some(preview) = paths.get(1) {
-        result["preview"] = json!(preview);
-    }
-    turn.files.lock().expect("files lock").extend(files.into_iter().map(|(name, bytes)| File { bytes, name, spoiler: false }));
     Ok(result)
 }
 
@@ -1169,14 +1112,16 @@ async fn await_it(app: &App, turn: &Turn, poll: bool, id: &Value, channel: Id, a
     else {
         return;
     };
-    let author_id = match requester(app, turn).await {
-        Some(asker) => asker.author_id,
-        None => app.scheduled(&turn.session).map(|parent| parent.author_id).unwrap_or_default(),
-    };
+    let author_id = on_behalf(app, turn).await.unwrap_or_default();
     let awaited = crate::db::Awaited { id: id.to_owned(), poll, guild_id: guild.to_string(), channel_id: channel.to_string(), author_id, due_at, plan };
     if let Err(error) = app.db().save_awaited(&awaited).await {
         crate::log(json!({ "event": "awaited.unsaved", "id": id, "error": error }));
     }
+}
+
+/// One of the people Discord lists on a poll or event.
+fn listed(user: &Value) -> Value {
+    json!({ "user_id": user["id"], "name": user["global_name"].as_str().or(user["username"].as_str()) })
 }
 
 async fn poll_results(app: &App, turn: &Turn, input: &Value) -> Result<Value, String> {
@@ -1190,14 +1135,7 @@ async fn poll_results(app: &App, turn: &Turn, input: &Value) -> Result<Value, St
         let votes = crate::awaited::votes(poll, answer_id);
         let voters: Vec<Value> = match votes {
             0 => Vec::new(),
-            _ => app
-                .rest
-                .poll_voters(channel, message, answer_id)
-                .await
-                .map_err(|error| error.to_string())?
-                .iter()
-                .map(|user| json!({ "user_id": user["id"], "name": user["global_name"].as_str().or(user["username"].as_str()) }))
-                .collect(),
+            _ => app.rest.poll_voters(channel, message, answer_id).await.map_err(|error| error.to_string())?.iter().map(listed).collect(),
         };
         answers.push(json!({ "answer": answer["poll_media"]["text"], "votes": votes, "voters": voters }));
     }
@@ -1227,7 +1165,7 @@ async fn shown_event(app: &App, turn: &Turn, guild: Id, id: Id) -> Result<Value,
 }
 
 async fn event(app: &App, turn: &Turn, input: &Value) -> Result<Value, String> {
-    let guild = app.cache().guild_of(turn.channel).map(|guild| guild.id).ok_or("This channel is in no server")?;
+    let guild = server(app, turn)?;
     let event_id = || -> Result<Id, String> {
         let reference = string(input, "event_id").ok_or("event_id is required")?;
         let id = reference.trim().trim_end_matches('/').rsplit('/').next().unwrap_or_default();
@@ -1264,10 +1202,7 @@ async fn event(app: &App, turn: &Turn, input: &Value) -> Result<Value, String> {
             let id = event_id()?;
             shown_event(app, turn, guild, id).await?;
             let users = app.rest.event_users(guild, id).await.map_err(|error| error.to_string())?;
-            let interested: Vec<Value> = users
-                .iter()
-                .map(|entry| json!({ "user_id": entry["user"]["id"], "name": entry["user"]["global_name"].as_str().or(entry["user"]["username"].as_str()) }))
-                .collect();
+            let interested: Vec<Value> = users.iter().map(|entry| listed(&entry["user"])).collect();
             Ok(json!({ "id": id.to_string(), "interested": interested }))
         }
         Some("cancel") => {
@@ -1287,10 +1222,7 @@ async fn event(app: &App, turn: &Turn, input: &Value) -> Result<Value, String> {
                 mine(found)?;
             }
             // Someone has to ask for it: the person messaging, or for a scheduled turn the schedule's author.
-            let asker = match requester(app, turn).await {
-                Some(asker) => asker.author_id,
-                None => app.scheduled(&turn.session).map(|parent| parent.author_id).ok_or("Only a message from someone can make an event")?,
-            };
+            let asker = on_behalf(app, turn).await.ok_or("Only a message from someone can make an event")?;
             let asker: Id = asker.parse().map_err(|_| "bad author id")?;
             {
                 let cache = app.cache();
@@ -1526,7 +1458,7 @@ async fn profile(app: &App, turn: &Turn, input: &Value) -> Result<Value, String>
     }
 
     if let Some(nickname) = input["nickname"].as_str() {
-        let guild = app.cache().guild_of(turn.channel).map(|guild| guild.id).ok_or("This channel is in no server")?;
+        let guild = server(app, turn)?;
         let nick = nickname.trim();
         match app.rest.set_member(guild, &json!({ "nick": if nick.is_empty() { Value::Null } else { nick.into() } })).await {
             Ok(()) => changed.push("nickname".to_owned()),
@@ -1599,13 +1531,7 @@ async fn own_message(app: &App, turn: &Turn, input: &Value) -> Result<Value, Str
         crate::log(json!({ "event": "message.forwarded", "message": message, "request": turn.request }));
         return Ok(json!({ "done": true, "message_id": sent["id"] }));
     }
-    let (channel, message) = match link(reference) {
-        Some(found) => found,
-        None => (turn.channel, reference.parse::<Id>().map_err(|_| format!("Not a message id or link: {reference}"))?),
-    };
-    if channel != turn.channel && !turn.searchable(app).contains(&channel.to_string()) {
-        return Err("That message is in a channel this channel can't read".into());
-    }
+    let (channel, message) = here_or_linked(app, turn, reference)?;
     let found = app.rest.message(channel, message).await.map_err(|error| error.to_string())?;
     if Some(found.author.id.get()) != app.cache().me {
         return Err("That message isn't yours; you can only change your own messages".into());
@@ -1657,18 +1583,16 @@ async fn requester(app: &App, turn: &Turn) -> Option<Author> {
     app.db().author(&turn.guild.to_string(), &turn.request.to_string()).await.ok().flatten()
 }
 
+/// Whom this turn acts for: whoever asked, or for a scheduled turn the schedule's author.
+async fn on_behalf(app: &App, turn: &Turn) -> Option<String> {
+    match requester(app, turn).await {
+        Some(asker) => Some(asker.author_id),
+        None => app.scheduled(&turn.session).map(|scheduled| scheduled.author_id),
+    }
+}
+
 async fn zone(app: &App, turn: &Turn, input: &Value) -> Result<Value, String> {
-    let person = match string(input, "person") {
-        Some(reference) => {
-            let found = app.cache().guild_of(turn.channel).map(|guild| guild.find_members(reference)).unwrap_or_default();
-            match found.as_slice() {
-                [one] => one.clone(),
-                [] => return Err(format!("No member matches {reference}")),
-                _ => return Err(format!("More than one member matches {reference}; give their user_id")),
-            }
-        }
-        None => requester(app, turn).await.map(|message| message.author_id).ok_or("No one asked in this turn; name the person")?,
-    };
+    let person = person(app, turn, string(input, "person")).await?;
     let (db, guild) = (app.db(), turn.guild.to_string());
     let now = crate::agent::now();
     match string(input, "action") {
@@ -1686,10 +1610,22 @@ async fn zone(app: &App, turn: &Turn, input: &Value) -> Result<Value, String> {
     Ok(json!({ "user_id": person, "zone": zone, "from": from, "local": local }))
 }
 
+/// The members of this server a user_id, @mention or name may mean.
+fn members(app: &App, turn: &Turn, reference: &str) -> Vec<String> {
+    app.cache().guild_of(turn.channel).map(|guild| guild.find_members(reference)).unwrap_or_default()
+}
+
+/// The person a call names, or whoever asked.
+async fn person(app: &App, turn: &Turn, reference: Option<&str>) -> Result<String, String> {
+    match reference {
+        Some(reference) => member(app, turn, reference),
+        None => Ok(requester(app, turn).await.ok_or("No one asked in this turn; name the person")?.author_id),
+    }
+}
+
 /// One member of this server by user_id, @mention or name.
 fn member(app: &App, turn: &Turn, reference: &str) -> Result<String, String> {
-    let found = app.cache().guild_of(turn.channel).map(|guild| guild.find_members(reference)).unwrap_or_default();
-    match found.as_slice() {
+    match members(app, turn, reference).as_slice() {
         [one] => Ok(one.clone()),
         [] => Err(format!("No member matches {reference}")),
         _ => Err(format!("More than one member matches {reference}; give their user_id")),
@@ -1703,7 +1639,7 @@ fn strings(input: &Value, key: &str) -> Vec<String> {
 
 async fn memory(app: &App, turn: &Turn, input: &Value) -> Result<Value, String> {
     use crate::memory::Kind;
-    let guild = app.cache().guild_of(turn.channel).map(|guild| guild.id).ok_or("This channel is in no server")?;
+    let guild = server(app, turn)?;
     let server = guild.to_string();
     let channels = turn.searchable(app);
     let asker = requester(app, turn).await.map(|message| message.author_id);
@@ -1877,7 +1813,7 @@ const MEMORIES_LISTED: usize = 300;
 const STORE_SHOWN_BYTES: usize = 300;
 
 async fn store(app: &App, turn: &Turn, input: &Value) -> Result<Value, String> {
-    let guild = app.cache().guild_of(turn.channel).map(|guild| guild.id.to_string()).ok_or("This channel is in no server")?;
+    let guild = server(app, turn)?.to_string();
     let channels = turn.searchable(app);
     let db = app.db();
     let key = || input["key"].as_str().map(str::trim).filter(|key| !key.is_empty()).ok_or_else(|| "key is required".to_owned());
@@ -1894,10 +1830,7 @@ async fn store(app: &App, turn: &Turn, input: &Value) -> Result<Value, String> {
             let key = key()?;
             let value = input.get("value").ok_or("value is required to set")?;
             let value = crate::db::store_entry(key, value)?;
-            let by = match requester(app, turn).await {
-                Some(asker) => asker.author_id,
-                None => app.scheduled(&turn.session).map(|scheduled| scheduled.author_id).unwrap_or_default(),
-            };
+            let by = on_behalf(app, turn).await.unwrap_or_default();
             let entry = crate::db::Stored { key: key.to_owned(), value, updated_at: crate::agent::now(), updated_by: by };
             if !db.store_set(&guild, &turn.channel.to_string(), &entry, &channels).await? {
                 return Err(format!("{key} belongs to a channel not readable from here; pick another key"));
@@ -1994,6 +1927,10 @@ async fn debug(app: &App, turn: &Turn, input: &Value) -> Result<Value, String> {
         Some(answered) if message.bot => answered.clone(),
         _ => message.id.clone(),
     };
+    if input["cost"].as_bool() == Some(true) {
+        let cost = app.db().turn_cost(&turn.guild.to_string(), &message.channel_id, &request).await?;
+        return Ok(json!({ "request": request, "cost": cost }));
+    }
     trace(app, turn, &message.channel_id, &request).await
 }
 
@@ -2067,11 +2004,11 @@ async fn report_issue(app: &App, turn: &Turn, input: &Value) -> Result<Value, St
             }
         }
     }
-    let request = turn.request.to_string();
+    let request = &turn.spend.request;
     let (id, follow_up) = if let Some(id) = existing {
-        app.db().follow_up_feedback((&guild, &channel), id, &author, &request, report, now).await?.ok_or("No report with that number in this channel")?
+        app.db().follow_up_feedback((&guild, &channel), id, &author, request, report, now).await?.ok_or("No report with that number in this channel")?
     } else {
-        (app.db().save_feedback(&guild, &channel, &author, &request, report, now).await?, false)
+        (app.db().save_feedback(&guild, &channel, &author, request, report, now).await?, false)
     };
     let related_to = existing.filter(|_| !follow_up).map(|id| id.to_string());
     crate::log(json!({ "event": "feedback.saved", "id": id, "request": turn.request, "follow_up": follow_up, "related_to": related_to }));
@@ -2137,14 +2074,7 @@ fn message_trigger(app: &App, turn: &Turn, input: &Value) -> Result<crate::db::O
         None => channel_id,
     };
     let from = match on["from"].as_str() {
-        Some(reference) => {
-            let found = app.cache().guild_of(turn.channel).map(|guild| guild.find_members(reference)).unwrap_or_default();
-            match found.as_slice() {
-                [one] => Some(one.clone()),
-                [] => return Err(format!("No member matches {reference}")),
-                _ => return Err(format!("More than one member matches {reference}; give their user_id")),
-            }
-        }
+        Some(reference) => Some(member(app, turn, reference)?),
         None => None,
     };
     let list = |key: &str, most: usize| -> Vec<String> {
@@ -2177,7 +2107,7 @@ async fn anchor(app: &App, turn: &Turn, input: &Value) -> Result<Option<i64>, St
     if let Some(event) = string(input, "before_event") {
         let id = event.trim().trim_end_matches('/').rsplit('/').next().unwrap_or_default();
         let id: Id = id.parse().map_err(|_| format!("Not an event id or link: {event}"))?;
-        let guild = app.cache().guild_of(turn.channel).map(|guild| guild.id).ok_or("This channel is in no server")?;
+        let guild = server(app, turn)?;
         let found = shown_event(app, turn, guild, id).await?;
         let starts = found["scheduled_start_time"].as_str().and_then(text::parse_time).ok_or("That event has no start time")?;
         return Ok(Some(starts - before));
@@ -2288,7 +2218,7 @@ async fn schedule(app: &App, turn: &Turn, input: &Value) -> Result<Value, String
                 return Err(format!("A follow-up can only ping people this schedule may ping, not {other}"));
             }
             let joined = people.join(" ");
-            let guild = app.cache().guild_of(turn.channel).map(|guild| guild.id).ok_or("This channel is in no server")?;
+            let guild = server(app, turn)?;
             let (guild, channel) = (guild.to_string(), target.to_string());
             let new = crate::db::NewSchedule {
                 guild: &guild,
@@ -2311,7 +2241,7 @@ async fn schedule(app: &App, turn: &Turn, input: &Value) -> Result<Value, String
                 json!({ "event": "schedule.created", "schedule": id, "every_ms": every, "watch": watch.is_some(), "on_message": on_message.is_some(), "post": new.post, "request": turn.request }),
             );
             turn.note_made(Made::Schedule, &id, &author_id);
-            let name = app.cache().guild_of(target).and_then(|guild| guild.channel_name(target).map(str::to_owned));
+            let name = channel_name(app, target);
             Ok(
                 json!({ "id": id, "due": (new.due_at != ENDLESS).then(|| text::timestamp(new.due_at)), "expires": expires.map(text::timestamp), "channel": name, "ping": people, "preview": preview }),
             )
@@ -2322,7 +2252,7 @@ async fn schedule(app: &App, turn: &Turn, input: &Value) -> Result<Value, String
                 .iter()
                 .map(|schedule| {
                     let id: Id = schedule.channel_id.parse().unwrap_or_default();
-                    let name = app.cache().guild_of(id).and_then(|guild| guild.channel_name(id).map(str::to_owned));
+                    let name = channel_name(app, id);
                     json!({
                         "id": schedule.id,
                         "channel": name,
@@ -2367,6 +2297,12 @@ async fn attach(turn: &Turn, input: &Value) -> Result<Value, String> {
         bytes = svg_png(turn, &full_path(turn, path), bytes).await?;
         name = format!("{}.png", name.strip_suffix(".svg").or_else(|| name.strip_suffix(".SVG")).unwrap_or(&name));
     }
+    let mut size_mm = None;
+    if let Some(height) = input["height_mm"].as_f64() {
+        let made = nanocode_executor::spawn_blocking(move || crate::mesh::stl(&bytes, height as f32)).await.map_err(|error| error.to_string())??;
+        (bytes, size_mm) = (made.bytes, Some(made.size.map(|side| (f64::from(side) * 10.0).round() / 10.0)));
+        name = format!("{}.stl", name.rsplit_once('.').map_or(name.as_str(), |(stem, _)| stem));
+    }
     // Discord refuses bot uploads over 20 MiB: an image that big goes out as a smaller JPEG.
     if bytes.len() > UPLOAD_BYTES && image_type(&bytes).is_some_and(|kind| kind != "image/gif") {
         let original = bytes.len();
@@ -2388,7 +2324,11 @@ async fn attach(turn: &Turn, input: &Value) -> Result<Value, String> {
         return Ok(json!({ "attached": same.name, "bytes": size, "note": "Already attached to this reply; a later generate_image won't replace it" }));
     }
     files.push(File { bytes, name: name.clone(), spoiler });
-    Ok(json!({ "attached": name, "bytes": size }))
+    let mut result = json!({ "attached": name, "bytes": size });
+    if let Some(size_mm) = size_mm {
+        result["size_mm"] = json!(size_mm);
+    }
+    Ok(result)
 }
 
 /// Draws a workspace SVG as a PNG, with the workspace images it links (relative to the SVG).
@@ -2417,10 +2357,13 @@ fn channel(app: &App, turn: &Turn, allowed: &Readable, reference: &str) -> Resul
     }
 }
 
+fn channel_name(app: &App, id: Id) -> Option<String> {
+    app.cache().guild_of(id).and_then(|guild| guild.channel_name(id).map(str::to_owned))
+}
+
 fn view(app: &App, message: &Message, text: &str) -> Value {
     let channel_id: Id = message.channel_id.parse().unwrap_or_default();
-    let channel =
-        app.cache().guild_of(channel_id).and_then(|guild| guild.channel_name(channel_id).map(str::to_owned)).unwrap_or_else(|| message.channel_id.clone());
+    let channel = channel_name(app, channel_id).unwrap_or_else(|| message.channel_id.clone());
     json!({
         "at": text::timestamp(message.created_at),
         "attachments": message.attachments.iter().map(|file| file.name.as_str()).collect::<Vec<_>>(),

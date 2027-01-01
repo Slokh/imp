@@ -14,7 +14,7 @@ mod math;
 mod memory;
 mod menu;
 mod mercator;
-mod model3d;
+mod mesh;
 mod postgres;
 mod reader;
 mod render;
@@ -176,9 +176,6 @@ async fn run() -> Result<(), String> {
         let imprints = imprints::Imprints::open(app.db()).await?;
         let _ = app.imprints.set(imprints);
         imprints::listen(Arc::clone(&app), port).await?;
-    }
-    if let Some(key) = app.config.fal_key.clone() {
-        let _ = app.models.set(model3d::Models::new(key)?);
     }
     if let Some(connected) = mercator::Mercator::new(&app.config, app.db().setting("mercator_oauth").await?)? {
         let _ = app.mercator.set(connected);
