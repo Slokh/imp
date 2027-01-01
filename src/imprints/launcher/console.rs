@@ -17,7 +17,7 @@ use serde_json::{Value, json};
 use super::{WEB, failure, json_reply, library, missing, read_json, typed, web};
 use crate::{agent::now, app::App, db::Db, imprints::Imprints, servers, spend::DAY};
 
-/// How far back failures are kept (events in db.rs).
+/// How far back failures are kept (events in db/schema.rs).
 const FAILURES: i64 = 30 * DAY;
 
 const PROVIDERS: &str = "/api/console/providers";
