@@ -287,7 +287,7 @@ async fn serve_imprint(app: &App, request: Request, path: &str, route: Route<'_>
                 State::Get { key } if state_key(&key) => json_reply(&db.imprint_state(id, Some(&key)).await?),
                 State::List => json_reply(&db.imprint_state(id, None).await?),
                 State::Set { key, value } if state_key(&key) && value.to_string().len() <= 4096 => {
-                    if !db.set_imprint_state(id, &key, &value.to_string()).await? {
+                    if !db.set_imprint_state(id, &key, &value).await? {
                         return Ok(failure(Status::CONFLICT, "This Imprint has reached its 64-key state limit"));
                     }
                     json_reply(&json!(true))
