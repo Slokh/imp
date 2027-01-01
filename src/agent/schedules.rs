@@ -66,6 +66,7 @@ impl Agents {
         nanocode_executor::spawn(async move {
             loop {
                 nanocode_executor::sleep(TICK).await;
+                let _working = Arc::clone(&agents.working);
                 agents.tick().await;
             }
         });

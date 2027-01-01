@@ -34,6 +34,7 @@ use std::{
     sync::{Arc, OnceLock},
 };
 
+use nanocode_executor::signal::unix::{SignalKind, signal};
 use nanocode_sync::{StreamExt, mpsc, unbounded};
 use serde_json::{Value, json};
 use twilight_model::gateway::event::DispatchEvent;
@@ -185,6 +186,15 @@ async fn run() -> Result<(), String> {
     let backup = agent::backup(&app, &sessions).await?;
     let agents = agent::Agents::new(Arc::clone(&app), (runtime, sessions), fallback, backup);
     agents.run_schedules();
+    // A deploy asks imp to stop, and nothing else stops it: as the container's first process it ignores a signal it
+    // doesn't handle. It finishes what it's doing; what the cluster cuts short after a minute resumes at the next start.
+    let mut stop = signal(SignalKind::terminate()).map_err(|error| error.to_string())?;
+    let stopping = Arc::clone(&agents);
+    nanocode_executor::spawn(async move {
+        stop.recv().await;
+        stopping.finished().await;
+        std::process::exit(0);
+    });
 
     let (events, mut inbox) = unbounded::channel();
     let gateway = nanocode_executor::spawn(discord::gateway::run(token, gateway_url, events, outbox));
