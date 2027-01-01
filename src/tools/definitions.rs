@@ -48,7 +48,8 @@ pub const WORKSPACE: &[(&str, &str)] = &[
     (
         "Bash",
         "Run a bash command in your workspace: Bash({ command, timeout?, run_in_background? }) returns { stdout, stderr, exit_code, truncated, background, task_id }. \
-         Shell variables and functions don't carry over between calls. Use Read, Write and Edit for files. A command stops after 120000 ms unless timeout says otherwise \
+         Shell variables and functions don't carry over between calls. There is no node or python: run JavaScript in the cell itself, and read JSON with jq. \
+         Use Read, Write and Edit for files. A command stops after 120000 ms unless timeout says otherwise \
          (at most 600000); run_in_background keeps it going while you work.",
     ),
     (
