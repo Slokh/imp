@@ -197,7 +197,7 @@ The Watch workflow checks [/health](https://imp.house/health) from outside the h
 
 ### Restore the database
 
-AWS Backup snapshots the Postgres disk daily at 07:00 UTC and keeps each snapshot for 14 days, so a restore can lose about a day. On December 29, 2026 a nightly snapshot was restored onto a temporary machine with these steps: Postgres answered in just over two minutes, every table could be read, and its messages and turns matched production's up to the snapshot. On January 1, 2027 imp itself was started on a restored copy, against a stand-in for Discord: it came up without errors, found every message and turn, and answered a new message. Swapping a restored disk into production hasn't been tried.
+AWS Backup snapshots the Postgres disk daily at 07:00 UTC and keeps each snapshot for 14 days, so a restore can lose about a day. On December 29, 2026 a nightly snapshot was restored onto a temporary machine with these steps: Postgres answered in just over two minutes, every table could be read, and its messages and turns matched production's up to the snapshot. On January 1, 2027 imp itself was started on a restored copy, against a stand-in for Discord: it came up without errors, found every message and turn, and answered a new message. The same day the swap [below](#put-a-restored-disk-into-production) was rehearsed on a copy of the host; it hasn't been done in production.
 
 Never boot from a snapshot, or start imp on the copy with its real token or a way to the internet: it would answer Discord as a second imp, and post whatever schedules have come due since the snapshot. Attach the snapshot as a second disk on a clean machine that accepts no connections, and start only Postgres.
 
@@ -252,6 +252,48 @@ aws ec2 terminate-instances --instance-ids <instance>
 aws ec2 wait instance-terminated --instance-ids <instance>
 aws ec2 delete-security-group --group-id <group>
 ```
+
+### Put a restored disk into production
+
+On January 1, 2027 this was rehearsed on a temporary machine with copies of both production disks and no way out. The cluster came up from its own restored disk, Postgres started on a restored disk 12 seconds after the old one stopped, and going back took about 4 seconds. The first full read of a new disk is slow, because AWS fetches it from the snapshot as it is read.
+
+What was written after the snapshot is missing: turns, memories, settings, schedules, Imprints and spend. imp reads missed messages back from Discord when it starts, but doesn't answer them. It posts reminders that came due since the snapshot again, and has back any message deleted since.
+
+Merge nothing meanwhile, since a deploy starts imp. Creating and attaching the disk needs more access than `scripts/prod.sh` does:
+
+```bash
+aws ec2 create-volume --snapshot-id <snapshot> --availability-zone <zone> --volume-type gp3 --encrypted
+aws ec2 wait volume-available --volume-ids <new-volume>
+aws ec2 attach-volume --volume-id <new-volume> --instance-id <host> --device /dev/sdh
+```
+
+Run this with `scripts/prod.sh`. The old disk stays attached and unchanged, so going back is the same script with the old volume's ID. Find the disk by its ID, as here: both have the same filesystem UUID.
+
+```bash
+set -e
+volume=<new-volume> mount=<postgres-mount>
+disk=$(lsblk -ndo NAME,SERIAL | awk -v id="${volume//-/}" '$2 == id { print "/dev/" $1 }')
+[ -b "$disk" ]
+k scale deployment/imp --replicas=0
+k wait --for=delete pod -l app=imp --timeout=90s
+k scale statefulset/imp-postgres --replicas=0
+k wait --for=delete pod/imp-postgres-0 --timeout=90s
+umount "$mount"
+mount "$disk" "$mount"
+[ -s "$mount/imp/pgdata/PG_VERSION" ]   # without its data, Postgres would quietly start an empty database
+k scale statefulset/imp-postgres --replicas=1
+k rollout status statefulset/imp-postgres --timeout=300s
+imp_sql -c 'select count(*), to_timestamp(max(created_at) / 1000) from imp.messages'
+```
+
+If the counts look right, start imp with `k scale deployment/imp --replicas=1` and check [/health](https://imp.house/health).
+
+To keep the new disk, its ID must replace the old one in two places. Until then the nightly backup still copies the old disk, and a restarted or replaced host uses the old disk or can't start:
+
+- `POSTGRES_VOLUME_ID` in the host's `runtime.env`, which a restart reads.
+- `postgres_volume_id` in the Terraform variables for the host, kept in `Slokh/discord-ai-agent`. It sets the backup, the host's permission to attach the disk, and what a replacement host mounts.
+
+Keep the old disk until the new one has been backed up.
 
 ## Development
 
