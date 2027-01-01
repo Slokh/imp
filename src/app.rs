@@ -47,6 +47,8 @@ pub struct App {
     generations: Mutex<HashMap<String, u32>>,
     /// The servers imp is on in.
     active: Mutex<HashSet<Id>>,
+    /// The channels being read back to their start for the first time (archive.rs).
+    unread: Mutex<HashSet<Id>>,
     /// Each server's roster and when it was made, so a busy channel doesn't rebuild it every turn.
     pub rosters: Mutex<HashMap<Id, (i64, String)>>,
     /// Who posted the images imp saved, by a hash of their bytes, so a copy or crop of a protected
@@ -133,6 +135,7 @@ impl App {
             scheduled: Mutex::new(HashMap::new()),
             generations: Mutex::new(HashMap::new()),
             active: Mutex::default(),
+            unread: Mutex::default(),
             rosters: Mutex::default(),
             posted: Mutex::default(),
             restart: OnceLock::new(),
@@ -200,6 +203,22 @@ impl App {
     /// Whether imp is on in a server: it is there, and approved (servers.rs).
     pub fn active(&self, guild: Id) -> bool {
         self.active.lock().expect("active lock").contains(&guild)
+    }
+
+    /// Notes that channels are being read for the first time, or no longer are.
+    pub fn set_unread(&self, channels: &[Id], unread: bool) {
+        let mut known = self.unread.lock().expect("unread lock");
+        for channel in channels {
+            if unread {
+                known.insert(*channel)
+            } else {
+                known.remove(channel)
+            };
+        }
+    }
+
+    pub fn unread(&self) -> HashSet<Id> {
+        self.unread.lock().expect("unread lock").clone()
     }
 
     /// Whether a server spent its limit for today, or all of them theirs. One that can't be checked goes on.
