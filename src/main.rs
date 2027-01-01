@@ -230,7 +230,6 @@ async fn run() -> Result<(), String> {
                 {
                     let _ = app.gateway.send(json!({ "op": 3, "d": presence }));
                 }
-                let emojis_app = Arc::clone(&app);
                 let application = ready.application.id.get();
                 let commands_app = Arc::clone(&app);
                 nanocode_executor::spawn(async move {
@@ -239,12 +238,6 @@ async fn run() -> Result<(), String> {
                     }
                     if let Err(error) = commands_app.rest.set_application(&actions::install()).await {
                         log(json!({ "event": "install.unset", "error": error.to_string() }));
-                    }
-                });
-                nanocode_executor::spawn(async move {
-                    match emojis_app.rest.application_emojis(application).await {
-                        Ok(found) => *emojis_app.bot_emojis.lock().expect("bot emojis lock") = found,
-                        Err(error) => log(json!({ "event": "bot_emojis.unloaded", "error": error.to_string() })),
                     }
                 });
             }

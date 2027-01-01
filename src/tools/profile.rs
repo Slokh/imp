@@ -2,13 +2,16 @@
 
 use serde_json::{Value, json};
 
-use super::{by_admin, files::image_uri, server, string};
+use super::{by_admin, by_maintainer, files::image_uri, server, string};
 
 use crate::app::{App, Turn};
 
 pub(super) async fn profile(app: &App, turn: &Turn, input: &Value) -> Result<Value, String> {
     if !input["nickname"].is_null() && !by_admin(app, turn).await {
         return Err("Only a server admin can change the nickname".into());
+    }
+    if ["avatar", "banner", "about", "status", "activity"].iter().any(|field| !input[*field].is_null()) && !by_maintainer(app, turn).await {
+        return Err("Only your maintainer can change your picture, banner, About Me, status or activity, since every server sees the same ones".into());
     }
     let mut changed = Vec::new();
     let mut errors = Vec::new();
@@ -106,7 +109,7 @@ pub(super) async fn emoji(app: &App, turn: &Turn, input: &Value) -> Result<Value
     }
     let application = app.cache().application.ok_or("Not connected to Discord yet")?;
     let created = app.rest.create_application_emoji(application, &name, &uri).await.map_err(|error| error.to_string())?;
-    app.bot_emojis.lock().expect("bot emojis lock").push(created.clone());
+    app.db().save_emoji(&turn.guild.to_string(), &created).await?;
     crate::log(json!({ "event": "emoji.created", "emoji": created, "request": turn.request }));
     Ok(json!({ "emoji": created }))
 }

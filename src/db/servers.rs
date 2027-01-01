@@ -42,6 +42,7 @@ const DELETE_SERVER: &[&str] = &[
        request_id = NULL, model = NULL, input = NULL, cache_read = NULL, cache_write = NULL, output = NULL WHERE guild_id = $1",
     "DELETE FROM store WHERE guild_id = $1",
     "DELETE FROM memories WHERE guild_id = $1",
+    "DELETE FROM emojis WHERE guild_id = $1",
     "DELETE FROM nicknames WHERE guild_id = $1",
     "DELETE FROM boundaries WHERE guild_id = $1",
     "DELETE FROM awaited WHERE guild_id = $1",
@@ -79,6 +80,16 @@ impl Db {
 
     pub async fn save_admin_role(&self, guild: &str, role: &str) -> Result<()> {
         self.execute("imp.save_admin_role", "UPDATE servers SET admin_role = $2 WHERE guild_id = $1", &[guild, role]).await
+    }
+
+    /// The emojis imp made in a server.
+    pub async fn own_emojis(&self, guild: &str) -> Result<Vec<String>> {
+        let rows = self.query(SqlAccess::Read, "imp.own_emojis", "SELECT emoji FROM emojis WHERE guild_id = $1 ORDER BY emoji", &[guild]).await?;
+        Ok(rows.iter().map(|row| text(row, 0)).collect())
+    }
+
+    pub async fn save_emoji(&self, guild: &str, emoji: &str) -> Result<()> {
+        self.execute("imp.save_emoji", "INSERT INTO emojis (emoji, guild_id) VALUES ($1, $2) ON CONFLICT DO NOTHING", &[emoji, guild]).await
     }
 
     /// Notes that imp is in a server, and gives whether it is approved. None when imp doesn't know it.

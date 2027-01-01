@@ -65,8 +65,8 @@ The maintainer is `IMP_MAINTAINER` (a Discord user ID), in every server. A serve
 | --- | --- |
 | The owner and people who manage the server | Picking the admin role |
 | Server admins | The server's address and default time zone, deleting its Imprints, imp's nickname, other people's boundaries and sensitive memories, and Change and Cancel on anyone's event or schedule (moderators too) |
-| Anyone who asks | imp's picture, banner, About Me, status and emoji, which show in every server |
-| The maintainer only | The console, approving and suspending servers, daily limits, `switch_model`, deleting another server's Imprints and closing feedback |
+| Anyone who asks | A new emoji of imp's, which it uses only in that server |
+| The maintainer only | imp's picture, banner, About Me and status, which show in every server, the console, approving and suspending servers, daily limits, `switch_model`, deleting another server's Imprints and closing feedback |
 
 ## Setup
 

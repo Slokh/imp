@@ -217,6 +217,8 @@ pub(super) const SCHEMA: &[&str] = &[
        created_by TEXT NOT NULL,
        created_at BIGINT NOT NULL
      )",
+    // The emojis imp made, each offered only in the server it was made in.
+    "CREATE TABLE IF NOT EXISTS emojis (emoji TEXT PRIMARY KEY, guild_id TEXT NOT NULL)",
     // The nicknames each person gave themselves (a JSON array), for the roster.
     "CREATE TABLE IF NOT EXISTS nicknames (guild_id TEXT NOT NULL, user_id TEXT NOT NULL, nicknames TEXT NOT NULL, updated_at BIGINT NOT NULL, PRIMARY KEY (guild_id, user_id))",
     // Boundaries people set about themselves: lasting (until null) or a hold until a time; each start drops ended holds.

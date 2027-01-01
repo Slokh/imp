@@ -439,7 +439,7 @@ pub(super) fn definitions() -> Vec<(&'static str, &'static str, Value)> {
             "discord_profile",
             "Change how you appear on Discord: your profile picture, banner, nickname in this server, About Me text, and online status or activity. \
              Give only the fields to change. Images are workspace paths (PNG, JPEG, GIF or WebP), such as one generate_image made. \
-             Your nickname is this server's, and only its admins can change it. The rest shows in every server, and anyone can ask for it. Discord limits how often the picture and banner can change.",
+             Your nickname is this server's, and only its admins can change it. The rest shows in every server, so only your maintainer can change it. Discord limits how often the picture and banner can change.",
             json!({
                 "type": "object",
                 "properties": {
@@ -492,7 +492,7 @@ pub(super) fn definitions() -> Vec<(&'static str, &'static str, Value)> {
         ),
         (
             "discord_emoji",
-            "Make a new custom emoji of your own from a workspace image, such as one generate_image made. It works in every server, in your replies and with discord_react, \
+            "Make a new custom emoji of your own from a workspace image, such as one generate_image made. It works in this server, in your replies and with discord_react, \
              and stays available in later conversations.",
             json!({
                 "type": "object",

@@ -199,6 +199,11 @@ const server = http.createServer((request, response) => {
       application = { ...application, ...JSON.parse(body) }
       return json(response, application)
     }
+    if (request.method === 'POST' && url === '/applications/900/emojis') return json(response, { id: nextId(), name: JSON.parse(body).name })
+    if (request.method === 'DELETE' && url.startsWith('/applications/900/emojis/')) {
+      deleted.push(url.split('/').at(-1))
+      return empty(response)
+    }
     if (url.startsWith('/webhooks/900/token')) {
       deferred.push({ first: request.method === 'PATCH', ...JSON.parse(body) })
       return json(response, { id: nextId() })
@@ -404,6 +409,7 @@ function claude(response, request) {
   const inspected = checkoutAsk && 'text(await tools.Bash({command: "cat toy-*/game.js"}));'
   const picked = planned && tool?.[0] === 'imprint_checkout' && 'text(await tools.Bash({command: "cat toy-*/index.html"}));'
   if (planned && tool?.[0] === 'publish') build = "mkdir -p toy && printf %s '<!doctype html><title>Toy</title><p>" + canary + "</p>' >toy/index.html"
+  if (planned && tool?.[0] === 'discord_emoji') build = "echo iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg== | base64 -d >face.png"
   const code = inspected || picked ? call + ';' + (inspected || picked) : build ? 'text(await tools.Bash(' + JSON.stringify({ command: build }) + '));' + call : call
   const delta = tool ? { type: 'input_json_delta', partial_json: JSON.stringify({ code }) } : { type: 'text_delta', text: reply }
   if (tool) out({ calls: tool[0], from: request.tools?.map((known) => known.name).join() })
@@ -1315,6 +1321,13 @@ async function isolation(dispatch) {
   past.shift()
   check('a report nobody asked for shows what is known in this server first, and files nothing', reports.length === 2 && known.result.includes('heron report') && !known.all.includes('walrus'))
 
+  await use('20', 'discord_emoji', { name: 'walrus_face', path: 'face.png' })
+  const drawn = (await use('10', 'discord_emoji', { name: 'heron_face', path: 'face.png' })).result
+  const [first, other] = [await use('12', 'discord_search', { query: 'x' }), await use('22', 'discord_search', { query: 'x' })]
+  check('an emoji imp makes is offered only in its server', drawn.includes('heron_face') && first.seen.includes('<:heron_face:') && !first.seen.includes('walrus_face') && other.seen.includes('<:walrus_face:') && !other.seen.includes('heron_face'))
+  check('only the maintainer changes the profile every server sees', (await use('20', 'discord_profile', { about: 'walrus' })).result.includes('Only your maintainer') && !application.description &&
+    (await use('10', 'discord_profile', { about: 'hi' }, owner)).result.includes('about') && application.description === 'hi')
+
   const listed = async (home) => {
     const read = []
     for (const [tool, input] of [
@@ -1433,7 +1446,7 @@ async function isolation(dispatch) {
   const allowed = async (...asked) => !(await refused(...asked))
   const boundary = { action: 'boundary', kind: 'no_react', person: '101' }
   check('anyone else cannot do what an admin can', await refused('10', 'discord_profile', { nickname: 'Heron' }) && await refused('10', 'server_memory', boundary))
-  check('but can change what imp looks like', await allowed('10', 'discord_profile', { status: 'idle' }) && await allowed('10', 'discord_emoji', { name: 'heron', path: 'toy/index.html' }))
+  check('nor what every server sees of imp, but can give it an emoji', await refused('10', 'discord_profile', { status: 'idle' }) && await allowed('10', 'discord_emoji', { name: 'heron', path: 'toy/index.html' }))
   check('an admin can', await allowed('10', 'discord_profile', { nickname: 'Heron' }, sam) && await allowed('10', 'server_memory', { ...boundary, person: '102' }, sam))
   check('but not what reaches further', await refused('10', 'switch_model', { action: 'switch', model: 'default' }, sam) && await refused('20', 'discord_profile', { nickname: 'Heron' }, sam))
   await confirm(await use('10', 'server_settings', { admin_role: 'none' }, owner), owner)
@@ -1631,6 +1644,7 @@ async function gate() {
   check('and is approved again', (await press(owner, direct()[3])).type === 7)
   await until(() => marked() === 4, 30_000)
   await use('20', 'server_store', { action: 'set', key: 'scores', value: 'walrus' })
+  const face = /walrus_face:(\d+)/.exec((await use('20', 'discord_emoji', { name: 'walrus_face', path: 'face.png' })).result)[1]
   dispatch('GUILD_DELETE', { id: '2' })
   await until(() => direct().length === 5, 5_000)
   // Its deletion is held up for 2 seconds, and imp is added back meanwhile.
@@ -1642,6 +1656,7 @@ async function gate() {
   dispatch('GUILD_CREATE', added)
   await until(() => direct().length === 6 && approvals() === 'f', 15_000)
   check('added back during its deletion, it is a new server that waits for approval', button(direct()[5]) === 'approve:2' && approvals() === 'f')
+  check('its emoji is gone from Discord too', deleted.includes(face))
   emptied()
   out({ done: true })
   process.exit(0)

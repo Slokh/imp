@@ -210,6 +210,8 @@ async fn verify_deletion(db: &Db) {
             db.query(SqlAccess::Write, "imp.test", sql, &[guild]).await.unwrap();
         }
     }
+    db.save_emoji("g1", "<:a:1>").await.unwrap();
+    db.save_emoji("g2", "<:b:2>").await.unwrap();
     db.save_event(1, "test.nobody", "{}").await.unwrap();
     // Every table with a server's rows, and how many of them each server has.
     let tables = "SELECT c.table_name, c.column_name,

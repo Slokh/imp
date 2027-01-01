@@ -51,7 +51,7 @@ pub(super) fn input(prompt: &str, images: &[String]) -> Prompt {
 }
 
 impl Agents {
-    /// The custom emojis imp can use: its own, then the server's, most used in the
+    /// The custom emojis imp can use: those it made here, then the server's, most used in the
     /// last 90 days first, so the ones the server actually uses come first.
     pub async fn emojis(&self, channel: u64) -> String {
         let found = self.app.cache().guild_of(channel).map(|guild| (guild.id.to_string(), guild.emojis.clone()));
@@ -60,7 +60,7 @@ impl Agents {
             let used = |emoji: &String| emoji.trim_end_matches('>').rsplit(':').next().and_then(|id| counts.get(id)).copied().unwrap_or(0);
             server.sort_by_key(|emoji| std::cmp::Reverse(used(emoji)));
         }
-        let mut all = self.app.bot_emojis.lock().expect("bot emojis lock").clone();
+        let mut all = self.app.db().own_emojis(&guild).await.unwrap_or_default();
         all.extend(server);
         all.truncate(EMOJIS);
         all.join(" ")
