@@ -363,14 +363,19 @@ impl Db {
         Ok(rows.last().is_some_and(|rows| !rows.is_empty()))
     }
 
-    pub async fn set_imprint_state(&self, id: &str, key: &str, value: &str) -> Result<bool, String> {
+    /// Sets a shared key, or removes it when the value is null, which is what reading a missing key gives.
+    pub async fn set_imprint_state(&self, id: &str, key: &str, value: &Value) -> Result<bool, String> {
+        if value.is_null() {
+            self.query(SqlAccess::Write, "imprints.clear_state", "DELETE FROM imprint_state WHERE imprint=$1 AND key=$2", &[id, key]).await?;
+            return Ok(true);
+        }
         self.set_within_cap(
             "imprints.set_state",
             "INSERT INTO imprint_state (imprint, key, value)
              SELECT id, $2, $3::jsonb FROM imprints WHERE id=$1
              AND ((SELECT count(*) FROM imprint_state WHERE imprint=$1) < 64 OR EXISTS (SELECT FROM imprint_state WHERE imprint=$1 AND key=$2))
              ON CONFLICT (imprint, key) DO UPDATE SET value=EXCLUDED.value RETURNING key",
-            &[id, key, value],
+            &[id, key, &value.to_string()],
         )
         .await
     }
@@ -513,7 +518,12 @@ pub async fn verify_revisions(db: &Db) {
     let host = first.subdomain.as_str();
     db.add_server(guild).await.unwrap();
     db.approve_server(guild).await.unwrap();
-    db.set_imprint_state(&first.id, "best", "7").await.unwrap();
+    for n in 0..64 {
+        assert!(db.set_imprint_state(&first.id, &format!("duel{n}"), &n.into()).await.unwrap());
+    }
+    assert!(!db.set_imprint_state(&first.id, "best", &7.into()).await.unwrap(), "no more than 64 keys");
+    assert!(db.set_imprint_state(&first.id, "duel0", &Value::Null).await.unwrap());
+    assert!(db.set_imprint_state(&first.id, "best", &7.into()).await.unwrap(), "null gives a key's place back");
     let before = db.imprint_library(guild).await.unwrap().remove(0);
 
     let revised = super::revise(db, host, "toy", true, r#"{"index.html":"dHdv"}"#).await.unwrap();

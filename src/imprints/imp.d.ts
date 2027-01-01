@@ -37,7 +37,7 @@ interface ImpSDK {
   readonly profile: ImpProfile | null;
   /** Returns the stored value, or null for a missing key. */
   get(key: string): Promise<ImpJson>;
-  /** Upserts a value. Max 4096 UTF-8 JSON bytes and 64 keys per Imprint. */
+  /** Upserts a value; null removes the key. Max 4096 UTF-8 JSON bytes and 64 keys per Imprint. */
   set(key: string, value: ImpJson): Promise<true>;
   /** Returns an object mapping keys to values, or {} when empty. */
   list(): Promise<Record<string, ImpJson>>;

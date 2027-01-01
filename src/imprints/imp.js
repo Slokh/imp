@@ -41,7 +41,12 @@
       headers: { authorization: 'Bearer ' + grant, 'content-type': 'application/json' },
       body: JSON.stringify({ op, key, value })
     });
-    if (!reply.ok) throw new Error(await reply.text());
+    if (!reply.ok) {
+      const why = await reply.text();
+      // Pages often catch this and carry on, so a save that never works would go unseen.
+      if (reply.status < 500 && reply.status !== 401) report(`imp ${op}${key ? ' ' + key : ''}: ${why}`);
+      throw new Error(why);
+    }
     return reply.json();
   }
 
@@ -116,7 +121,7 @@
     last = Date.now();
     let message = String(error);
     if (grant) message = message.replaceAll(grant, '[player link]');
-    // Use a simple no-credentials POST from the page's opaque origin. No URL or stack is sent.
+    // Use a simple no-credentials POST from the page's opaque origin. No stack, page address or query is sent.
     fetch(new URL('error/' + version, api), {
       method: 'POST',
       credentials: 'omit',
@@ -124,6 +129,12 @@
       body: JSON.stringify({ message: message.slice(0, 240) })
     }).catch(() => {});
   }
-  addEventListener('error', e => report(e.error?.message ?? e.message));
+  // A file that doesn't load raises an error on its own element, which only a capturing listener hears.
+  addEventListener('error', e => {
+    if (e.target === window) return report(e.error?.message ?? e.message);
+    let url;
+    try { url = new URL(e.target.src || e.target.href?.baseVal || e.target.href, page); } catch { return; }
+    if (/^https?:$/.test(url.protocol) && !url.pathname.includes('/_imp/')) report('Didn’t load: ' + (url.host === page.host ? '' : url.host) + url.pathname);
+  }, true);
   addEventListener('unhandledrejection', e => report(e.reason?.message || e.reason || 'Unhandled rejection'));
 })();
