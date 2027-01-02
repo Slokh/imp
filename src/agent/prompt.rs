@@ -73,7 +73,7 @@ impl Agents {
             let cache = self.app.cache();
             let guild = cache.guild_of(channel);
             let maintainer = self.app.config.maintainer;
-            let maintainer_name = guild.and_then(|guild| guild.member_name(maintainer)).unwrap_or_default();
+            let maintainer_name = guild.and_then(|guild| guild.member_name(maintainer)).or(self.app.maintainer.get().map(String::as_str)).unwrap_or_default();
             format!(
                 "<place server=\"{}\" server_id=\"{}\" channel=\"#{}\" channel_id=\"{channel}\" you=\"{}\" maintainer=\"{}\" maintainer_id=\"{maintainer}\"/>",
                 text::escape(guild.map_or("", |guild| guild.name.as_str())),

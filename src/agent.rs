@@ -229,6 +229,12 @@ impl Agents {
     async fn handle(self: &Arc<Self>, message: DiscordMessage) {
         let channel = message.channel_id.get();
         let request = message.id.get();
+        // An answer would reach nobody, so it isn't paid for.
+        if self.app.cache().muted(channel) {
+            crate::log(json!({ "event": "message.muted", "channel": channel, "message": request }));
+            let _ = self.app.rest.react(channel, request, "🔇").await;
+            return;
+        }
         let stored = self.app.cache().convert(&message);
         {
             let mut asked = self.asked.lock().expect("asked lock");

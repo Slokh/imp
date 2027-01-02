@@ -23,6 +23,8 @@ pub struct App {
     pub config: Config,
     /// The message that had the maintainer's model switched: imp restarts after its reply to load it.
     pub restart: OnceLock<Id>,
+    /// The maintainer's name, for servers they aren't in.
+    pub maintainer: OnceLock<String>,
     pub db: Db,
     pub rest: Rest,
     pub store: Arc<dyn Store>,
@@ -136,6 +138,7 @@ impl App {
             rosters: Mutex::default(),
             posted: Mutex::default(),
             restart: OnceLock::new(),
+            maintainer: OnceLock::new(),
         }
     }
 

@@ -163,6 +163,12 @@ impl Rest {
         self.call(Method::PATCH, "/users/@me", Body::Json(fields)).await.map(drop)
     }
 
+    /// What someone goes by outside any server.
+    pub async fn user_name(&self, user: Id) -> Result<String> {
+        let user: Value = self.get(&format!("/users/{user}")).await?;
+        user["global_name"].as_str().or(user["username"].as_str()).map(str::to_owned).ok_or_else(|| Error("Discord returned no name".to_owned()))
+    }
+
     /// Changes the bot's member profile in one server, such as its nickname.
     pub async fn set_member(&self, guild: Id, fields: &Value) -> Result<()> {
         self.call(Method::PATCH, &format!("/guilds/{guild}/members/@me"), Body::Json(fields)).await.map(drop)
