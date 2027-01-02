@@ -197,6 +197,24 @@ impl Agents {
             .collect()
     }
 
+    /// What a turn is told when its message's file or link also sets off turns of their own that post here,
+    /// so the same thing isn't posted twice. One with a cooldown may not fire, so it isn't counted on.
+    pub(super) async fn handled(&self, message: &crate::db::Message) -> String {
+        let triggers = self.app.db().message_triggers(&message.guild_id, &message.channel_id).await.unwrap_or_default();
+        let now = now();
+        triggers
+            .iter()
+            .filter(|schedule| schedule.due_at > now && !schedule.post && schedule.every_ms.is_none() && schedule.channel_id == message.channel_id)
+            .filter(|schedule| schedule.on_message.as_ref().is_some_and(|on| on.react.is_empty() && on.shares() && on.matches(message)))
+            .map(|schedule| {
+                format!(
+                    "\n<handled>A schedule here is already doing this for the message's file or link, in a post of its own: \"{}\". Don't do or post that again, even if asked to. Answer whatever else the message asks; if nothing is left, reply with nothing at all.</handled>",
+                    text::escape(&schedule.prompt),
+                )
+            })
+            .collect()
+    }
+
     /// Adds a trigger's reactions to a message, unless whoever wrote it asked imp not to.
     async fn react_to(&self, channel: Id, schedule: &crate::db::Schedule, message: &crate::db::Message, emojis: &[String], now: i64) {
         let Ok(id) = message.id.parse::<Id>() else { return };
