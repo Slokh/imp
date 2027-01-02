@@ -50,6 +50,9 @@ impl nanocode::BackendKind for ClaudeById {
 const CLAUDE_ID_MAX_TOKENS: u32 = 64_000;
 
 const IN_FLIGHT: usize = 128;
+/// How much of a tool's output a model on the Codex backend is shown, at nanocode's 4 bytes a token: the 30,000 bytes
+/// every model gets. For an id it doesn't know, nanocode would cut that to 12,000.
+const TOOL_OUTPUT_TOKENS: usize = 7_500;
 /// How long a cell runs before it yields. A web search takes up to a minute, so a
 /// shorter yield makes the model spend whole calls on `wait` with nothing to read.
 const CELL_YIELD: Duration = Duration::from_secs(90);
@@ -139,7 +142,7 @@ async fn build(app: &Arc<App>, store: &SessionStore, model: &Model) -> Result<Na
             let key = app.config.openai_key.clone().ok_or("OPENAI_API_KEY is required for a GPT model")?;
             let model = nanocode::Model::Custom(nanocode::CustomModel::new(model));
             let client = nanocode::OpenAi::builder(nanocode::oai::OpenAiAuth::api_key(key)).model(model).build().map_err(|error| error.to_string())?;
-            builder.openai(nanocode::CodexHarness::new(client)).for_backend::<nanocode::Codex>().model(model).thinking(thinking).build_async().await
+            builder.openai(codex(client)).for_backend::<nanocode::Codex>().model(model).thinking(thinking).build_async().await
         }
         Model::OpenRouter(model) => {
             let key = app.config.openrouter_key.clone().ok_or("OPENROUTER_API_KEY is required for an OpenRouter model")?;
@@ -149,10 +152,14 @@ async fn build(app: &Arc<App>, store: &SessionStore, model: &Model) -> Result<Na
                 .model(model)
                 .build()
                 .map_err(|error| error.to_string())?;
-            builder.openai(nanocode::CodexHarness::new(client)).for_backend::<nanocode::Codex>().model(model).thinking(thinking).build_async().await
+            builder.openai(codex(client)).for_backend::<nanocode::Codex>().model(model).thinking(thinking).build_async().await
         }
     }
     .map_err(|error| error.to_string())
+}
+
+fn codex(client: nanocode::OpenAi) -> nanocode::CodexHarness {
+    nanocode::CodexHarness::new(client).configure(|builder| Ok(builder.custom_tool_output_tokens(TOOL_OUTPUT_TOKENS)))
 }
 
 /// Sends Gemini's requests, logging any that fail with the endpoint and Google's answer, so an
