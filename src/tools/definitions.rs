@@ -723,6 +723,18 @@ pub(super) fn definitions() -> Vec<(&'static str, &'static str, Value)> {
 
 #[cfg(test)]
 mod tests {
+    /// Prints the tools as every model call carries them, for scripts/choices.sh.
+    #[test]
+    #[ignore = "prints, for scripts/choices.sh"]
+    fn print_tools() {
+        let tools = super::definitions().into_iter().map(|(name, description, parameters)| {
+            let (name, description, parameters) =
+                if super::BRIEF.contains(&name) { super::brief(name, description, parameters) } else { (name, description.to_owned(), parameters) };
+            serde_json::json!({ "name": name, "description": description, "parameters": parameters })
+        });
+        println!("\n{}", serde_json::Value::from_iter(tools));
+    }
+
     /// A brief tool's own text says how to read the rest, and the rest is there to read.
     #[test]
     fn brief_tools_keep_their_whole_description() {
