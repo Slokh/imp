@@ -1,0 +1,111 @@
+name: Deploy
+
+# Called by ci.yml on a push to main.
+on:
+  workflow_call:
+    secrets:
+      IMP_DEPLOY_ROLE:
+        required: false
+      IMP_INSTANCE:
+        required: false
+      IMP_NAMESPACE:
+        required: false
+      IMP_ECR_REPOSITORY:
+        required: false
+      IMP_CLOUDFLARE_ACCOUNT_ID:
+        required: false
+      IMP_CLOUDFLARE_ZONE_ID:
+        required: false
+      IMP_MAINTAINER:
+        required: false
+      IMP_CLOUDFLARE_API_TOKEN:
+        required: false
+      IMP_DISCORD_CLIENT_SECRET:
+        required: false
+      IMP_REPORTS_HOOK:
+        required: false
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    env:
+      AWS_REGION: us-east-1
+      IMP_DEPLOY_ROLE: ${{ secrets.IMP_DEPLOY_ROLE }}
+      IMP_INSTANCE: ${{ secrets.IMP_INSTANCE }}
+      IMP_NAMESPACE: ${{ secrets.IMP_NAMESPACE }}
+      IMP_ECR_REPOSITORY: ${{ secrets.IMP_ECR_REPOSITORY }}
+      IMP_CLOUDFLARE_ACCOUNT_ID: ${{ secrets.IMP_CLOUDFLARE_ACCOUNT_ID }}
+      IMP_CLOUDFLARE_ZONE_ID: ${{ secrets.IMP_CLOUDFLARE_ZONE_ID }}
+      IMP_MAINTAINER: ${{ secrets.IMP_MAINTAINER }}
+      SRC: ghcr.io/slokh/imp:${{ github.sha }}
+    steps:
+      - name: Check the deploy variables are set
+        run: |
+          for name in IMP_DEPLOY_ROLE IMP_INSTANCE IMP_NAMESPACE IMP_ECR_REPOSITORY IMP_CLOUDFLARE_ACCOUNT_ID IMP_CLOUDFLARE_ZONE_ID IMP_MAINTAINER; do
+            if [ -z "${!name}" ]; then
+              echo "::error::Set the repository variable $name to deploy"
+              exit 1
+            fi
+          done
+          # The registry's address holds the account's number on its own.
+          echo "::add-mask::$(cut -d: -f5 <<<"$IMP_DEPLOY_ROLE")"
+      - uses: actions/checkout@v4
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ secrets.IMP_DEPLOY_ROLE }}
+          aws-region: us-east-1
+      - id: ecr
+        uses: aws-actions/amazon-ecr-login@v2
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Copy the image to ECR
+        run: |
+          dst="${{ steps.ecr.outputs.registry }}/$IMP_ECR_REPOSITORY:imp-${{ github.sha }}"
+          docker buildx imagetools create --tag "$dst" "$SRC"
+          echo "DST=$dst" >> "$GITHUB_ENV"
+      - name: Reconcile the tunnel and roll out on the host
+        env:
+          IMP_CLOUDFLARE_API_TOKEN: ${{ secrets.IMP_CLOUDFLARE_API_TOKEN }}
+          IMP_DISCORD_CLIENT_SECRET: ${{ secrets.IMP_DISCORD_CLIENT_SECRET }}
+          IMP_REPORTS_HOOK: ${{ secrets.IMP_REPORTS_HOOK }}
+        run: |
+          if [ -z "$IMP_CLOUDFLARE_API_TOKEN" ]; then
+            echo "::error::Set the repository secret IMP_CLOUDFLARE_API_TOKEN to deploy"
+            exit 1
+          fi
+          scripts/deploy.sh
+      - name: Check the public landing page and Imprint hosts
+        run: |
+          curl --fail --silent --show-error --max-time 10 --retry 12 --retry-all-errors --retry-delay 10 \
+            -D "$RUNNER_TEMP/home-headers" -o "$RUNNER_TEMP/home-landing" https://imp.house/
+          grep -qi '^x-robots-tag: noindex' "$RUNNER_TEMP/home-headers"
+          grep -Fq 'id="title">Make it in' "$RUNNER_TEMP/home-landing"
+          curl --fail --silent --show-error --max-time 10 --retry 12 --retry-all-errors --retry-delay 10 \
+            -D "$RUNNER_TEMP/imprint-headers" -o "$RUNNER_TEMP/imprint-helper" https://probe.imp.house/imp.js
+          grep -qi '^x-robots-tag: noindex' "$RUNNER_TEMP/imprint-headers"
+          grep -Fq 'window.imp' "$RUNNER_TEMP/imprint-helper"
+      - name: Check the public design system viewer
+        run: |
+          curl --fail --silent --show-error --max-time 10 https://imp.house/hex/ \
+            -D "$RUNNER_TEMP/design-headers" -o "$RUNNER_TEMP/design-viewer"
+          grep -qi '^x-robots-tag: noindex' "$RUNNER_TEMP/design-headers"
+          grep -Fq 'imp design system' "$RUNNER_TEMP/design-viewer"
+          curl --fail --silent --show-error --max-time 10 https://imp.house/imp-tokens.json | jq -e '.themes.dark.ink'
+      - name: Check the imp launcher when enabled
+        env:
+          ENABLED: ${{ secrets.IMP_DISCORD_CLIENT_SECRET != '' }}
+        run: |
+          [ "$ENABLED" = true ] || exit 0
+          curl --fail --silent --show-error --max-time 10 --retry 12 --retry-all-errors --retry-delay 10 \
+            -D "$RUNNER_TEMP/launcher-headers" -o "$RUNNER_TEMP/launcher-landing" https://open.imp.house/
+          grep -qi '^x-robots-tag: noindex' "$RUNNER_TEMP/launcher-headers"
+          cmp src/imprints/launcher-ui/index.html "$RUNNER_TEMP/launcher-landing"
+          curl --fail --silent --show-error --max-time 10 https://open.imp.house/api/config \
+            | jq -e '.redirect == "https://open.imp.house/oauth/callback"'
+      - name: Close the reports these commits deal with
+        env:
+          COMMITS: ${{ toJSON(github.event.commits.*.message) }}
+        run: jq -c '.[]' <<<"$COMMITS" | scripts/close-reports.sh
