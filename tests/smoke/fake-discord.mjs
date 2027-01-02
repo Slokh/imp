@@ -1311,6 +1311,7 @@ async function isolation(dispatch) {
   check('and nowhere else', !known.seen.includes('<votes') && !torn.seen.includes('<votes'))
   check('votes asked for in two channels at once are refused', torn.result.includes('on_message.channel differ'))
   const fetching = await use('10', 'schedule', { action: 'create', on_message: { links: ['video.example'] }, prompt: 'fetch the video' })
+  await use('10', 'schedule', { action: 'create', on_message: { links: ['slow.example'] }, every_minutes: 60, prompt: 'fetch the slow one' })
   const clips = [1, 2, 3].map((one) => message(nextId(), '10', alex, 'https://video.example/' + one))
   const fetched = () => clips.filter((clip) => asks.some((ask) => JSON.stringify(ask.messages).includes('message_id=\\"' + clip.id)))
   const before = sent.length
@@ -1318,12 +1319,13 @@ async function isolation(dispatch) {
   for (const clip of clips) dispatch('MESSAGE_CREATE', clip)
   await until(() => sent.length >= before + clips.length, 10_000)
   check('a turn for each link runs for every one, even posted together, and never expires', sent.length === before + clips.length && fetched().length === clips.length && /expires\\*":null/.test(fetching.result))
-  const asking = [message(nextId(), '10', alex, '<@900> what happens in https://video.example/4'), message(nextId(), '10', alex, '<@900> what happens in https://other.example/4')]
+  const sites = ['video.example/4', 'other.example/4', 'slow.example/1', 'slow.example/2']
   const earlier = sent.length
-  for (const one of asking) dispatch('MESSAGE_CREATE', one)
-  await until(() => sent.length >= earlier + 3, 10_000)
-  const told = ['video', 'other'].map((site) => asks.some((ask) => { const last = JSON.stringify(ask.messages.at(-1)); return last.includes('https://' + site + '.example/4') && last.includes('<handled>') && last.includes('fetch the video') }))
-  check('asking imp about such a link still runs its turn, and the answer is told not to post it again', sent.length === earlier + 3 && isDeepStrictEqual(told, [true, false]))
+  for (const site of sites) dispatch('MESSAGE_CREATE', message(nextId(), '10', alex, '<@900> what happens in https://' + site))
+  await until(() => sent.length >= earlier + 6, 10_000)
+  await wait(500)
+  const told = sites.map((site) => asks.some((ask) => { const last = JSON.stringify(ask.messages.at(-1)); return last.slice(last.lastIndexOf('<message ')).includes(site) && last.includes('<handled>') && last.includes('fetch the') }))
+  check('asking imp about such a link still runs its turn, and the answer is told so, but not while the schedule cools down', sent.length === earlier + 6 && isDeepStrictEqual(told, [true, false, true, false]))
   past.unshift(print)
   const queue = await use('10', 'discord_read', { channel: 'random', reactions: true })
   check('and its votes can be read, without imp\'s own', queue.result.includes('👍') && /👍\\*":2/.test(queue.result))

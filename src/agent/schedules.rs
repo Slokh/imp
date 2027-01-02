@@ -126,14 +126,20 @@ impl Agents {
     /// posting as written or running a turn that sees the message. One that only reacts does so every time,
     /// and so does one that runs a turn for files or links, unless it sets a cooldown.
     /// imp's own messages only get reactions: votes on what it found or made.
-    pub async fn on_message(self: &Arc<Self>, message: &crate::db::Message) {
+    /// Gives what a turn answering the message is told about the turns it set off that post here too,
+    /// so the same thing isn't posted twice.
+    pub async fn on_message(self: &Arc<Self>, message: &crate::db::Message) -> String {
+        let mut handled = String::new();
         let mine = self.app.cache().me.is_some_and(|me| me.to_string() == message.author_id);
         if message.bot && !mine {
-            return;
+            return handled;
         }
         let triggers = match self.app.db().message_triggers(&message.guild_id, &message.channel_id).await {
             Ok(triggers) => triggers,
-            Err(error) => return crate::log(json!({ "event": "trigger.unread", "error": error })),
+            Err(error) => {
+                crate::log(json!({ "event": "trigger.unread", "error": error }));
+                return handled;
+            }
         };
         let now = now();
         for schedule in triggers {
@@ -141,7 +147,12 @@ impl Agents {
             let Ok(channel) = schedule.channel_id.parse::<Id>() else { continue };
             if !on.react.is_empty() {
                 if schedule.due_at > now && on.matches(message) && !(mine && self.answers_entry(on, message).await) {
-                    self.react_to(channel, &schedule, message, &on.react, now).await;
+                    // Beside the rest: Discord takes reactions slowly, and an answer may be waiting.
+                    let (agents, schedule, message) = (Arc::clone(self), schedule.clone(), message.clone());
+                    nanocode_executor::spawn(async move {
+                        let emojis = schedule.on_message.as_ref().map(|on| on.react.as_slice()).unwrap_or_default();
+                        agents.react_to(channel, &schedule, &message, emojis, now).await;
+                    });
                 }
                 continue;
             }
@@ -169,9 +180,16 @@ impl Agents {
                     text::escape(&message.content.chars().take(500).collect::<String>()),
                 );
                 let schedule = crate::db::Schedule { due_at: fired, ..schedule.clone() };
+                if schedule.channel_id == message.channel_id {
+                    handled.push_str(&format!(
+                        "\n<handled>A schedule here is already doing this for this message, in a post of its own: \"{}\". Don't do or post that again, even if asked to. Answer whatever else the message asks; if nothing is left, reply with nothing at all.</handled>",
+                        text::escape(&schedule.prompt),
+                    ));
+                }
                 self.run_schedule(channel, &schedule, None, Some(seen), now).await;
             }
         }
+        handled
     }
 
     /// Whether a reply of imp's is about something already up for votes, so talking about it doesn't put it up twice.
@@ -192,24 +210,6 @@ impl Agents {
                     "\n<votes emojis=\"{}\" on=\"{}\">People vote here on posts with these files or links. If this message asks for a new entry in words, put it up too: add these to it with discord_react, in order. Not for chat, questions or follow-ups.</votes>",
                     text::escape(&on.react.join(" ")),
                     text::escape(&[on.files.as_slice(), on.links.as_slice()].concat().join(" ")),
-                )
-            })
-            .collect()
-    }
-
-    /// What a turn is told when its message's file or link also sets off turns of their own that post here,
-    /// so the same thing isn't posted twice. One with a cooldown may not fire, so it isn't counted on.
-    pub(super) async fn handled(&self, message: &crate::db::Message) -> String {
-        let triggers = self.app.db().message_triggers(&message.guild_id, &message.channel_id).await.unwrap_or_default();
-        let now = now();
-        triggers
-            .iter()
-            .filter(|schedule| schedule.due_at > now && !schedule.post && schedule.every_ms.is_none() && schedule.channel_id == message.channel_id)
-            .filter(|schedule| schedule.on_message.as_ref().is_some_and(|on| on.react.is_empty() && on.shares() && on.matches(message)))
-            .map(|schedule| {
-                format!(
-                    "\n<handled>A schedule here is already doing this for the message's file or link, in a post of its own: \"{}\". Don't do or post that again, even if asked to. Answer whatever else the message asks; if nothing is left, reply with nothing at all.</handled>",
-                    text::escape(&schedule.prompt),
                 )
             })
             .collect()
