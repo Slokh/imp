@@ -969,6 +969,8 @@ async function maintain(dispatch, request, alexCookie, published) {
   const api = '/api/console'
 
   const now = Date.now(), day = 86_400_000
+  // Dated ahead, so it still counts as today's when the run crosses midnight.
+  const today = now + 3_600_000
   const [made, chain, tools] = sql("SELECT t.request_id, t.thread_id, t.tools FROM imp.turns t JOIN imp.imprint_versions v ON v.request = t.request_id WHERE v.version = 1 LIMIT 1").split('|')
   sql('DELETE FROM imp.spend; DELETE FROM imp.events')
   sql(`INSERT INTO imp.turns (request_id, guild_id, channel_id, status, created_at, thread_id, error) VALUES ('${made}~a5', '1', '10', 'failed', ${now}, '${chain}', 'walrus')`)
@@ -976,8 +978,8 @@ async function maintain(dispatch, request, alexCookie, published) {
   const scheduled = 's77.' + now + '.102', deleted = [null, null, null, null]
   const paid = [
     // One reply that published an Imprint, and one tried twice: the first attempt was paid for, and nobody knows what the second cost.
-    [now, '1', '10', chain, made, 'reply', 'openrouter', 'a/model', 1000, 600, 0, 100, 0.5, 'charged'], [now, '1', '10', chain, made, 'image', 'openrouter', 'a/painter', 10, 0, 0, 50, 0.25, 'charged'],
-    [now, '1', '10', chain, made + '~a5', 'reply', 'openrouter', 'a/model', 500, 0, 0, 20, 0.125, 'charged'], [now, '1', '10', chain, made + '~a5', 'reply', 'google', 'a/new', 40, 0, 0, 5, null, null],
+    [today, '1', '10', chain, made, 'reply', 'openrouter', 'a/model', 1000, 600, 0, 100, 0.5, 'charged'], [today, '1', '10', chain, made, 'image', 'openrouter', 'a/painter', 10, 0, 0, 50, 0.25, 'charged'],
+    [today, '1', '10', chain, made + '~a5', 'reply', 'openrouter', 'a/model', 500, 0, 0, 20, 0.125, 'charged'], [today, '1', '10', chain, made + '~a5', 'reply', 'google', 'a/new', 40, 0, 0, 5, null, null],
     [now - 3 * day, '1', '12', 's77t1', scheduled, 'reply', 'openrouter', 'a/model', 200, 0, 0, 20, 0.0625, 'list'], [now - 3 * day, '1', '12', 's77t1', scheduled, 'mercator', 'mercator', 'exa POST /contents', null, null, null, null, 0.03125, 'charged'],
     // A second server, one whose data was deleted, and a reply from long ago.
     [now - 8 * day, '2', '20', 't2', 'r2', 'history', 'openrouter', 'a/model', 90, 0, 0, 9, 2, 'charged'],
@@ -1059,8 +1061,6 @@ async function maintain(dispatch, request, alexCookie, published) {
     const answer = await request(api, { cookie, value: { server, action: 'limit', usd } })
     return answer.status === 200 ? JSON.parse(answer.data) : answer.status
   }
-  // Dated ahead, so it still counts as today's when the run crosses midnight.
-  sql(`UPDATE imp.spend SET at = at + 3600000 WHERE at = ${now}`)
   // The canned replies cost a little too, where the price list can be read.
   const about = (usd) => Math.abs(usd - 0.875) < 0.01
   const own = (view) => view.known.find(({ id }) => id === '1')
