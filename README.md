@@ -173,7 +173,7 @@ Anyone in a server can write a report, so the task's prompt should treat it as d
 
 This is how the maintainer's own instance ships; a fork can skip it and run with Docker Compose as above. Without the variables below the deploy job fails and nothing else is affected.
 
-On a push to `main`, CI copies the image to ECR and rolls it out on the k3s host through AWS Systems Manager. It reads these repository variables (Settings → Secrets and variables → Actions → Variables) and fails if one is unset:
+On a push to `main`, CI copies the image to ECR and rolls it out on the k3s host through AWS Systems Manager. It reads these repository variables (Settings → Secrets and variables → Actions → Variables) and fails if one is unset. Its logs hide their values:
 
 - `IMP_DEPLOY_ROLE`: the IAM role ARN GitHub's OIDC token assumes
 - `IMP_INSTANCE`: the EC2 instance ID of the k3s host
