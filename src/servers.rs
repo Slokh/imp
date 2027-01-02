@@ -216,6 +216,17 @@ pub async fn save_channels(app: &App, guild: Id, only: Option<&[Id]>) {
     }
 }
 
+/// Takes a server's emojis off Discord, before the list of them is deleted.
+async fn delete_emojis(app: &App, guild: &str) {
+    let Some(application) = app.cache().application else { return };
+    let Ok(emojis) = app.db().own_emojis(guild).await else { return };
+    for emoji in emojis {
+        if let Err(error) = app.rest.delete_application_emoji(application, &emoji).await {
+            crate::log(json!({ "event": "emoji.undeleted", "error": error.to_string() }));
+        }
+    }
+}
+
 /// Deletes the data of servers imp was removed from long enough ago.
 pub async fn tick(app: &App, now: i64) {
     let due = match app.db().removed_servers(now - KEPT).await {
@@ -223,6 +234,7 @@ pub async fn tick(app: &App, now: i64) {
         Err(error) => return crate::log(json!({ "event": "server.unread", "error": error })),
     };
     for guild in due {
+        delete_emojis(app, &guild).await;
         match app.db().delete_server(&guild).await {
             Ok(()) => {
                 app.forget_server(guild.parse().unwrap_or_default());

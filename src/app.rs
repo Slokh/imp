@@ -33,8 +33,6 @@ pub struct App {
     pub images: Option<crate::image::Images>,
     /// Paid outside APIs, when the maintainer connected Mercator (mercator.rs).
     pub mercator: OnceLock<crate::mercator::Mercator>,
-    /// The bot's own emojis (usable in any server), loaded on READY.
-    pub bot_emojis: Mutex<Vec<String>>,
     /// Payloads for the gateway connection, such as presence updates.
     pub gateway: nanocode_sync::unbounded::Sender<serde_json::Value>,
     turns: Mutex<HashMap<String, Arc<Turn>>>,
@@ -116,7 +114,6 @@ impl App {
         gateway: nanocode_sync::unbounded::Sender<serde_json::Value>,
     ) -> Self {
         Self {
-            bot_emojis: Mutex::new(Vec::new()),
             gateway,
             images,
             mercator: OnceLock::new(),

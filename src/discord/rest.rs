@@ -220,15 +220,15 @@ impl Rest {
         self.call(Method::DELETE, &format!("/channels/{channel}/messages/{message}"), Body::Empty).await.map(drop)
     }
 
-    /// The bot's own emojis, usable in any server, as <:name:id> or <a:name:id>.
-    pub async fn application_emojis(&self, application: Id) -> Result<Vec<String>> {
-        let value: Value = self.get(&format!("/applications/{application}/emojis")).await?;
-        Ok(value["items"].as_array().into_iter().flatten().filter_map(emoji_mention).collect())
-    }
-
+    /// Makes an emoji of the bot's own, as <:name:id>. Discord lets it be used in any server.
     pub async fn create_application_emoji(&self, application: Id, name: &str, data_uri: &str) -> Result<String> {
         let created = self.call(Method::POST, &format!("/applications/{application}/emojis"), Body::Json(&json!({ "image": data_uri, "name": name }))).await?;
         emoji_mention(&created).ok_or_else(|| Error("Discord returned no emoji".to_owned()))
+    }
+
+    pub async fn delete_application_emoji(&self, application: Id, emoji: &str) -> Result<()> {
+        let id = emoji.trim_end_matches('>').rsplit(':').next().unwrap_or_default();
+        self.call(Method::DELETE, &format!("/applications/{application}/emojis/{id}"), Body::Empty).await.map(drop)
     }
 
     pub async fn typing(&self, channel: Id) -> Result<()> {
