@@ -84,12 +84,13 @@ pub(super) async fn ask(app: &App, turn: &Turn, input: &Value) -> Result<Value, 
     for finding in findings {
         match finding.notes {
             Ok(notes) => {
-                let mut cited: Vec<Value> = Vec::new();
+                let mut cited: Vec<String> = Vec::new();
                 for id in notes.split(|c: char| !c.is_ascii_digit()).filter(|id| id.len() >= 17) {
-                    if let Some(message) = by_id.get(id)
-                        && !cited.iter().any(|seen| seen["message_id"] == id)
-                    {
-                        cited.push(json!({ "message_id": id, "url": view(app, message, "")["url"] }));
+                    if let Some(message) = by_id.get(id) {
+                        let link = format!("{}/{id}", message.channel_id);
+                        if !cited.contains(&link) {
+                            cited.push(link);
+                        }
                     }
                 }
                 found.push(json!({ "from": text::timestamp(finding.from), "to": text::timestamp(finding.to), "notes": notes, "cited": cited }));
@@ -103,6 +104,7 @@ pub(super) async fn ask(app: &App, turn: &Turn, input: &Value) -> Result<Value, 
         "from": messages.first().map(|message| text::timestamp(message.created_at)),
         "to": messages.last().map(|message| text::timestamp(message.created_at)),
         "older_not_read": older,
+        "links": format!("https://discord.com/channels/{}/", turn.guild),
         "findings": found,
         "errors": errors,
     }))

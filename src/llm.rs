@@ -59,6 +59,11 @@ pub struct Reply {
 }
 
 impl Reply {
+    /// Whether the model ran out of tokens before it was done.
+    pub fn cut_off(&self) -> bool {
+        ["length", "max_tokens", "MAX_TOKENS", "max_output_tokens"].iter().any(|limit| self.ended["reason"] == *limit || self.ended["detail"] == *limit)
+    }
+
     fn source(&mut self, url: Option<&str>, title: Option<&str>) {
         let Some(url) = url.filter(|url| url.starts_with("https://") || url.starts_with("http://")) else { return };
         if self.sources.len() < MAX_SOURCES && !self.sources.iter().any(|(seen, _)| seen == url) {
@@ -639,6 +644,9 @@ mod tests {
         assert_eq!(ended(&json!({ "stop_reason": "end_turn", "content": [] })), json!({ "reason": "end_turn" }));
         let unfinished = json!({ "status": "incomplete", "incomplete_details": { "reason": "max_output_tokens" }, "error": null });
         assert_eq!(ended(&unfinished), json!({ "reason": "incomplete", "detail": "max_output_tokens" }));
+        let cut_off = |reply: &Value| Reply { ended: ended(reply), ..Reply::default() }.cut_off();
+        assert!(cut_off(&cut) && cut_off(&unfinished) && cut_off(&json!({ "stop_reason": "max_tokens" })));
+        assert!(!cut_off(&json!({ "stop_reason": "end_turn" })) && !cut_off(&json!({ "choices": [{ "finish_reason": "stop" }] })));
     }
 
     #[test]

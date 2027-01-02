@@ -95,9 +95,10 @@ pub(super) fn output_schema(name: &str) -> Value {
             "from": { "type": ["string", "null"] },
             "to": { "type": ["string", "null"] },
             "older_not_read": { "type": "integer", "description": "Older messages that matched but didn't fit; narrow with after/before to read them." },
+            "links": { "type": "string" },
             "findings": { "type": "array", "items": { "type": "object", "properties": {
                 "from": { "type": "string" }, "to": { "type": "string" }, "notes": { "type": "string" },
-                "cited": { "type": "array", "items": { "type": "object", "properties": { "message_id": { "type": "string" }, "url": { "type": "string" } } } },
+                "cited": { "type": "array", "items": { "type": "string" }, "description": "The messages it rests on, as channel_id/message_id: put `links` in front for the url." },
             } } },
             "errors": { "type": "array", "items": { "type": "string" } },
         } }),
