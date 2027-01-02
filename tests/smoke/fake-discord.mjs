@@ -1058,6 +1058,8 @@ async function maintain(dispatch, request, alexCookie, published) {
     const answer = await request(api, { cookie, value: { server, action: 'limit', usd } })
     return answer.status === 200 ? JSON.parse(answer.data) : answer.status
   }
+  // Dated ahead, so it still counts as today's when the run crosses midnight.
+  sql(`UPDATE imp.spend SET at = at + 3600000 WHERE at = ${now}`)
   // The canned replies cost a little too, where the price list can be read.
   const about = (usd) => Math.abs(usd - 0.875) < 0.01
   const own = (view) => view.known.find(({ id }) => id === '1')
