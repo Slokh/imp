@@ -170,7 +170,7 @@ pub(super) fn output_schema(name: &str) -> Value {
             "library": { "type": ["string","null"] },
             "library_button": { "type": "boolean" },
             "imprints": { "type": "array", "items": { "type": "object", "properties": {
-                "name": { "type":"string" }, "url": { "type":"string" }, "activity": { "type":"boolean" }, "version": { "type":"integer" }
+                "name": { "type":"string" }, "url": { "type":"string" }, "activity": { "type":"boolean" }, "version": { "type":"integer" }, "people": { "type": ["object","null"] }
             } } }
         } }),
         "imprint_state" => json!({ "type": "object", "properties": {
@@ -258,7 +258,7 @@ pub(super) fn definitions() -> Vec<(&'static str, &'static str, Value)> {
         ),
         (
             "imprint_list",
-            "Look up actual Imprints and their current URLs in this server, including the library link, which asks for Discord sign-in. Use this when asked what is published or for a link; do not guess URLs from chat. Only lists Imprints from channels everyone in this reply can read. When asked for the server's games or its library, set library to true for a button-only reply and don't list them in chat. If library_button is false, give the library link when there is one.",
+            "Look up actual Imprints and their current URLs in this server, including the library link, which asks for Discord sign-in. Use this when asked what is published or for a link; do not guess URLs from chat. people says how many opened it signed in: in all, on more than one day (came_back) and by UTC day, counted since January 1, 2027. Only lists Imprints from channels everyone in this reply can read. When asked for the server's games or its library, set library to true for a button-only reply and don't list them in chat. If library_button is false, give the library link when there is one.",
             json!({ "type": "object", "properties": { "library": { "type": "boolean" } } }),
         ),
         (

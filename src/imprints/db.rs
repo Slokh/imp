@@ -1,3 +1,5 @@
+use std::collections::HashMap;
+
 use nanocode::durability::{SqlAccess, SqlRow, SqlStatement};
 use serde_json::Value;
 
@@ -35,6 +37,13 @@ pub const SCHEMA: &[&str] = &[
         avatar_hash TEXT NOT NULL,
         image TEXT NOT NULL,
         PRIMARY KEY (imprint, player)
+    )",
+    // Who opened it signed in on each UTC day: the player's ID in that Imprint, not their Discord account.
+    "CREATE TABLE IF NOT EXISTS imprint_opens (
+        imprint TEXT NOT NULL REFERENCES imprints(id) ON DELETE CASCADE,
+        day DATE NOT NULL DEFAULT (now() AT TIME ZONE 'UTC')::date,
+        player TEXT NOT NULL,
+        PRIMARY KEY (imprint, day, player)
     )",
 ];
 
@@ -286,6 +295,22 @@ impl Db {
                 })
                 .collect()
         })
+    }
+
+    pub async fn imprint_opened(&self, id: &str, player: &str) -> Result<(), String> {
+        let sql = "INSERT INTO imprint_opens (imprint, player) SELECT id, $2 FROM imprints WHERE id=$1 ON CONFLICT DO NOTHING";
+        self.query(SqlAccess::Write, "imprints.opened", sql, &[id, player]).await.map(drop)
+    }
+
+    /// How many people opened each of a server's Imprints: in all, on more than one day, and on each of the last 14 days it was opened.
+    pub async fn imprint_openers(&self, guild: &str) -> Result<HashMap<String, Value>, String> {
+        let sql = "SELECT i.id, jsonb_build_object(
+                'all', (SELECT count(DISTINCT player) FROM imprint_opens WHERE imprint=i.id),
+                'came_back', (SELECT count(*) FROM (SELECT 1 FROM imprint_opens WHERE imprint=i.id GROUP BY player HAVING count(*) > 1) AS back),
+                'by_day', (SELECT jsonb_object_agg(day, people) FROM (SELECT day, count(*) AS people FROM imprint_opens WHERE imprint=i.id GROUP BY day ORDER BY day DESC LIMIT 14) AS days))::text
+             FROM imprints i WHERE i.guild=$1 AND EXISTS (SELECT 1 FROM imprint_opens WHERE imprint=i.id)";
+        let rows = self.query(SqlAccess::Read, "imprints.openers", sql, &[guild]).await?;
+        Ok(rows.iter().filter_map(|row| Some((entry(row, 0).to_owned(), serde_json::from_str(entry(row, 1)).ok()?))).collect())
     }
 
     pub async fn published_in(&self, request: &str, guild: &str) -> Result<Option<Imprint>, String> {
@@ -540,5 +565,14 @@ pub async fn verify_revisions(db: &Db) {
     for changes in [r#"{"../x":"dHdv"}"#, r#"{"v/1.txt":"dHdv"}"#, r#"{"index.html":"!"}"#, r#"{"imprint.json":"e30"}"#] {
         assert!(super::revise(db, host, "toy", false, changes).await.is_err(), "{changes}");
     }
+
+    assert!(db.imprint_openers(guild).await.unwrap().is_empty());
+    for player in ["one", "one", "two"] {
+        db.imprint_opened(&first.id, player).await.unwrap();
+    }
+    db.query(SqlAccess::Write, "test.opened", "INSERT INTO imprint_opens VALUES ($1, '2026-12-31', 'one')", &[&first.id]).await.unwrap();
+    let opened = db.imprint_openers(guild).await.unwrap().remove(&first.id).unwrap();
+    assert_eq!((&opened["all"], &opened["came_back"], &opened["by_day"]["2026-12-31"]), (&2.into(), &1.into(), &1.into()));
+    assert_eq!(opened["by_day"].as_object().unwrap().values().filter_map(Value::as_i64).sum::<i64>(), 3, "once per person a day");
     db.imprint_delete(&first.id).await.unwrap();
 }

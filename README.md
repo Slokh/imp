@@ -109,6 +109,8 @@ Every server has an address like `s-0123456789abcdef.imp.house` that never chang
 
 The server's address opens its library. It asks for Discord sign-in and lists the Imprints whose original and latest publishing channels the member can see. That keeps the list private, not the pages.
 
+imp counts how many people open each Imprint a day, and how many came back another day. It counts people who sign in, which every Activity needs, and keeps an ID that means nothing outside that Imprint. Ask imp how many people play something, or run `scripts/debug.sh imprints`.
+
 A page that was never published can be picked up from another reply chain: ask imp to go on with it, and it copies the files into the new conversation. That works only where everyone who sees the reply can also read the channel it was built in.
 
 There are no slash commands. People set up their server by asking imp:
