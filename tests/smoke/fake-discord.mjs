@@ -1318,6 +1318,12 @@ async function isolation(dispatch) {
   for (const clip of clips) dispatch('MESSAGE_CREATE', clip)
   await until(() => sent.length >= before + clips.length, 10_000)
   check('a turn for each link runs for every one, even posted together, and never expires', sent.length === before + clips.length && fetched().length === clips.length && /expires\\*":null/.test(fetching.result))
+  const asking = [message(nextId(), '10', alex, '<@900> what happens in https://video.example/4'), message(nextId(), '10', alex, '<@900> what happens in https://other.example/4')]
+  const earlier = sent.length
+  for (const one of asking) dispatch('MESSAGE_CREATE', one)
+  await until(() => sent.length >= earlier + 3, 10_000)
+  const told = ['video', 'other'].map((site) => asks.some((ask) => { const last = JSON.stringify(ask.messages.at(-1)); return last.includes('https://' + site + '.example/4') && last.includes('<handled>') && last.includes('fetch the video') }))
+  check('asking imp about such a link still runs its turn, and the answer is told not to post it again', sent.length === earlier + 3 && isDeepStrictEqual(told, [true, false]))
   past.unshift(print)
   const queue = await use('10', 'discord_read', { channel: 'random', reactions: true })
   check('and its votes can be read, without imp\'s own', queue.result.includes('👍') && /👍\\*":2/.test(queue.result))

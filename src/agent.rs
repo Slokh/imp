@@ -245,6 +245,7 @@ impl Agents {
         }
         let (session, mut turn) = self.turn_for(&message, &stored, None).await;
         turn.prompt.push_str(&self.votes(&stored).await);
+        turn.prompt.push_str(&self.handled(&stored).await);
         let handle = self.session(&session, channel);
         let control = {
             let mut running = handle.running.lock().expect("running lock");
