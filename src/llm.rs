@@ -2,7 +2,8 @@
 //! API for Claude, Gemini's API for Gemini, OpenAI's Responses API for GPT and OpenRouter's chat
 //! API for any other model. Web
 //! search, page reads and the archive readers all go through here, so a turn
-//! never pays a second model and switching models switches all of them.
+//! needs no second provider and switching models switches them all. The exception is web calls on
+//! OpenRouter, which a cheaper model answers (WEB_READER).
 
 use std::{
     collections::{HashMap, HashSet},
@@ -27,6 +28,11 @@ const MAX_SEARCHES: u32 = 5;
 const MAX_FETCHES: u32 = 2;
 const MAX_SOURCES: usize = 10;
 const THINKING_BUDGET: u32 = 1_024;
+/// Answers web searches and page reads on OpenRouter, from the results its search puts in the prompt. On 24
+/// made-up questions its answers held up against the main model's for about half the price.
+const WEB_READER: &str = "anthropic/claude-haiku-5.5";
+/// Without this it takes "fetch it" to mean a tool it doesn't have.
+const WEB_RESULTS: &str = "You have no tools: the search has been run for you and its results are in this conversation, with the text of the pages. For a page you were asked to read, the result from the same address is the page, even if it's written a little differently (www, a trailing slash, index.html). If no result is that page, say only that it couldn't be read.";
 
 /// The provider's own web tool a call may use.
 pub enum Web<'a> {
@@ -61,7 +67,7 @@ impl Reply {
     }
 }
 
-/// Asks the main model and returns its text and the pages it rests on. A web search that comes back blank
+/// Asks the model and returns its text and the pages it rests on. A web search that comes back blank
 /// is asked once more.
 pub async fn ask(config: &Config, ask: Ask<'_>) -> Result<Reply, String> {
     let mut reply = ask_once(config, &ask).await?;
@@ -267,26 +273,34 @@ async fn openai(config: &Config, client: &Client, model: &str, ask: &Ask<'_>) ->
 async fn openrouter(config: &Config, client: &Client, model: &str, ask: &Ask<'_>) -> Result<Reply, String> {
     let key = config.openrouter_key.as_deref().ok_or("OPENROUTER_API_KEY is required for an OpenRouter model")?;
     let mut user = ask.user.clone();
+    let mut system = ask.system.to_owned();
     let mut body = json!({
-        "model": model,
         "max_tokens": ask.max_tokens,
         "usage": { "include": true },
         // Thinking counts toward max_tokens and is billed as output, and these calls only have to report what they read.
         "reasoning": { "effort": "low" },
     });
-    match &ask.web {
-        Some(Web::Search { domains }) => {
-            if !domains.is_empty() {
-                user = format!("{user}\n\nSearch only these sites: {}", domains.join(", "));
+    let mut asked = model;
+    if let Some(web) = &ask.web {
+        let results = match web {
+            Web::Search { domains } => {
+                if !domains.is_empty() {
+                    user = format!("{user}\n\nSearch only these sites: {}", domains.join(", "));
+                }
+                MAX_SEARCHES
             }
-            body["plugins"] = json!([{ "id": "web", "max_results": MAX_SEARCHES }]);
-        }
-        Some(Web::Fetch { .. }) => body["plugins"] = json!([{ "id": "web", "max_results": MAX_FETCHES }]),
-        None => {}
+            Web::Fetch { .. } => MAX_FETCHES,
+        };
+        asked = WEB_READER;
+        system = format!("{system} {WEB_RESULTS}");
+        // The main model steps in when the reader is down. The engine is named because Claude's own search costs more.
+        body["models"] = json!([WEB_READER, model]);
+        body["plugins"] = json!([{ "id": "web", "engine": "exa", "max_results": results }]);
     }
-    body["messages"] = json!([{ "role": "system", "content": ask.system }, { "role": "user", "content": user }]);
+    body["messages"] = json!([{ "role": "system", "content": system }, { "role": "user", "content": user }]);
+    body["model"] = asked.into();
     let request = client.post(OPENROUTER_CHAT).header("authorization", format!("Bearer {key}")).json(&body);
-    let reply = ask.send((OPENROUTER, model), request, |reply| (charged(reply), Usage::chat(&reply["usage"]))).await?;
+    let reply = ask.send((OPENROUTER, asked), request, |reply| (charged(reply), Usage::chat(&reply["usage"]))).await?;
     let message = &reply["choices"][0]["message"];
     let mut out = Reply { text: message["content"].as_str().unwrap_or_default().to_owned(), ended: ended(&reply), ..Reply::default() };
     for note in message["annotations"].as_array().into_iter().flatten() {
