@@ -401,7 +401,8 @@ pub(super) fn definitions() -> Vec<(&'static str, &'static str, Value)> {
         (
             "discord_poll",
             "Post a native Discord poll (create), in this channel or another one the asker can post in, \
-             or read a poll's votes and who cast each one (results), open or closed. When it closes you announce the winner there without being asked, so don't schedule that.",
+             or read a poll's votes and who cast each one (results), open or closed. When it closes you announce the winner there without being asked, so don't schedule that. \
+             Use results to say who voted, who hasn't, and what won.",
             json!({
                 "type": "object",
                 "properties": {
@@ -419,7 +420,7 @@ pub(super) fn definitions() -> Vec<(&'static str, &'static str, Value)> {
         ),
         (
             "discord_event",
-            "Discord server events: create one (a watch party, game night or meetup) that shows in the server's Events with a time and place, where people RSVP by marking Interested; list upcoming events; read who is interested; or edit or cancel an event you made. When one starts, you ping whoever marked Interested in the channel it was made from, so don't schedule that. A place is a voice channel (voice_channel) or any text such as a channel name or an address (location).",
+            "Discord server events: create one (a watch party, game night or meetup) that shows in the server's Events with a time and place, where people RSVP by marking Interested; list upcoming events; read who is interested; or edit or cancel an event you made. When one starts, you ping whoever marked Interested in the channel it was made from, so don't schedule that. Share the link it returns. Discord has no \"can't make it\" on events, so add a poll only when people want to say no too. A scheduled turn may make one for the schedule's author. A place is a voice channel (voice_channel) or any text such as a channel name or an address (location).",
             json!({
                 "type": "object",
                 "properties": {
@@ -555,10 +556,14 @@ pub(super) fn definitions() -> Vec<(&'static str, &'static str, Value)> {
         ),
         (
             "schedule",
-            "Schedule a turn of your own for later, in this channel or another one the asker can post in: a reminder, a recurring post (a daily question, a weekly recap) or something to check at a set time. \
+            "Schedule a turn of your own for later, in this channel or another one the asker can post in: a reminder, a recurring post (a daily question, a weekly recap), something to do when a matching message is posted, or waiting until a price, score or page changes. \
+             A time with no zone is in the asker's zone; when zone_from is not set, say the zone you used so they can correct it. Confirm the time in their zone. \
+             Write the prompt so a later you can act on it alone. For a plain reminder, set post and start the text by mentioning whoever it's for. \
+             For \"ping whoever hasn't voted\", put everyone who might need it in ping and the poll's message id in the prompt, then read the results when it runs and mention only those who haven't. \
              When it is due you get a turn with the prompt, and your reply is posted in that channel as a new message, which may ping whoever scheduled it and the people in ping. List or cancel the schedules in channels this one can read. \
              With watch, it instead checks a public URL every every_minutes without you and gives you a turn only once the condition holds (then it ends), \
              or when it expires: for \"tell me when the price passes X\", \"when the game ends\" or \"when this page changes\". \
+             Before creating one, fetch the URL yourself and check the path gives the value you expect. Pick the slowest interval that still answers in time, and say what you'll watch and until when. \
              A watch with op live is a live dashboard instead (a game score, a price, a status): it posts one message and edits it in place every every_minutes \
              (1 to 60) with its template filled from the JSON reply, without you, for up to expires_in_hours (3 when left out, at most 12).",
             json!({
@@ -571,7 +576,7 @@ pub(super) fn definitions() -> Vec<(&'static str, &'static str, Value)> {
                     "every_minutes": { "type": "integer", "minimum": 1, "maximum": 527_040, "description": "Repeat this often (1440 is daily, 10080 weekly), at least 60, or 5 for a watch, 10 for on_message, or 1 to 60 for a live watch; once when left out. Required for a watch." },
                     "watch": {
                         "type": "object",
-                        "description": "For create: check a public URL each run and wake only when this holds. Find a JSON API for the data first (fetch_url or web_fetch) and test the path on its reply.",
+                        "description": "For create: check a public URL each run and wake only when this holds. Find a JSON API for the data first with fetch_url.",
                         "properties": {
                             "url": { "type": "string", "description": "A public http(s) URL, ideally a JSON API." },
                             "path": { "type": "string", "description": "Dotted path to the value in a JSON reply, such as bitcoin.usd or events.0.status.type.completed; the whole page when left out." },
@@ -593,7 +598,7 @@ pub(super) fn definitions() -> Vec<(&'static str, &'static str, Value)> {
                             "contains": { "type": "string", "description": "Only messages containing this text (case-insensitive)." },
                             "files": { "type": "array", "items": { "type": "string" }, "maxItems": 20, "description": "Only messages with a file of one of these types, such as [\"stl\", \"3mf\"]." },
                             "links": { "type": "array", "items": { "type": "string" }, "maxItems": 20, "description": "Only messages linking to one of these sites, such as [\"printables.com\", \"makerworld.com\"]. With files too, either is enough." },
-                            "react": { "type": "array", "items": { "type": "string" }, "maxItems": 5, "description": "Add these emojis to every matching message, with no turn, no prompt and no cooldown, until cancelled or expires_in_days. For votes on what people post, such as a queue. Pick files and links that only real entries have, so chat in the channel is left alone. What you find or make there gets them too, when your reply has such a file or link; a text-only idea goes up when someone asks you for it there or adds the emoji themselves." },
+                            "react": { "type": "array", "items": { "type": "string" }, "maxItems": 5, "description": "Add these emojis to every matching message, with no turn, no prompt and no cooldown, until cancelled or expires_in_days. For votes on what people post, such as a queue. Pick files and links that only real entries have, so chat in the channel is left alone, and tell people how a text-only idea joins. What you find or make there gets them too, when your reply has such a file or link; a text-only idea goes up when someone asks you for it there or adds the emoji themselves." },
                         },
                     },
                     "before_poll_ends": { "type": "string", "description": "For create, instead of at: a poll's message id or link; runs when it closes, or before_minutes before." },
@@ -638,10 +643,12 @@ pub(super) fn definitions() -> Vec<(&'static str, &'static str, Value)> {
              remember only when someone asks you to remember something (a fact, running joke, preference or plan): text is the plain gist; aliases are the exact \
              catchphrases, custom emojis (<:name:id>) or stickers (sticker:<id>) people use for it, so you'll understand them when they come up; about is who it's about; \
              join_only marks a bit you only ever follow, never start; sensitive keeps something personal to conversations with the person it's about. \
+             Confirm in a few plain words, not with a reaction. \
              Memories are seen from channels that can read the one they were made in, so never keep secrets. list shows the newest memories visible here (with text, the ones \
              containing it) and the asker's boundaries; forget drops a memory by id. nickname sets what the asker likes to be called (an empty list clears it); people set only their own. \
              boundary keeps you from doing something to the asker: no_react (no reactions on their messages) or protect_art (never use images they posted as input \
              to image tools). With hours (up to 24) it is a hold that ends on its own; without, it lasts until lifted. \
+             Place a hold of a few hours first, and make it lasting only when they're clearly sincere (calm, explicit, repeated or personal) or confirm; banter saves nothing. \
              lift removes one. Only the person it's about, or a server admin, can set or lift a boundary.",
             json!({
                 "type": "object",
@@ -664,8 +671,7 @@ pub(super) fn definitions() -> Vec<(&'static str, &'static str, Value)> {
         (
             "server_store",
             "A small persistent key-value store for this server, for structured state you keep across conversations: bets, leaderboards, queues, tallies, \
-             streaks, game state. Values are JSON (an object, a list, a number or text). get reads a key, set replaces its value (read it first when you update \
-             part of it), delete drops it, and list shows the keys starting with prefix, up to 200 at once. Name keys by what they hold, with / for groups, such as bets/superbowl or \
+             streaks, game state. Values are JSON (an object, a list, a number or text). get reads a key, set replaces its whole value (so read it first and write all of it back), delete drops it, and list shows the keys starting with prefix, up to 200 at once. Name keys by what they hold, with / for groups, such as bets/superbowl or \
              wordle/scores. A key holds at most 8 KB. Keys are readable from channels that can read the one they were set in, \
              so never keep secrets or anything private.",
             json!({

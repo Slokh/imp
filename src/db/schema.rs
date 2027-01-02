@@ -101,7 +101,6 @@ pub(super) const SCHEMA: &[&str] = &[
     "CREATE TABLE IF NOT EXISTS zones (guild_id TEXT NOT NULL, user_id TEXT NOT NULL, zone TEXT NOT NULL, updated_at BIGINT NOT NULL, PRIMARY KEY (guild_id, user_id))",
     // The zone of a server's people who set none; null for IMP_TIME_ZONE.
     "ALTER TABLE servers ADD COLUMN IF NOT EXISTS time_zone TEXT",
-    "ALTER TABLE zones DROP COLUMN IF EXISTS source",
     // Turns imp runs later on its own: reminders and recurring posts. A one-off row goes when it runs; a recurring one moves to its next time.
     "CREATE TABLE IF NOT EXISTS schedules (
        id BIGSERIAL PRIMARY KEY,
