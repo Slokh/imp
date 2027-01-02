@@ -4,6 +4,8 @@
 
 use std::sync::Arc;
 
+use serde_json::json;
+
 use crate::{
     config::Config,
     db::Message,
@@ -16,8 +18,9 @@ pub const MAX_MESSAGES: usize = 12_000;
 const CHUNK_CHARS: usize = 80_000;
 const MAX_CHUNKS: usize = 8;
 const MESSAGE_CHARS: usize = 1_200;
-/// Thinking counts toward it too.
-const MAX_TOKENS: u32 = 4_096;
+/// Thinking counts toward it too, and no provider lets it be capped exactly. At 4,096 it took most of that and cut
+/// some notes short. Only what is used is paid for.
+const MAX_TOKENS: u32 = 8_192;
 /// What all the notes of one question may add up to, in bytes, and one reader's share at most. nanocode shows the
 /// model 30,000 bytes of a tool's output and cuts the middle out of more, and imp then asked the whole question again.
 const NOTES: usize = 20_000;
@@ -82,7 +85,11 @@ impl Reader {
             spend,
             kind: Kind::History,
         };
-        crate::llm::ask(&self.config, ask).await.map(|reply| fit(&reply.text, room, reply.cut_off())).map_err(|error| format!("the reader failed: {error}"))
+        let reply = crate::llm::ask(&self.config, ask).await.map_err(|error| format!("the reader failed: {error}"))?;
+        if reply.cut_off() {
+            crate::log(json!({ "event": "ask.cut", "ended": reply.ended, "notes": reply.text.len() }));
+        }
+        Ok(fit(&reply.text, room, reply.cut_off()))
     }
 }
 
