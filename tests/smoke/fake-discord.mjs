@@ -382,7 +382,7 @@ function acts(asked) {
 function claude(response, request) {
   if (mode !== 'all') asks.push(request)
   if (!request.stream && request.tools) return json(response, { ...(blanks-- > 0 ? { content: [], stop_reason: 'max_tokens' } : { content: [{ type: 'text', text: 'Found the heron.' }], stop_reason: 'end_turn' }), usage: { input_tokens: 10, output_tokens: 5 } })
-  if (!request.stream && JSON.stringify(request.messages).includes('Question: ')) return json(response, { content: [{ type: 'text', text: 'A heron. '.repeat(2_000) }], stop_reason: 'end_turn', usage: { input_tokens: 10, output_tokens: 5 } })
+  if (!request.stream && JSON.stringify(request.messages).includes('Question: ')) return json(response, { content: [{ type: 'text', text: 'A heron. '.repeat(JSON.stringify(request.messages).includes('busy') ? 20 : 2_000) }], stop_reason: JSON.stringify(request.messages).includes('busy') ? 'max_tokens' : 'end_turn', usage: { input_tokens: 10, output_tokens: 5 } })
   if (!request.stream) return json(response, { content: [{ type: 'text', text: '[]' }], usage: { input_tokens: 10, output_tokens: 5 } })
   const asked = JSON.stringify(request.messages.filter((entry) => entry.role === 'user').at(-1))
   const publishJob = (mode === 'imprints' || mode === 'activity') && !asked.includes('tool_result') && /publish-(first|revision|other|public)/.exec(asked.slice(asked.lastIndexOf('<message ')))
@@ -1727,6 +1727,9 @@ async function turns(dispatch) {
 
   const history = (await use('10', 'discord_ask', { question: 'who saw a bird?', channel: '10' })).result
   check('a long answer about history is cut to what imp can read at once, and says so', history.includes('[cut off here]') && history.includes('https://discord.com/channels/1/') && history.length < 30_000)
+  const busy = (await use('10', 'discord_ask', { question: 'who saw a bird on a busy day?', channel: '10' })).result
+  await until(() => ended('ask.cut'), 5_000)
+  check('notes whose reader ran out of room say so, and the log keeps why', busy.includes('A heron.') && busy.includes('[cut off here]') && ended('ask.cut') === 'max_tokens')
 
   const saved = () => sql("SELECT value FROM imp.settings WHERE key = 'model'")
   const choose = async (model) => (await use('10', 'switch_model', { action: 'switch', model }, owner)).result
