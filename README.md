@@ -194,7 +194,7 @@ CI reconciles the Cloudflare tunnel, ingress rules and proxied apex/wildcard CNA
 
 The Watch workflow checks [/health](https://imp.house/health) from outside the host, about every 15 minutes. It fails when imp is down or has lost Discord or its database. The workflow then opens an issue assigned to the repository's owner and closes it once imp is back, so each outage sends one GitHub notification.
 
-`scripts/ask.sh <message>` asks the production model something under `main`'s instructions and the working tree's, a few times each, to see what a change to `src/instructions.md` does. It needs `GEMINI_API_KEY` or `OPENROUTER_API_KEY`, and gives the model no tools or server.
+`scripts/ask.sh <message>` asks the production model something under `main`'s instructions and the working tree's, a few times each, to see what a change to `src/instructions.md` does. It needs `GEMINI_API_KEY` or `OPENROUTER_API_KEY`, and gives the model no tools or server. `scripts/choices.sh` checks that the model still picks the right tool for everyday requests; run it after changing the instructions or a tool's description. Both pay for real model calls.
 
 `scripts/prod.sh`, `scripts/debug.sh` and `scripts/revise.sh` need `IMP_NAMESPACE` in the environment (`IMP_INSTANCE` is optional; without it they look the host up by tag).
 

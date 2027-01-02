@@ -22,15 +22,7 @@ shift $((OPTIND - 1))
 [[ $# -gt 0 && "$runs" =~ ^[1-9][0-9]*$ ]] || { echo "$usage" >&2; exit 64; }
 [ ${#refs[@]} -gt 0 ] || refs=(origin/main .)
 
-deployed() { sed -n "/name: $1\$/{n;s/.*value: *//p;}" deploy/imp.yaml; }
-model=${IMP_MODEL:-$(deployed IMP_MODEL)} thinking=${IMP_THINKING:-$(deployed IMP_THINKING)}
-if [[ "$model" = google/* && -n "${GEMINI_API_KEY:-}" ]]; then
-  url=https://generativelanguage.googleapis.com/v1beta/openai/chat/completions key=$GEMINI_API_KEY model=${model#google/}
-elif [ -n "${OPENROUTER_API_KEY:-}" ]; then
-  url=https://openrouter.ai/api/v1/chat/completions key=$OPENROUTER_API_KEY
-else
-  echo "set OPENROUTER_API_KEY, or GEMINI_API_KEY for a google/ model" >&2; exit 64
-fi
+. scripts/model.sh
 
 # The last user message in the shape imp sends it (src/agent/prompt.rs), with made-up names and IDs.
 prompt() {
@@ -46,9 +38,7 @@ for ref in "${refs[@]}"; do
     messages=$(jq -n --arg text "$system" '[{role: "system", content: $text}]')
     for ask in "$@"; do
       messages=$(jq --arg text "$(prompt "$ask")" '. + [{role: "user", content: $text}]' <<<"$messages")
-      answer=$(jq --arg model "$model" --arg effort "$thinking" '{model: $model, reasoning_effort: $effort, messages: .}' <<<"$messages" |
-        curl -sS --fail-with-body --max-time 120 "$url" -H @<(printf 'Authorization: Bearer %s\n' "$key") -H 'Content-Type: application/json' -d @-) ||
-        { echo "the model call failed: $answer" >&2; exit 1; }
+      answer=$(jq '{messages: .}' <<<"$messages" | chat)
       reply=$(jq -r '.choices[0].message.content // "(no text: \(.choices[0].finish_reason))"' <<<"$answer")
       printf '\n> %s\n%s\n' "$ask" "$reply"
       messages=$(jq --arg text "$reply" '. + [{role: "assistant", content: $text}]' <<<"$messages")
